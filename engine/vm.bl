@@ -434,7 +434,7 @@ fn propget(o, k, hintp) {
   }
   return get(o, k);
 }
-fn tdz(name) { name = flat(name); if (name[4] == '!') referr(concat(substr(name, 1, name.slen), " is not defined")); referr(name == "this" ? "Must call super constructor in derived class before accessing 'this' or returning from derived constructor" : concat("Cannot access '", concat(name ? name : "variable", "' before initialization"))); }
+fn tdz(name) { name = flat(name); if (name[4] == '?') { if (dynobj) if (ownkeys(dynobj, 3).llen) referr(concat(substr(name, 1, name.slen), " is not defined")); name = flat(substr(name, 1, name.slen)); } if (name[4] == '!') referr(concat(substr(name, 1, name.slen), " is not defined")); referr(name == "this" ? "Must call super constructor in derived class before accessing 'this' or returning from derived constructor" : concat("Cannot access '", concat(name ? name : "variable", "' before initialization"))); }
 fn getglobal(name, cache, quiet) {
   var p = find(glex, name);
   if (p) {
@@ -479,6 +479,7 @@ fn declfn(name, f, config) {
   put(globalobj, name, f);
 }
 // does the with object (or eval variables object) o provide name?
+var dynobj;       // the dynamic scope a name was last looked for in
 var evproto;      // an empty object: the prototype that marks the objects holding variables made by eval
 fn withval(o, name, strict) {
   // the binding may be gone by now
@@ -1204,17 +1205,18 @@ hot fn run() {
           case OP_YSCHK:
             // [iter next mode result]
             t = intval(sp[-2]); a = sp[-1];
+            if (t == 4) { if (!isobj(a)) notresult(a); typeerr("The iterator does not provide a 'throw' method."); }     // its return method has been waited for
             if (t == 3) { sp[-2] = a; sp--; pc = pc[2]; }
             else {
               if (!isobj(a)) notresult(a);
               if (truthy(get(a, "done"))) { a = get(a, "value"); if (t == 2) { sp[-2] = a; sp--; pc = pc[2]; } else { sp[-4] = a; sp -= 3; pc = pc[1]; } }   // only the value is left
               else { if (pc[3]) a = get(a, "value"); sp[-2] = a; sp--; pc += 4; }
             }
-          case OP_WITHGET, OP_WITHCALL: sp--; a = sp[0]; if (withhas(a, pc[1])) { b = withval(a, pc[1], pc[2]); sp[0] = b; sp++; if (pc[0] == OP_WITHCALL) { sp[0] = a.proto != evproto ? a : UNDEF; sp++; } pc = pc[3]; } else pc += 4;
+          case OP_WITHGET, OP_WITHCALL: sp--; a = sp[0]; dynobj = a; if (withhas(a, pc[1])) { b = withval(a, pc[1], pc[2]); sp[0] = b; sp++; if (pc[0] == OP_WITHCALL) { sp[0] = a.proto != evproto ? a : UNDEF; sp++; } pc = pc[3]; } else pc += 4;
           case OP_WITHVAL: a = withval(sp[-1], pc[1], pc[2]); sp[-1] = a; pc += 3;
           case OP_HASGLOB: fp[pc[2] + LOC] = find(glex, pc[1]) || hasprop(globalobj, pc[1]) ? TRUE : FALSE; pc += 3;
           case OP_CHKGLOB: if (fp[pc[2] + LOC] == FALSE) referr(concat(pc[1], " is not defined")); pc += 3;
-          case OP_WITHHAS: sp--; a = sp[0]; if (withhas(a, pc[1])) { fp[pc[2] + LOC] = a; pc = pc[3]; } else pc += 4;
+          case OP_WITHHAS: sp--; a = sp[0]; dynobj = a; if (withhas(a, pc[1])) { fp[pc[2] + LOC] = a; pc = pc[3]; } else pc += 4;
           case OP_WITHSET:
             sp--; a = sp[0]; t = pc[2];
             if (t > 1) { if (!hasprop(a, pc[1])) if (t == 3) referr(concat(pc[1], " is not defined")); setnamed(a, pc[1], sp[-1], t - 2); pc = pc[3]; }
@@ -1258,7 +1260,7 @@ fn ystarcall(async) {
     if (nullish(f)) {
       // protocol violation: close the iterator, then complain
       f = get(it, "return");
-      if (!nullish(f)) { r = call0(f, it); if (!async) if (!isobj(r)) notresult(r); }
+      if (!nullish(f)) { r = call0(f, it); if (async) { sp[-2] = mkint(4); sp[-1] = r; return 0; } if (!isobj(r)) notresult(r); }
       typeerr("The iterator does not provide a 'throw' method.");
     }
     r = call1(f, it, v);
