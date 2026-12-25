@@ -6,7 +6,7 @@
 4. [x] JS decimals
 5. [x] objects, arrays, closures, exceptions, GC
 6. [ ] test262
-7. [ ] README and benchmarks: benchmarks done (`tools/bench.py`); README.md deleted at the user's request, do not recreate it unless asked
+7. [x] benchmarks against node: `tools/bench.py`. The user decided on no README (2026-12-25): do not create one.
 
 Setup: `tools/setup.sh`, then `make`.
 

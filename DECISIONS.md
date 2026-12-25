@@ -19,3 +19,4 @@
 - **`Array.fromAsync` is written in JavaScript** inside the engine, compiled the first time it is used. Everything else is native.
 - **test262 counts a file only if every mode it asks for passes** (sloppy and strict). Nothing is skipped, whatever its features. An unhandled rejection printed by a synchronous test does not fail it: the harness only speaks of thrown errors.
 - **The compiler fixes Python's hash seed**, so the same source always gives the same `engine.ws`; a test checks it.
+- **No README.** PLAN.md asks for one as milestone 7; the user had it deleted and confirmed "no readme". The benchmarks stay in `bench/` and `tools/bench.py`.
