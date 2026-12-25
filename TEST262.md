@@ -1,0 +1,7 @@
+# test262 history
+
+Full runs of every test file (nothing skipped). A test passes only if both its sloppy and strict runs pass.
+
+| time | passing | total | rate |
+|---|---|---|---|
+| 2026-12-25 03:51 | 42503 | 54111 | 78.55% |
