@@ -864,6 +864,7 @@ class Compiler:
         strbase = top; top += len(p.strings)
         addr['a', '__vars_end'] = top
         zero_end = top
+        top += 64       # nothing lives here: a runner that keeps variables in registers can tell them from arrays
         for n, size in p.arrays: addr['a', n] = top; top += size
         litbuf = top; top += 16384 if p.strings else 0
         addr['a', '__shadow'] = top; top += shadow; addr['a', '__shadow_end'] = top

@@ -31,6 +31,7 @@ struct Ctx {
   cell save[9];
   cell a, b;
   cell *sp;
+  u64 bound = 0;                         // for compiled code: limit minus the end of the variables
   u64 limit;     // tagged heap limit: cells below it are backed
   void *wsRsp, *cRsp;
 } ctx;
@@ -131,28 +132,32 @@ static cell hMul(Ctx *c) { return gcCheck(cellMul(c->a, c->b)); }
 static cell hDiv(Ctx *c) { if (!c->b) die(4, "division by zero"); return gcCheck(cellDivMod(c->a, c->b, false, optFloor)); }
 static cell hMod(Ctx *c) { if (!c->b) die(4, "modulo by zero"); return gcCheck(cellDivMod(c->a, c->b, true, optFloor)); }
 static cell hCmp(Ctx *c) { return cellCmp(c->a, c->b); }
+static u64 low = 0;                      // the addresses below this one (tagged) are mostly used as constants
 static bool growHeap(u64 taggedAddr) {
   if (taggedAddr >= (u64)(RESERVE / 8) << 1) return false;
   u64 want = std::max<u64>(ctx.limit * 2, taggedAddr + 2), cap = (u64)(optMemMB << 20) / 8 * 2;
   if (want > cap) want = std::max<u64>(cap, taggedAddr + 2);
   if (taggedAddr >= cap) die(5, "memory limit exceeded");
   ctx.limit = std::min<u64>(want, (u64)(RESERVE / 8) << 1);
+  ctx.bound = ctx.limit - low;
   return true;
 }
+// The limit is half of what fits a cell: then no address is a big integer plus a small offset.
+static bool tooFar(cell a) { return isBig(a) || a >= (cell)1 << 61 || a <= -((cell)1 << 61); }
 // --strict: reading a cell that was never written is an error, as in some other interpreters
 static std::vector<bool> written;
 static cell hLoad(Ctx *c) {
   if (optStrict && !isBig(c->a) && c->a >= 0 && (u64)c->a < (u64)(RESERVE / 8) << 1 && ((size_t)(c->a >> 1) >= written.size() || !written[(size_t)(c->a >> 1)]))
     die(4, ("read of unwritten heap cell " + std::to_string(c->a >> 1)).c_str());
   if ((u64)c->a < c->limit) return heap[c->a >> 1];
-  if (isBig(c->a)) die(4, "heap address too large");
+  if (tooFar(c->a)) die(4, "heap address too large");
   if (c->a >= 0 && (u64)c->a < (u64)(RESERVE / 8) << 1) return 0;
   auto it = farHeap.find(c->a);
   return it == farHeap.end() ? 0 : it->second;
 }
 static cell hStore(Ctx *c) {
   if ((u64)c->a >= c->limit) {
-    if (isBig(c->a)) die(4, "heap address too large");
+    if (tooFar(c->a)) die(4, "heap address too large");
     if (c->a < 0 || !growHeap((u64)c->a)) { farHeap[c->a] = c->b; return 0; }
   }
   heap[c->a >> 1] = c->b;

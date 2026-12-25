@@ -2,10 +2,11 @@
 // Inside a basic block the top of the stack is tracked symbolically and kept in
 // registers; at block boundaries everything is written back to the real stack.
 // Values read from or written to constant addresses are remembered in registers
-// until a store to an unknown address, a call or a place that can be jumped to.
+// until a call or a place that can be jumped to. Such cells, the variables, lie at the start of the heap: a store to
+// an unknown address subtracts their end, so that one comparison finds both the variables and the end of the heap.
 // Chains of tests of one such cell against constants become jump tables.
 // The program is split into regions that only far jumps and calls leave; a region is compiled when it is first entered.
-//   rbx heap base   r12 data stack pointer   r13 heap limit   r14 Ctx
+//   rbx heap base   r12 data stack pointer   r13 heap limit minus the end of the variables   r14 Ctx
 //   rax, rdx scratch; the registers in POOL hold cached stack values.
 #pragma once
 #include <cstddef>
@@ -25,14 +26,19 @@ struct Asm {
     else if (v == (int64_t)(int32_t)v) { b(0x48 | dst >> 3); b(0xc7); b(0xc0 | (dst & 7)); d(v); }
     else { b(0x48 | dst >> 3); b(0xb8 | (dst & 7)); q(v); }
   }
-  // op reg, [base+disp32]
+  // op reg, [base+disp]
   void rm(int op, int reg, int base, int64_t disp) {
-    b(0x48 | (reg >> 3) << 2 | base >> 3); b(op); b(0x80 | (reg & 7) << 3 | (base & 7));
+    bool near = disp >= -128 && disp < 128;
+    b(0x48 | (reg >> 3) << 2 | base >> 3); b(op); b((near ? 0x40 : 0x80) | (reg & 7) << 3 | (base & 7));
     if ((base & 7) == 4) b(0x24);
-    d(disp);
+    if (near) b((int)disp); else d(disp);
   }
-  // op reg, [rbx+idx*4]
-  void rx(int op, int reg, int idx) { b(0x48 | (reg >> 3) << 2 | (idx >> 3) << 1); b(op); b((reg & 7) << 3 | 4); b(0x80 | (idx & 7) << 3 | 3); }
+  // op reg, [rbx+idx*4+disp]
+  void rx(int op, int reg, int idx, int64_t disp) {
+    int m = disp == 0 ? 0 : disp >= -128 && disp < 128 ? 0x40 : 0x80;
+    b(0x48 | (reg >> 3) << 2 | (idx >> 3) << 1); b(op); b(m | (reg & 7) << 3 | 4); b(0x80 | (idx & 7) << 3 | 3);
+    if (m == 0x40) b((int)disp); else if (m) d(disp);
+  }
   // group-1 arithmetic with imm32: n = 0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp
   void ri(int n, int r, int64_t v) {
     if (v >= -128 && v < 128) { b(0x48 | r >> 3); b(0x83); b(0xc0 | n << 3 | (r & 7)); b((int)v); }
@@ -55,13 +61,15 @@ struct Jit {
   struct Later { uint8_t *stub = nullptr; std::vector<uint8_t *> sites; std::vector<uint8_t **> cells; };
   std::unordered_map<size_t, Later> later;               // calls, jumps and tables that lead to places that are not compiled yet
   std::vector<std::pair<uint8_t *, size_t>> fix;         // jumps to instructions
-  enum Kind : uint8_t { CONST, REG, REGK, SLOT };
-  struct Ent { Kind k; int r; int64_t v; };              // REGK: register plus pending tagged constant
+  enum Kind : uint8_t { CONST, REG, REGK, SUM, SLOT };
+  struct Ent { Kind k; int r; int64_t v; int r2 = 0; };  // REGK: register plus pending tagged constant; SUM: two registers and a constant
+  bool small[16] = {};                                   // the register is known not to hold a big integer
+  struct Known { int64_t addr; Ent e; };                 // what the cell at a constant address holds
   struct Stub {
     std::vector<uint8_t *> from;
     uint8_t *back;
     Ent x, y;                                            // operands to load into rax and rdx
-    int64_t addk;                                        // first add this constant to x
+    std::vector<Known> reload;                           // variables to load again afterwards
     uint8_t *helper;
     int dst;                                             // where the result goes, or -1
     int cc;                                              // compare result with 0 and branch, or -1
@@ -71,7 +79,7 @@ struct Jit {
   std::vector<Ent> vs;
   int base = 0;
   int refs[16] = {};
-  struct Known { int64_t addr; Ent e; };                 // what the cell at a constant address holds
+  static const size_t KNOWN = 5;
   std::vector<Known> known;                              // oldest first; each register entry owns a reference
   std::vector<bool> isTarget;
   struct Tree { bool ok = false; uint8_t *rest = nullptr; std::vector<uint8_t *> outs; int64_t lo = 0; std::vector<size_t> to; std::vector<uint8_t *> uses; };
@@ -80,9 +88,9 @@ struct Jit {
   uint8_t *tAdd, *tSub, *tMul, *tDiv, *tMod, *tCmp, *tLoad, *tStore, *tPutc, *tPutn, *tGetc, *tGetn, *tEnd, *tRet, *tLazy;
 
   static bool imm32(int64_t v) { return v == (int64_t)(int32_t)v; }
-  int alloc() { for (int r : POOL) if (!refs[r]) { refs[r] = 1; return r; } die(9, "register allocation failed"); }
+  int alloc() { for (int r : POOL) if (!refs[r]) { refs[r] = 1; small[r] = false; return r; } die(9, "register allocation failed"); }
   int freeRegs() { int n = 0; for (int r : POOL) n += !refs[r]; return n; }
-  void rel(const Ent &e) { if (e.k == REG || e.k == REGK) refs[e.r]--; }
+  void rel(const Ent &e) { if (e.k == REG || e.k == REGK || e.k == SUM) refs[e.r]--; if (e.k == SUM) refs[e.r2]--; }
   Ent pop() {
     if (vs.empty()) { base--; return {SLOT, 0, base}; }
     Ent e = vs.back();
@@ -93,24 +101,24 @@ struct Jit {
     if (e.k == SLOT && e.v != base + (int)vs.size()) e = reg(e);
     vs.push_back(e);
   }
-  // rax = e.r + e.v with overflow and bignum handling
-  void addConstToRax(const Ent &e) {
-    a.mov(RAX, e.r);
-    a.ri(0, RAX, e.v);
-    Stub s{{a.jcc(CC_O)}, nullptr, {REG, e.r, 0}, {CONST, 0, e.v}, 0, tAdd, RAX, -1, 0};
-    a.test1(RAX);
-    s.from.push_back(a.jcc(CC_NE));
+  // dst = the value of a REGK or SUM, with overflow and bignum handling
+  void addTo(int dst, const Ent &e) {
+    Stub s{{}, nullptr, e, {CONST, 0, 0}, {}, nullptr, dst, -1, 0};
+    if (e.k == SUM) checkTags({REG, e.r, 0}, {REG, e.r2, 0}, s.from);
+    a.mov(dst, e.r);
+    if (e.k == SUM) { a.rr(0x01, e.r2, dst); s.from.push_back(a.jcc(CC_O)); }
+    if (e.v) { a.ri(0, dst, e.v); s.from.push_back(a.jcc(CC_O)); }
+    if (e.k == REGK && !small[e.r]) { a.test1(dst); s.from.push_back(a.jcc(CC_NE)); }
     s.back = a.p;
     stubs.push_back(s);
   }
   // Make the value available in a register.
   Ent reg(Ent e) {
     if (e.k == REG) return e;
-    if (e.k == REGK) {
-      addConstToRax(e);
-      rel(e);
+    if (e.k == REGK || e.k == SUM) {
       int r = alloc();
-      a.mov(r, RAX);
+      addTo(r, e);
+      rel(e);
       return {REG, r, 0};
     }
     int r = alloc();
@@ -125,8 +133,8 @@ struct Jit {
   void forgetAll() { for (Known &k : known) rel(k.e); known.clear(); }
   void remember(int64_t addr, const Ent &e) {
     forget(addr);
-    if (e.k != REG && e.k != CONST) return;
-    if (known.size() >= 3) { rel(known[0].e); known.erase(known.begin()); }
+    if ((e.k != REG && e.k != CONST) || addr >= (int64_t)low) return;
+    if (known.size() >= KNOWN) { rel(known[0].e); known.erase(known.begin()); }
     if (e.k == REG) refs[e.r]++;
     known.push_back({addr, e});
   }
@@ -140,7 +148,7 @@ struct Jit {
       if (e.k == CONST && imm32(e.v)) { a.b(0x49); a.b(0xc7); a.b(0x84); a.b(0x24); a.d(h); a.d(e.v); continue; }
       int r = e.r;
       if (e.k == CONST) { a.movi(RAX, e.v); r = RAX; }
-      if (e.k == REGK) { addConstToRax(e); r = RAX; }
+      if (e.k == REGK || e.k == SUM) { addTo(RAX, e); r = RAX; }
       a.rm(0x89, r, R12, h);
     }
     int64_t delta = (base + (int64_t)vs.size()) * 8;
@@ -161,7 +169,7 @@ struct Jit {
     a.mov(7, R14);
     a.movi(RAX, (int64_t)f);
     a.b(0xff); a.b(0xd0);
-    a.rm(0x8b, R13, R14, offsetof(Ctx, limit));
+    a.rm(0x8b, R13, R14, offsetof(Ctx, bound));
     for (int i = 0; i < 9; i++) a.rm(0x8b, POOL[i], R14, i * 8);
     a.rm(0x8b, RSP, R14, offsetof(Ctx, wsRsp));
     a.b(0xc3);
@@ -170,24 +178,25 @@ struct Jit {
   void emitStubs() {
     for (Stub &s : stubs) {
       for (uint8_t *f : s.from) Asm::patch(f, a.p);
-      if (s.x.k == REGK) {
-        loadTo(RAX, {REG, s.x.r, 0});
-        a.movi(RDX, s.x.v);
-        Asm::patch(a.call(), tAdd);
+      if (s.x.k == REGK || s.x.k == SUM) {
+        a.mov(RAX, s.x.r);
+        if (s.x.k == SUM) { a.mov(RDX, s.x.r2); Asm::patch(a.call(), tAdd); }
+        if (s.x.v) { a.movi(RDX, s.x.v); Asm::patch(a.call(), tAdd); }
       } else loadTo(RAX, s.x);
-      loadTo(RDX, s.y);
-      Asm::patch(a.call(), s.helper);
+      if (s.helper) { loadTo(RDX, s.y); Asm::patch(a.call(), s.helper); }
       if (s.cc >= 0) { a.rr(0x85, RAX, RAX); fix.push_back({a.jcc(s.cc), s.target}); }
       else if (s.dst >= 0) a.mov(s.dst, RAX);
+      for (Known &k : s.reload) a.rm(0x8b, k.e.r, RBX, k.addr * 4);
       Asm::patch(a.jmp(), s.back);
     }
     stubs.clear();
   }
   // Jump to a stub when either operand is a bignum.
   void checkTags(const Ent &x, const Ent &y, std::vector<uint8_t *> &from) {
-    if (x.k == REG && y.k == REG && x.r != y.r) { a.mov(RAX, x.r); a.rr(0x09, y.r, RAX); a.test1(RAX); }
-    else if (x.k == REG) a.test1(x.r);
-    else if (y.k == REG) a.test1(y.r);
+    bool cx = x.k == REG && !small[x.r], cy = y.k == REG && !small[y.r];
+    if (cx && cy && x.r != y.r) { a.mov(RAX, x.r); a.rr(0x09, y.r, RAX); a.test1(RAX); }
+    else if (cx) a.test1(x.r);
+    else if (cy) a.test1(y.r);
     else return;
     from.push_back(a.jcc(CC_NE));
   }
@@ -203,14 +212,21 @@ struct Jit {
     if ((op == ADD || op == SUB) && smallConst(y) && y.v > -(1 << 28) && y.v < (1 << 28) && x.k != CONST) {
       int64_t k = op == ADD ? y.v : -y.v;
       if (x.k == SLOT) x = reg(x);
-      if (x.k == REGK) k += x.v;
-      if (imm32(k)) { x.k = k ? REGK : REG; x.v = k; if (!k) x.k = REG; push(x); return; }
+      if (x.k == REGK || x.k == SUM) k += x.v;
+      if (imm32(k)) { if (x.k != SUM) x.k = k ? REGK : REG; x.v = k; push(x); return; }
+    }
+    // the sum of two registers is mostly an address: leave it to its use
+    if (op == ADD && sums && x.k != CONST && y.k != CONST) {
+      if (x.k == SLOT || x.k == SUM) x = reg(x);
+      if (y.k == SLOT || y.k == SUM) y = reg(y);
+      int64_t k = (x.k == REGK ? x.v : 0) + (y.k == REGK ? y.v : 0);
+      if (imm32(k)) { push({SUM, x.r, k, y.r}); return; }
     }
     x = reg(x);
     bool imm = smallConst(y) && imm32(y.v);
     if (!imm) y = reg(y);
     int dst = alloc();
-    Stub s{{}, nullptr, x, y, 0, helper, dst, -1, 0};
+    Stub s{{}, nullptr, x, y, {}, helper, dst, -1, 0};
     int pw = 0;
     if (smallConst(y) && y.v > 2 && ((y.v >> 1) & ((y.v >> 1) - 1)) == 0) pw = __builtin_ctzll((u64)y.v >> 1);
     if (op == ADD || op == SUB) {
@@ -252,11 +268,31 @@ struct Jit {
     rel(x); rel(y);
     push({REG, dst, 0});
   }
+  // A conditional jump over a plain jump: the opposite condition can take the plain jump's place.
+  // i is the conditional jump; returns whether the next instruction is used up, and changes the target.
+  bool overJump(size_t i, size_t &target) {
+    if (i + 2 >= prog.size() || prog[i + 1].op != JMP || prog[i + 2].op != LABEL) return false;
+    size_t k = i + 2;
+    while (k < prog.size() && prog[k].op == LABEL && k != target) k++;
+    if (k != target || leadsToDispatch((size_t)prog[i + 1].arg)) return false;
+    target = (size_t)prog[i + 1].arg;
+    return true;
+  }
+  bool leadsToDispatch(size_t i) {
+    for (int n = 0; n < 40 && (prog[i].op == LABEL || prog[i].op == JMP); n++) i = prog[i].op == JMP ? (size_t)prog[i].arg : i + 1;
+    for (size_t j = i; j <= i + 14 && j + 1 < prog.size(); j++) {
+      if (starts(j)) return true;
+      Op o = prog[j].op;
+      if (o > ADD && o != SUB && o != LOAD && o != STORE && o != LABEL) return false;
+    }
+    return false;
+  }
   // a - b followed by a conditional jump
-  void compare(bool neg, size_t target) {
+  void compare(bool neg, size_t target, bool flip) {
     Ent y = pop(), x = pop();
     int cc = neg ? CC_L : CC_E;
     if (x.k == CONST && y.k != CONST) { std::swap(x, y); if (neg) cc = CC_G; }
+    if (flip) cc ^= 1;                                   // the opposite conditions are neighbours
     x = reg(x);
     const int64_t LIM = (int64_t)1 << 60;
     if (y.k == CONST && !(smallConst(y) && y.v > -LIM && y.v < LIM)) y = reg(y);
@@ -269,24 +305,41 @@ struct Jit {
       fix.push_back({a.jcc(cc), target});
       return;
     }
-    Stub s{{}, nullptr, x, y, 0, tCmp, -1, cc == CC_L ? CC_S : cc == CC_G ? CC_G : CC_E, target};
+    Stub s{{}, nullptr, x, y, {}, tCmp, -1, cc == CC_L ? CC_S : cc == (CC_L ^ 1) ? CC_S ^ 1 : cc, target};
     if (neg) {
       checkTags(x, y, s.from);
       a.rr(0x39, y.r, x.r);
       fix.push_back({a.jcc(cc), target});
+    } else if (flip) {
+      // different cells are different numbers unless both are big
+      a.rr(0x39, y.r, x.r);
+      uint8_t *same = a.jcc(CC_E);
+      if (small[x.r] || small[y.r]) fix.push_back({a.jmp(), target});
+      else { a.mov(RAX, x.r); a.rr(0x21, y.r, RAX); a.test1(RAX); fix.push_back({a.jcc(CC_E), target}); s.from.push_back(a.jmp()); }
+      Asm::patch(same, a.p);
     } else {
       a.rr(0x39, y.r, x.r);
       fix.push_back({a.jcc(cc), target});
-      a.mov(RAX, x.r); a.rr(0x21, y.r, RAX); a.test1(RAX);
-      s.from.push_back(a.jcc(CC_NE));
+      if (!small[x.r] && !small[y.r]) { a.mov(RAX, x.r); a.rr(0x21, y.r, RAX); a.test1(RAX); s.from.push_back(a.jcc(CC_NE)); }
     }
     s.back = a.p;
     stubs.push_back(s);
   }
-  // Effective address in a register; bounds failure goes to the stub.
-  int address(Ent &x, std::vector<uint8_t *> &from) {
+  // Checks an address and gives the register and displacement (in bytes) to use; everything unusual goes to the stub.
+  // Below the bound there is room for the variables' size again: small positive offsets need no check of their own.
+  int address(const Ent &x, std::vector<uint8_t *> &from, int64_t &disp, bool store) {
     int r = x.r;
-    if (x.k == REGK) { a.rm(0x8d, RAX, x.r, x.v); r = RAX; }
+    int64_t k = x.k == REG ? 0 : x.v;
+    if (x.k == SUM) {
+      // One big integer makes the sum odd, two make it larger than any address.
+      a.mov(RAX, x.r); a.rr(0x01, x.r2, RAX); r = RAX;
+      from.push_back(a.jcc(CC_O));
+      if (!small[x.r] || !small[x.r2]) { a.test1(RAX); from.push_back(a.jcc(CC_NE)); }
+    }
+    disp = 0;
+    if (store) { k -= (int64_t)low; disp = (int64_t)low * 4; }
+    else if (k > 0 && k <= (int64_t)low) { disp = k * 4; k = 0; }
+    if (k) { a.rm(0x8d, RAX, r, k); r = RAX; }
     a.rr(0x39, R13, r);
     from.push_back(a.jcc(CC_AE));
     return r;
@@ -342,6 +395,7 @@ struct Jit {
     std::sort(seen.begin(), seen.end());
     seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
     if (seen.size() < 5 || seen.size() > 4000 || lo > hi || hi - lo > 2000) return t;
+    if (lo > 0 && lo < 64) lo = 0;
     for (Part &p : parts) if (p.to == prog.size()) return t;
     t.ok = true; t.lo = lo; t.to.assign((size_t)(hi - lo + 1), i);
     for (Part &p : parts) for (int64_t v = std::max(lo, p.lo); v <= std::min(hi, p.hi); v++) t.to[(size_t)(v - lo)] = p.to;
@@ -377,7 +431,7 @@ struct Jit {
     }
     Tree &t = tree(j);
     if (t.to.size() < 16) return false;
-    for (size_t k = i; k < j; k++) if (prog[k].op != LABEL) { if (freeRegs() < 5) flush(); step(k, false); }
+    for (size_t k = i; k < j; k++) if (prog[k].op != LABEL) { while (freeRegs() < 5 && !known.empty()) { rel(known[0].e); known.erase(known.begin()); } if (freeRegs() < 5) flush(); step(k, false); }
     t.outs.push_back(dispatch(j, t));
     forgetAll();
     return true;
@@ -394,7 +448,7 @@ struct Jit {
         if (k > 100000000) die(4, "copy from outside the stack");
         if (k < vs.size()) {
           Ent &e = vs[vs.size() - 1 - k];
-          if (e.k == REGK || e.k == SLOT) e = reg(e);
+          if (e.k == REGK || e.k == SUM || e.k == SLOT) e = reg(e);
           Ent c = e;
           if (c.k == REG) refs[c.r]++;
           push(c);
@@ -421,7 +475,13 @@ struct Jit {
       }
       case ADD: binary(ADD, tAdd); break;
       case SUB:
-        if (nx == JZ || nx == JN) { compare(nx == JN, (size_t)prog[i + 1].arg); i++; if (real) at[i] = a.p; }
+        if (nx == JZ || nx == JN) {
+          size_t to = (size_t)prog[i + 1].arg;
+          bool flip = real && overJump(i + 1, to);
+          compare(nx == JN, to, flip);
+          i++; if (real) at[i] = a.p;
+          if (flip) at[++i] = a.p;
+        }
         else binary(SUB, tSub);
         break;
       case MUL: binary(MUL, tMul); break;
@@ -432,7 +492,7 @@ struct Jit {
           if (v > 2 && v < ((int64_t)1 << 30) && ((v >> 1) & ((v >> 1) - 1)) == 0) {
             Ent y = pop(), x = reg(pop());
             flush();
-            Stub s{{}, nullptr, x, y, 0, tMod, -1, CC_E, (size_t)prog[i + 1].arg};
+            Stub s{{}, nullptr, x, y, {}, tMod, -1, CC_E, (size_t)prog[i + 1].arg};
             a.test1(x.r);
             s.from.push_back(a.jcc(CC_NE));
             a.b(0x48 | x.r >> 3); a.b(0xf7); a.b(0xc0 | (x.r & 7)); a.d(v - 2);
@@ -460,13 +520,15 @@ struct Jit {
           push({REG, d, 0});
           break;
         }
-        if (x.k != REGK) x = reg(x);
+        if (x.k != REGK && x.k != SUM) x = reg(x);
         int d = alloc();
-        Stub s{{}, nullptr, x, {CONST, 0, 0}, 0, tLoad, d, -1, 0};
-        int r = address(x, s.from);
-        a.rx(0x8b, d, r);
+        Stub s{{}, nullptr, x, {CONST, 0, 0}, {}, tLoad, d, -1, 0};
+        int64_t disp;
+        int r = address(x, s.from, disp, false);
+        a.rx(0x8b, d, r, disp);
         s.back = a.p;
         stubs.push_back(s);
+        if (x.k != SUM) small[x.r] = true;               // tLoad accepts no others
         rel(x);
         push({REG, d, 0});
         break;
@@ -480,14 +542,23 @@ struct Jit {
           else a.rm(0x89, y.r, RBX, x.v * 4);
           remember(x.v, y);
         } else {
-          if (x.k != REGK) x = reg(x);
-          Stub s{{}, nullptr, x, y, 0, tStore, -1, -1, 0};
-          int r = address(x, s.from);
-          if (imm) { a.b(0x48 | (r >> 3) << 1); a.b(0xc7); a.b(4); a.b(0x80 | (r & 7) << 3 | 3); a.d(y.v); }
-          else a.rx(0x89, y.r, r);
+          if (x.k != REGK && x.k != SUM) x = reg(x);
+          Stub s{{}, nullptr, x, y, {}, tStore, -1, -1, 0};
+          int64_t disp;
+          int r = address(x, s.from, disp, true);
+          a.rx(imm ? 0xc7 : 0x89, imm ? 0 : y.r, r, disp);
+          if (imm) a.d(y.v);
           s.back = a.p;
+          if (x.k != SUM) small[x.r] = true;
+          rel(x); rel(y);
+          // the slow way may have changed a variable: load those again whose register nobody else uses, forget the others
+          for (size_t i = 0; i < known.size();) {
+            Known &c = known[i];
+            if (c.e.k == REG && refs[c.e.r] == 1) { s.reload.push_back(c); i++; }
+            else { rel(c.e); known.erase(known.begin() + (ptrdiff_t)i); }
+          }
           stubs.push_back(s);
-          forgetAll();                                   // the address may be any of the remembered ones
+          break;
         }
         rel(x); rel(y);
         break;
@@ -506,7 +577,10 @@ struct Jit {
         Ent x = reg(pop());
         flush();
         a.rr(0x85, x.r, x.r);
-        fix.push_back({a.jcc(in.op == JZ ? CC_E : CC_S), (size_t)in.arg});
+        size_t to = (size_t)in.arg;
+        bool flip = real && overJump(i, to);
+        fix.push_back({a.jcc((in.op == JZ ? CC_E : CC_S) ^ (int)flip), to});
+        if (flip) at[++i] = a.p;
         break;
       }
       case RET: flush(); a.b(0xc3); forgetAll(); break;
@@ -522,6 +596,7 @@ struct Jit {
     }
   }
   static const size_t FARJUMP = 16384;                   // longer jumps do not join regions: one dispatcher would join them all
+  bool sums = true;                                      // are big integers farther up than any heap address?
   void prepare() {
     size_t n = prog.size();
     at = (uint8_t **)mmap(nullptr, n * sizeof *at, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -541,6 +616,14 @@ struct Jit {
       if ((op == JMP || op == RET || op == END) && reach <= i && i + 1 < n) regions.push_back(i + 1);
     }
     regions.push_back(n);
+    // variables: the first group of constant addresses that are read, with small gaps
+    std::vector<bool> used(DIRECT / 2);
+    for (size_t i = 0; i + 1 < n; i++) if (prog[i].op == PUSH && prog[i + 1].op == LOAD && prog[i].arg >= 0 && !isBig(prog[i].arg) && prog[i].arg < DIRECT) used[(size_t)prog[i].arg / 2] = true;
+    size_t last = 0;
+    for (size_t i = 0; i < used.size() && i < last + 32; i++) if (used[i]) last = i;
+    low = (last + 1) * 2;
+    ctx.limit = std::max<u64>(ctx.limit, 2 * DIRECT);
+    ctx.bound = ctx.limit - low;
   }
   Later &waiting(size_t i) {
     Later &l = later[i];
@@ -551,7 +634,8 @@ struct Jit {
     vs.clear(); known.clear(); base = 0; memset(refs, 0, sizeof refs);
     for (size_t i = from; i + 1 < to; i++) if (prog[i].op == PUSH && prog[i + 1].op == LOAD && !inner[i]) tree(i);
     for (size_t i = from; i < to; i++) {
-      if (freeRegs() < 5) { forgetAll(); if (freeRegs() < 5) flush(); }
+      while (freeRegs() < 5 && !known.empty()) { rel(known[0].e); known.erase(known.begin()); }
+      if (freeRegs() < 5) flush();
       at[i] = a.p;
       if (starts(i)) {
         Tree &t = tree(i);
@@ -632,12 +716,15 @@ static bool jitRun() {
   a.rm(0x8b, RSP, R14, offsetof(Ctx, wsRsp));
   a.b(0xff); a.b(0xe0);
   j.prepare();
+  void *big = malloc(1 << 20);
+  j.sums = (uintptr_t)big > RESERVE;
+  free(big);
   Asm::patch(start, j.enter(0));
   if (optBatch) for (size_t i = 0; i + 1 < j.regions.size(); i++) j.enter(j.regions[i]);   // copies of the process share the code
   callBase = reserve(STACK_BYTES + 2 * GUARD);
   mprotect(callBase, GUARD, PROT_NONE);
   callBase += GUARD;
-  ((void (*)(cell *, cell *, u64, Ctx *, char *))entry)(heap, stackBase, ctx.limit, &ctx, callBase + STACK_BYTES);
+  ((void (*)(cell *, cell *, u64, Ctx *, char *))entry)(heap, stackBase, ctx.bound, &ctx, callBase + STACK_BYTES);
   return true;
 }
 
