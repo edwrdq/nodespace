@@ -9,6 +9,7 @@
 #include <map>
 #include <string>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -258,16 +259,39 @@ static void batchServe() {
 }
 
 // ---------- parser ----------
-static void parse(const std::string &src) {
-  size_t i = 0, n = src.size();
-  auto next = [&]() -> int {
-    while (i < n) { char c = src[i++]; if (c == ' ' || c == '\t' || c == '\n') return c; }
-    return -1;
-  };
+// src holds only spaces, tabs and newlines, followed by at least 64 zero bytes.
+#if defined(__SSE2__)
+#include <emmintrin.h>
+// The characters up to the next newline as bits, first character highest. False if there are more than 31.
+static inline bool word(const char *p, u32 &bits, int &len) {
+  __m128i a = _mm_loadu_si128((const __m128i *)p), b = _mm_loadu_si128((const __m128i *)(p + 16));
+  __m128i nl = _mm_set1_epi8('\n'), tab = _mm_set1_epi8('\t');
+  u32 n = (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(a, nl)) | (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(b, nl)) << 16;
+  if (!n) return false;
+  u32 t = (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(a, tab)) | (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(b, tab)) << 16;
+  len = __builtin_ctz(n);
+  t = __builtin_bswap32(t);
+  t = (t >> 4 & 0x0f0f0f0f) | (t & 0x0f0f0f0f) << 4;
+  t = (t >> 2 & 0x33333333) | (t & 0x33333333) << 2;
+  t = (t >> 1 & 0x55555555) | (t & 0x55555555) << 1;
+  bits = len ? t >> (32 - len) : 0;
+  return true;
+}
+#else
+static inline bool word(const char *p, u32 &bits, int &len) {
+  bits = 0;
+  for (len = 0; len < 32; len++) { if (p[len] == '\n') return true; if (!p[len]) return false; bits = bits * 2 + (p[len] == '\t'); }
+  return false;
+}
+#endif
+static void parse(const char *p) {
+  auto next = [&]() -> int { int c = *p; if (!c) return -1; p++; return c; };
   auto number = [&]() -> cell {
     int c = next();
     if (c != ' ' && c != '\t') die(2, "bad number literal");
     bool neg = c == '\t';
+    u32 w; int len;
+    if (word(p, w, len)) { p += len + 1; return neg ? -((cell)w << 1) : (cell)w << 1; }
     u64 v = 0;
     size_t bits = 0;
     std::vector<bool> big;
@@ -281,11 +305,20 @@ static void parse(const std::string &src) {
     if (bits <= 60) return neg ? -(cell)(v << 1) : (cell)(v << 1);
     return cellFromBits(big, neg);
   };
+  // labels: short ones are found in a table, others by their text
+  const int SHORT = 20;
+  int *table = (int *)calloc((size_t)2 << SHORT, sizeof(int));
   std::unordered_map<std::string, int> ids;
   std::vector<int64_t> where;
-  std::string lab;
   auto label = [&]() -> int {
-    lab.clear();
+    u32 w; int len;
+    if (table && word(p, w, len) && len <= SHORT) {
+      p += len + 1;
+      int &id = table[w | 1u << len];
+      if (!id) { where.push_back(-1); id = (int)where.size(); }
+      return id - 1;
+    }
+    std::string lab;
     int c;
     while ((c = next()) != '\n') { if (c < 0) die(2, "unterminated label"); lab.push_back((char)c); }
     auto r = ids.emplace(lab, (int)where.size());
@@ -341,6 +374,38 @@ static void parse(const std::string &src) {
       in.arg = where[in.arg];
     }
   prog.push_back({END, 0});
+  free(table);
+}
+// The whole file without comments, followed by zero bytes.
+static char *readProgram(const char *file) {
+  int fd = open(file, O_RDONLY);
+  if (fd < 0) die(2, "cannot open program");
+  size_t cap = (size_t)1 << 16, n = 0;
+  struct stat st;
+  if (!fstat(fd, &st) && st.st_size > 0) cap = (size_t)st.st_size + 1;
+  char *b = (char *)malloc(cap + 64);
+  for (;;) {
+    if (!b) die(5, "memory limit exceeded");
+    ssize_t r = read(fd, b + n, cap - n);
+    if (r < 0 && errno == EINTR) continue;
+    if (r < 0) die(2, "cannot read program");
+    if (r == 0) break;
+    n += (size_t)r;
+    if (n == cap) { cap *= 2; b = (char *)realloc(b, cap + 64); }
+  }
+  close(fd);
+  size_t k = 0;
+  auto space = [](char c) { return (c == ' ') | (c == '\t') | (c == '\n'); };
+  while (k < n) {                                        // skip what is clean already, in blocks
+    bool ok = true;
+    for (size_t j = k; j < std::min(n, k + 256); j++) ok &= space(b[j]);
+    if (!ok) break;
+    k += 256;
+  }
+  if (k < n) { size_t i = k; for (; i < n; i++) if (space(b[i])) b[k++] = b[i]; n = k; }
+  memset(b + n, 0, 64);
+  prog.reserve(n / 12 + 16);
+  return b;
 }
 
 // ---------- exact interpreter (slow, checks everything) ----------
@@ -441,15 +506,9 @@ int main(int argc, char **argv) {
       "  --profile     interpret, then print instruction counts to stderr\n");
     return 2;
   }
-  FILE *f = fopen(file, "rb");
-  if (!f) die(2, "cannot open program");
-  std::string src;
-  char buf[65536];
-  size_t r;
-  while ((r = fread(buf, 1, sizeof buf, f)) > 0) src.append(buf, r);
-  fclose(f);
+  char *src = readProgram(file);
   parse(src);
-  src = std::string();
+  free(src);
   if (!inFiles.empty() && !optBatch) inFd = -1;
 
   heap = (cell *)reserve(RESERVE);

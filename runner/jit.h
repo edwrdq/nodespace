@@ -4,6 +4,7 @@
 // Values read from or written to constant addresses are remembered in registers
 // until a store to an unknown address, a call or a place that can be jumped to.
 // Chains of tests of one such cell against constants become jump tables.
+// The program is split into regions that no jump leaves; a region is compiled when it is first called.
 //   rbx heap base   r12 data stack pointer   r13 heap limit   r14 Ctx
 //   rax, rdx scratch; the registers in POOL hold cached stack values.
 #pragma once
@@ -49,7 +50,10 @@ enum { CC_O = 0, CC_AE = 3, CC_A = 7, CC_E = 4, CC_NE = 5, CC_S = 8, CC_L = 12, 
 
 struct Jit {
   Asm a;
-  std::vector<uint8_t *> at;                             // code address of each instruction
+  uint8_t **at = nullptr;                                // code address of each instruction, 0 if not compiled yet
+  std::vector<size_t> regions;                           // where each region starts, and the end of the program
+  struct Later { uint8_t *stub; std::vector<uint8_t *> sites; };
+  std::unordered_map<size_t, Later> later;               // calls to places that are not compiled yet
   std::vector<std::pair<uint8_t *, size_t>> fix;         // jumps to instructions
   enum Kind : uint8_t { CONST, REG, REGK, SLOT };
   struct Ent { Kind k; int r; int64_t v; };              // REGK: register plus pending tagged constant
@@ -73,7 +77,7 @@ struct Jit {
   struct Tree { bool ok = false; uint8_t *rest = nullptr; std::vector<uint8_t *> outs; int64_t lo = 0; std::vector<size_t> to; std::vector<uint8_t *> uses; };
   std::unordered_map<size_t, Tree> trees;                // by the instruction where the chain of tests starts
   std::vector<bool> inner;                               // tests inside a chain that starts elsewhere
-  uint8_t *tAdd, *tSub, *tMul, *tDiv, *tMod, *tCmp, *tLoad, *tStore, *tPutc, *tPutn, *tGetc, *tGetn, *tEnd, *tRet;
+  uint8_t *tAdd, *tSub, *tMul, *tDiv, *tMod, *tCmp, *tLoad, *tStore, *tPutc, *tPutn, *tGetc, *tGetn, *tEnd, *tRet, *tLazy;
 
   static bool imm32(int64_t v) { return v == (int64_t)(int32_t)v; }
   int alloc() { for (int r : POOL) if (!refs[r]) { refs[r] = 1; return r; } die(9, "register allocation failed"); }
@@ -517,13 +521,30 @@ struct Jit {
       }
     }
   }
-  void compile() {
+  void prepare() {
     size_t n = prog.size();
-    at.resize(n);
+    at = (uint8_t **)mmap(nullptr, n * sizeof *at, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (at == MAP_FAILED) die(5, "cannot reserve memory");
     isTarget.resize(n + 1); inner.resize(n + 1);
-    for (const Ins &in : prog) if (in.op == CALL || in.op == JMP || in.op == JZ || in.op == JN) isTarget[(size_t)in.arg] = true;
-    for (size_t i = 0; i + 1 < n; i++) if (prog[i].op == PUSH && prog[i + 1].op == LOAD && !inner[i]) tree(i);
+    size_t reach = 0;                                    // the furthest place jumped to so far
+    regions.push_back(0);
     for (size_t i = 0; i < n; i++) {
+      Op op = prog[i].op;
+      if (op < CALL || op > END) continue;
+      size_t t = (size_t)prog[i].arg;
+      if (op != RET && op != END) isTarget[t] = true;
+      if (op == JMP || op == JZ || op == JN) {
+        reach = std::max(reach, t);
+        while (regions.back() > t) regions.pop_back();
+      }
+      if ((op == JMP || op == RET || op == END) && reach <= i && i + 1 < n) regions.push_back(i + 1);
+    }
+    regions.push_back(n);
+  }
+  void compile(size_t from, size_t to) {
+    vs.clear(); known.clear(); base = 0; memset(refs, 0, sizeof refs);
+    for (size_t i = from; i + 1 < to; i++) if (prog[i].op == PUSH && prog[i + 1].op == LOAD && !inner[i]) tree(i);
+    for (size_t i = from; i < to; i++) {
       if (freeRegs() < 5) { forgetAll(); if (freeRegs() < 5) flush(); }
       at[i] = a.p;
       if (starts(i)) {
@@ -535,7 +556,14 @@ struct Jit {
       step(i, true);
     }
     emitStubs();
-    for (auto &f : fix) Asm::patch(f.first, at[f.second]);
+    for (auto &f : fix) {
+      if (at[f.second]) { Asm::patch(f.first, at[f.second]); continue; }
+      Later &l = later[f.second];
+      if (l.sites.empty()) { l.stub = a.p; a.b(0xb8); a.d((int64_t)f.second); Asm::patch(a.jmp(), tLazy); }
+      l.sites.push_back(f.first);
+      Asm::patch(f.first, l.stub);
+    }
+    fix.clear();
     while ((uintptr_t)a.p % 8) a.b(0xcc);
     for (auto &kv : trees) {
       if (kv.second.uses.empty()) continue;
@@ -543,13 +571,32 @@ struct Jit {
       for (uint8_t *u : kv.second.uses) Asm::patch(u, a.p);
       for (size_t x : kv.second.to) a.q((int64_t)at[x]);
     }
+    trees.clear();
+  }
+  // The code for instruction i, compiling its region and redirecting the calls that waited for it.
+  uint8_t *enter(size_t i) {
+    if (!at[i]) {
+      auto r = std::upper_bound(regions.begin(), regions.end(), i);
+      size_t from = r[-1], to = *r;
+      compile(from, to);
+      for (size_t k = from; k < to; k++) {
+        if (prog[k].op != LABEL || !isTarget[k]) continue;
+        auto l = later.find(k);
+        if (l == later.end()) continue;
+        for (uint8_t *s : l->second.sites) Asm::patch(s, at[k]);
+        later.erase(l);
+      }
+    }
+    return at[i];
   }
 };
+static Jit *theJit;
+extern "C" { static uint8_t *lazyEnter(size_t i) { return theJit->enter(i); } }
 
 static bool jitRun() {
-  Jit j;
+  Jit &j = *(theJit = new Jit);
   size_t size = prog.size() * 200 + 65536;
-  j.a.buf = j.a.p = (uint8_t *)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  j.a.buf = j.a.p = (uint8_t *)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (j.a.buf == MAP_FAILED) return false;
   j.tAdd = j.thunk(hAdd); j.tSub = j.thunk(hSub); j.tMul = j.thunk(hMul); j.tDiv = j.thunk(hDiv);
   j.tMod = j.thunk(hMod); j.tCmp = j.thunk(hCmp); j.tLoad = j.thunk(hLoad); j.tStore = j.thunk(hStore);
@@ -564,12 +611,22 @@ static bool jitRun() {
   a.mov(RSP, 8);
   a.movi(RAX, (int64_t)j.tRet);
   a.b(0x50);
-  j.compile();
-  if (mprotect(j.a.buf, size, PROT_READ | PROT_EXEC)) return false;
+  uint8_t *start = a.jmp();
+  // called with the number of an instruction in rax: compile it and go there
+  j.tLazy = a.p;
+  a.rm(0x89, RSP, R14, offsetof(Ctx, wsRsp));
+  a.rm(0x8b, RSP, R14, offsetof(Ctx, cRsp));
+  a.mov(7, RAX);
+  a.movi(RAX, (int64_t)lazyEnter);
+  a.b(0xff); a.b(0xd0);
+  a.rm(0x8b, RSP, R14, offsetof(Ctx, wsRsp));
+  a.b(0xff); a.b(0xe0);
+  j.prepare();
+  Asm::patch(start, j.enter(0));
+  if (optBatch) for (size_t i = 0; i + 1 < j.regions.size(); i++) j.enter(j.regions[i]);   // copies of the process share the code
   callBase = reserve(STACK_BYTES + 2 * GUARD);
   mprotect(callBase, GUARD, PROT_NONE);
   callBase += GUARD;
-  j.fix = {}; j.at = {}; j.stubs = {};
   ((void (*)(cell *, cell *, u64, Ctx *, char *))entry)(heap, stackBase, ctx.limit, &ctx, callBase + STACK_BYTES);
   return true;
 }
