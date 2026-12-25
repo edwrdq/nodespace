@@ -9,7 +9,7 @@ RUN = "const vm=require('vm');process.on('unhandledRejection',()=>{});const o=[]
 def differs(p):
     b = p.encode('utf-8', 'replace'); a = out(['env', 'TZ=UTC', 'node', '-e', RUN], b)
     if 'SyntaxError' in a or 'TIMEOUT' in a: return False
-    e = re.split(r'^\(in promise\)', out(['build/wsrun', '--time', '5', 'engine.ws'], b + b'\0'), maxsplit=1, flags=re.M)[0].rstrip('\n')
+    e = re.split(r'^\(in promise\)', out(['build/wsrun', '--time', '5', os.environ.get('ENGINE', 'engine.ws')], b + b'\0'), maxsplit=1, flags=re.M)[0].rstrip('\n')
     return a != re.sub(r'^Uncaught (\w+).*', r'Uncaught \1', e, flags=re.M)
 def pieces(s):
     # every balanced bracket group, statement and list item, longest first

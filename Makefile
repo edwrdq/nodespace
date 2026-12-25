@@ -14,7 +14,7 @@ engine.ws: lang/blank.py $(ENGINE)
 
 # every test of the project, side by side
 test: all
-	@printf '%s\n' 'python3 tests/test_engine.py' 'python3 tests/fuzz_numbers.py' 'python3 tests/test_runner.py' 'python3 tests/fuzz_runner.py 1000' 'sh tests/test_lang.sh' 'python3 tests/fuzz_dates.py 3000' 'python3 tests/fuzz_intl.py' 'JOBS=4 python3 tests/npm.py' 'python3 tests/fuzz_js.py 600' \
+	@printf '%s\n' 'python3 tests/test_engine.py' 'python3 tests/fuzz_numbers.py' 'python3 tests/test_runner.py' 'python3 tests/fuzz_runner.py 1000' 'sh tests/test_lang.sh' 'python3 tests/fuzz_dates.py 3000' 'python3 tests/fuzz_intl.py' 'JOBS=4 python3 tests/npm.py' 'python3 tests/fuzz_js.py 600' 'python3 tests/fuzz_syntax.py 20000' \
 	  | xargs -P 5 -I{} sh -c '{} > build/test.$$$$ 2>&1; r=$$?; cat build/test.$$$$; rm build/test.$$$$; exit $$r' && echo 'ALL TESTS PASS'
 
 sources:

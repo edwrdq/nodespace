@@ -89,10 +89,9 @@ fn gc() {
   if (bump > hiwater) hiwater = bump;
   if (bumpend > bump) { bump[0] = bump * 64; bump[1] = (bumpend - bump) * 2; if (bump + 2 > hiwater) hiwater = bump + 2; }
   msbase = ms = top;
-  mark(0, __vars_end);
+  mark(0, __arrays_end);                        // every variable and static array
   mark(__shadow, __sp);
   mark(__heap, sp + 16);
-  mark(char1, char1 + 256); mark(sint, sint + 256);
   while (ms > msbase) { ms--; p = ms[0]; mark(p + 2, p + p[1] / 2); }
   for (i = 0; i <= 64; i++) freel[i] = 0;
   chunks = 0; run = 0; alloced = 0;

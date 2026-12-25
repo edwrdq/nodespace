@@ -16,9 +16,10 @@ def run(cmd, data):
     try: r = subprocess.run(cmd, input=data, capture_output=True, timeout=100, preexec_fn=limits if cmd[0] == WSC else None)
     except subprocess.TimeoutExpired: return b'TIMEOUT'
     return r.stdout if r.returncode == 0 else r.stdout + b'\nexit code %d: ' % r.returncode + r.stderr[-300:]
+WANT = {}      # node's answers, asked for before the machine is busy: node's timers follow the real clock
 def program(f, mode):
     src = open(f, 'rb').read()
-    want = run(['node', f], b''); got = run(MODES[mode], src + b'\0')
+    want = WANT[f]; got = run(MODES[mode], src + b'\0')
     if got == want: return '%s on %s' % (f, mode), None
     a, b = want.decode(errors='replace').split('\n'), got.decode(errors='replace').split('\n')
     k = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b)))
@@ -36,6 +37,8 @@ def reproducible():
     r = subprocess.run([sys.executable, 'lang/blank.py', '-o', 'build/again.ws', '-m', 'build/again.map'] + files, capture_output=True)
     return 'engine.ws is what the sources compile to', None if r.returncode == 0 and open('build/again.ws', 'rb').read() == open(E, 'rb').read() else 'differs: run make'
 def main():
+    files = ['tests/fizzbuzz.js'] + sorted(glob.glob('tests/js/*.js'))
+    with cf.ThreadPoolExecutor(4) as ex: WANT.update(zip(files, ex.map(lambda f: run(['node', f], b''), files)))
     jobs = [(only_whitespace,), (protected,), (reproducible,)] + [(program, 'tests/fizzbuzz.js', m) for m in MODES]
     for f in sorted(glob.glob('tests/js/*.js')):
         jobs += [(program, f, 'runner'), (program, f, 'strict, floor division')]

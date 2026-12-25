@@ -155,7 +155,7 @@ fn topattern(n, binding) {
       if (strict || !binding) checkbind(n.na);
       return n;
     case N_MEMBER, N_INDEX, N_PRIVMEM: if (binding) synerr("Invalid destructuring assignment target"); return n;
-    case N_ARRPAT, N_OBJPAT: if (isparen(n)) synerr("Invalid destructuring assignment target"); return n;
+    case N_ARRPAT, N_OBJPAT: if (isparen(n)) synerr("Invalid destructuring assignment target"); if (binding) onlynames(n); return n;
     case N_ASSIGN:
       if (isparen(n) || n.na != '=') synerr("Invalid destructuring assignment target");
       if (binding) n.nb = topattern(n.nb, 1); else if (n.nb.nk == N_CALL) synerr("Invalid destructuring assignment target");
@@ -197,6 +197,12 @@ fn topattern(n, binding) {
       return n;
     default: synerr("Invalid destructuring assignment target");
   }
+}
+// a pattern of an assignment that turns out to be one of parameters
+fn onlynames(n) {
+  var l, i, e;
+  l = n.na;
+  for (i = 0; i < l.llen; i++) { e = at(l, i); if (e) { if (n.nk == N_OBJPAT && e.nk != N_REST) e = e.nb; else if (e.nk == N_REST) e = e.na; topattern(e, 1); } }
 }
 fn declpattern(n, kind) {
   var l, i;
@@ -400,7 +406,7 @@ fn assigncover() {
   covererr = 0; oa = awaitpos; oy = yieldpos; ox = exprpos; awaitpos = yieldpos = exprpos = 0;
   e = conditional();
   if (isp(P_ARROW)) {
-    if (e.nk == N_ID && !isparen(e)) { l = list(); checkbind(e.na); push(l, e); covererr = o; return arrow(l, 0, start, m, nf, ne); }
+    if (e.nk == N_ID && !isparen(e)) { if (e.na == "this" || e.na == "new.target") synerr("Malformed arrow function parameter list"); l = list(); checkbind(e.na); push(l, e); covererr = o; return arrow(l, 0, start, m, nf, ne); }
     if (e.nk == N_ARROWHEAD) {
       l = e.na;
       if (e.nb && awaitpos || exprpos) synerr("Illegal await-expression in formal parameters of async function");
@@ -473,7 +479,7 @@ fn yieldexpr() {
   next();
   if (tnl) return n;
   if (isp('*')) { next(); n.nb = 1; n.na = assign(); return n; }
-  if (tk == TK_EOF || isp(')') || isp(']') || isp('}') || isp(',') || isp(';') || isp(':') || isword("in") || isword("of")) return n;
+  if (tk == TK_EOF || isp(')') || isp(']') || isp('}') || isp(',') || isp(';') || isp(':') || isword("in")) return n;
   n.na = assign();
   return n;
 }
@@ -1018,7 +1024,7 @@ fn isletdecl() {
   if (!idstart(c)) return 0;
   // let in, let instanceof, let of are expressions
   o = cur; next();
-  r = !(isword("in") || isword("instanceof"));
+  r = !(isword("in") || isword("instanceof")) && (tk != TK_ID || tesc || !find(reserved, tv));
   cur = o - 3;
   next();
   return r;
@@ -1103,7 +1109,7 @@ fn usinghere(loop) {
 }
 fn usingdecls(k) {
   var n;
-  if (k == 2) { next(); if (!infn.fasync) infn.fhastla = 1; if (inparams || inclassinit) unexpected(); }
+  if (k == 2) { next(); if (!infn.fasync) infn.fhastla = 1; if (inparams || (inclassinit && !infn.fasync)) unexpected(); }
   next();
   inscope.susing = inscope.susing == 2 ? 2 : k;
   n = vardecls(D_USING); n.nc = k - 1;
@@ -1287,7 +1293,7 @@ fn forstmt() {
     } else if (usinghere(1)) k = D_USING;
     if (k) {
       if (k != D_USING) next();
-      if (k == D_LET && isword("of")) { t = peekch(); if (t != ';' && t != ',' && t != '=' && t != 'o') unexpected(); }
+      if (k == D_LET && isword("of")) { t = peekch(); if (t != ';' && t != ',' && t != '=' && t != 'o' && t != 'i') unexpected(); }
       i = k == D_USING ? usingdecls(isword("await") ? 2 : 1) : vardecls(k);
       l = i.nb;
       if (k == D_USING && isword("in")) synerr("Invalid left-hand side in for-in loop");

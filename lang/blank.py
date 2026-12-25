@@ -831,7 +831,7 @@ class Compiler:
     def compile(s):
         p = s.p
         for g in ('__sp', '__thrown', '__exc', '__scratch'): p.globals[g] = len(p.globals)
-        for c in ('__vars_end', '__shadow', '__shadow_end', '__heap'): p.consts.setdefault(c, ('array', c))
+        for c in ('__vars_end', '__arrays_end', '__shadow', '__shadow_end', '__heap'): p.consts.setdefault(c, ('array', c))
         shadow = p.consts.get('SHADOW_SIZE', 20000)
         s.analyse()
         s.savers, s.local_names = set(), []
@@ -866,7 +866,7 @@ class Compiler:
         zero_end = top
         top += 64       # nothing lives here: a runner that keeps variables in registers can tell them from arrays
         for n, size in p.arrays: addr['a', n] = top; top += size
-        litbuf = top; top += 16384 if p.strings else 0
+        litbuf = top; addr['a', '__arrays_end'] = top; top += 16384 if p.strings else 0
         addr['a', '__shadow'] = top; top += shadow; addr['a', '__shadow_end'] = top
         addr['a', '__heap'] = top
         start = []
@@ -1006,7 +1006,7 @@ def main():
     t = time.time()
     try:
         p = Program()
-        for c in ('__vars_end', '__shadow', '__shadow_end', '__heap'): p.consts[c] = ('array', c)
+        for c in ('__vars_end', '__arrays_end', '__shadow', '__shadow_end', '__heap'): p.consts[c] = ('array', c)
         p.globals['__null'] = 0; p.globals['__sp'] = 1
         for f in files: Parser(p, lex(open(f).read(), f)).top()
         c = Compiler(p)

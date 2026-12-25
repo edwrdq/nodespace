@@ -17,7 +17,7 @@ process.on('unhandledRejection', () => {});
 '''
 want = json.loads(subprocess.run(['node', '-e', RUN], input=json.dumps(progs).encode(), capture_output=True, check=True, env=dict(os.environ, TZ='UTC')).stdout)
 def run(p):
-    r = subprocess.run(['build/wsrun', '--time', '20', '--mem', '2000', 'engine.ws'], input=p.encode('utf-8', 'surrogatepass') + b'\0', capture_output=True)
+    r = subprocess.run(['build/wsrun', '--time', '20', '--mem', '2000', os.environ.get('ENGINE', 'engine.ws')], input=p.encode('utf-8', 'surrogatepass') + b'\0', capture_output=True)
     out = re.split(r'^\(in promise\)', r.stdout.decode('utf-8', 'replace'), maxsplit=1, flags=re.M)[0].rstrip('\n');     # reports of unhandled rejections come last
     err = r.stderr.decode('utf-8', 'replace')
     return out, err
