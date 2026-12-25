@@ -1,8 +1,75 @@
-// Named time zones.
+// Named time zones, on the tables in zonedata.bl. A zone is a number from 1; times are seconds since 1970.
 const NOTRANS = 1000000000000000;
-fn zonefind(s) { return 0; }
-fn zonename(i) { return "UTC"; }
-fn zoneprimary(i) { return i; }
-fn zoneoff(i, sec) { return 0; }
-fn zonenext(i, sec) { return NOTRANS; }
-fn zoneprev(i, sec) { return NOTRANS; }
+var zinfo, znames, zindex, zdata, zcache;
+fn zoneinit() {
+  var t, i, k = 0, b, c;
+  if (zinfo) return 0;
+  t = rawtable(ZTEXT + 6); d_ztext(t + 2);
+  znames = list(); zindex = newtable(); b = list();
+  for (i = 0; i < ZTEXT * 2; i++) {
+    c = i % 2 ? t[i / 2 + 2] % 256 : t[i / 2 + 2] / 256;
+    if (c == '\n') { b = atomize(bufstr(b)); push(znames, b); k++; tput(zindex, atomize(flat(lowercase(b))), mkint(k)); b = list(); } else if (c) push(b, c);
+  }
+  zdata = rawtable(ZDATA + 6); d_zdata(zdata + 2); zcache = alloc(T_VEC, ZN + 4);
+  t = rawtable(ZN * 2 + 6); d_zinfo(t + 2); zinfo = t;
+}
+fn zonefind(s) { var p; zoneinit(); p = find(zindex, atomize(flat(lowercase(flat(s))))); return p ? intval(p[1]) : 0; }
+fn zonename(i) { return at(znames, i - 1); }
+fn zoneprimary(i) { var p = zinfo[i * 2 + 1]; return p ? p : -1; }       // -1 is UTC
+// a decoded zone: count, first offset, rule (0 or its address), then pairs of time and new offset
+fields 2 { zcount, zfirst, zrule }
+const ZP = 6;
+fn zoneget(i) {
+  var z = zcache[i + 1], p, u, n, k, v, t = -6000000000, d;
+  if (z) return z;
+  p = zdata + 2 + zinfo[i * 2]; u = p + 1; n = u[p[0]]; p = u + p[0] + 1;
+  z = rawtable(ZP + n * 2 + 2); z.zcount = n; z.zfirst = u[0] - 100000;
+  for (k = 0; k < n; k++) {
+    v = p[0]; d = v / 32;
+    if (d) { t += d * 900; p++; } else { t += p[1] * 1048576 + p[2]; p += 3; }
+    z[ZP + k * 2] = t; z[ZP + 1 + k * 2] = u[v % 32] - 100000;
+  }
+  z.zrule = p[0] ? p + 1 : 0;
+  zcache[i + 1] = z;
+  return z;
+}
+fn ruleday(y, v, t) {
+  // the local time, in seconds, of "weekday d of week w of month m"
+  var m = v / 64, w = v / 8 % 8, a = daysfromciv(y, m - 1, 1), d = a + fmodi(v % 8 - fmodi(a + 4, 7), 7) + 7 * (w - 1);
+  if (d >= daysfromciv(y, m, 1)) d -= 7;
+  return d * 86400 + t - 400000;
+}
+fn ruleon(r, y) { return ruleday(y, r[2], r[3]) - (r[0] - 100000); }
+fn ruleoff(r, y) { return ruleday(y, r[4], r[5]) - (r[1] - 100000); }
+fn ruleyear(sec) { civil(fdiv(sec, 86400) * DAY); return dt[0]; }
+fn zonepos(z, sec) {
+  // how many transitions are at or before sec
+  var a = 0, b = z.zcount, m;
+  while (a < b) { m = (a + b) / 2; if (z[ZP + m * 2] <= sec) a = m + 1; else b = m; }
+  return a;
+}
+fn zoneoff(i, sec) {
+  var z = zoneget(i), k = zonepos(z, sec), r = z.zrule, y, s, e;
+  if (k < z.zcount || !r) return k ? z[ZP + k * 2 - 1] : z.zfirst;
+  y = ruleyear(sec + r[0] - 100000); s = ruleon(r, y); e = ruleoff(r, y);
+  return (s < e ? sec >= s && sec < e : sec >= s || sec < e) ? r[1] - 100000 : r[0] - 100000;
+}
+fn zonenext(i, sec) {
+  // the first transition after sec
+  var z = zoneget(i), k = zonepos(z, sec), r = z.zrule, y, n, t, best = NOTRANS;
+  if (k < z.zcount) return z[ZP + k * 2];
+  if (!r) return NOTRANS;
+  y = ruleyear(sec);
+  for (n = y - 1; n < y + 2; n++) { t = ruleon(r, n); if (t > sec && t < best) best = t; t = ruleoff(r, n); if (t > sec && t < best) best = t; }
+  return best;
+}
+fn zoneprev(i, sec) {
+  // the last transition before sec
+  var z = zoneget(i), k = zonepos(z, sec - 1), r = z.zrule, y, n, t, best;
+  best = k ? z[ZP + k * 2 - 2] : 0 - NOTRANS;
+  if (k == z.zcount && r) {
+    y = ruleyear(sec);
+    for (n = y - 1; n < y + 2; n++) { t = ruleon(r, n); if (t < sec && t > best) best = t; t = ruleoff(r, n); if (t < sec && t > best) best = t; }
+  }
+  return best == 0 - NOTRANS ? NOTRANS : best;
+}

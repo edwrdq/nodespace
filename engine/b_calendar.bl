@@ -28,7 +28,7 @@ fn hebdays(y) {
 }
 fn hebnew(y) {
   var a = hebdays(y - 1), b = hebdays(y), c = hebdays(y + 1);
-  return b + (c - b == 356 ? 2 : b - a == 382 ? 1 : 0) - 2092591;
+  return b + (c - b == 356 ? 2 : b - a == 382 ? 1 : 0) - 2092590;
 }
 fn hebleap(y) { return fmodi(7 * y + 1, 19) < 7; }
 fn hebmonth(y, m) {

@@ -402,7 +402,7 @@ fn datefrom(c, f, reject) {
   return needlimits(ymstart(c, rY, rM) + d - 1);
 }
 fn needdayfirst(c, f) { if (!f[2 + F_DAY]) { typeerr("missing field: day"); } resolveym(c, f, 0); }
-fn ymcheck(ed) { if (ed < -100000018 || ed > 100000017) rangeerr("month is outside the supported range"); return ed; }
+fn ymcheck(ed) { if (ed < -100000019 || ed > 100000017) rangeerr("month is outside the supported range"); return ed; }
 fn ymfrom(c, f, reject) {
   resolveym(c, f, 0); resolvemonth(c, f, reject);
   return ymcheck(ymstart(c, rY, rM));
@@ -626,6 +626,7 @@ fn durparse(s) {
     if (!time && (ic(0) == 'T' || ic(0) == 't')) { time = 1; any = 0; jp++; if (jp >= je) badstr(s); continue; }
     st = jp; n = 0; while (isdigit(ic(0))) { n = n * 10 + js[jp] - '0'; jp++; }
     if (jp == st || fr) badstr(s);
+    if (n > p10(40)) rangeerr("duration is out of range");
     f = 0; c = ic(0);
     if (c == '.' || c == ',') { f = isofrac(); fr = 1; if (f < 0 || !time) badstr(s); }
     c = ic(0); if (c >= 'a') c -= 32; jp++;
@@ -1244,7 +1245,9 @@ fn t_durcmp(this, n, a) {
     if (r != 1) rangeerr("comparing years, months or weeks needs relativeTo");
     p = caladd(reCal, reDate, x[2], x[3], x[4], 0, 0) - reDate + x[5]; q = caladd(reCal, reDate, y[2], y[3], y[4], 0, 0) - reDate + y[5];
   } else { p = x[5]; q = y[5]; }
-  return cmpint(p * NSD + durns(x), q * NSD + durns(y));
+  p = p * NSD + durns(x); q = q * NSD + durns(y);
+  if (iabs(p) >= 9007199254740992000000000 || iabs(q) >= 9007199254740992000000000) rangeerr("duration is out of range");
+  return cmpint(p, q);
 }
 fn t_durround(this, n, a) {
   var v, o, l = -1, s, r = 0, inc = 1, m = RM_HEXPAND, el, i, t, ed, x;
@@ -1287,7 +1290,6 @@ fn t_durtotal(this, n, a) {
     t = addzdt(x, z, c, toint_(v), 0);
     if (u > U_DAY) return totaltime(t - x, u);
     i = diffzdt(x, t, z, c, u); local(z, x); e = lED; k = lNS;
-    if (t == x) return 1;
     nudgecal(t < x ? -1 : 1, i, x, t, e, k, z, c, 1, u, RM_TRUNC);
     return ratio(nuNum, nuDen);
   }

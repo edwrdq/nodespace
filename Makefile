@@ -1,6 +1,6 @@
 CXX ?= g++
 CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra
-ENGINE = engine/core.bl engine/num.bl engine/object.bl engine/lexer.bl engine/parser.bl engine/compile.bl engine/vm.bl engine/unicode.bl engine/caldata.bl $(sort $(wildcard engine/b_*.bl)) engine/main.bl
+ENGINE = engine/core.bl engine/num.bl engine/object.bl engine/lexer.bl engine/parser.bl engine/compile.bl engine/vm.bl engine/unicode.bl engine/caldata.bl engine/zonedata.bl $(sort $(wildcard engine/b_*.bl)) engine/main.bl
 
 all: build/wsrun engine.ws
 
