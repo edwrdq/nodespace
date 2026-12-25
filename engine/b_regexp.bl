@@ -9,7 +9,14 @@ fields 2 { xcode, xgroups, xnames, xuni, xregs, xsrc, xflags }           // comp
 var rxcache, RESTR, REFLAGS;
 
 var rxflags;
-fn rxerr(msg) { synerr(cat3(cat3("Invalid regular expression: /", rxsrc, "/"), rxflags, concat(": ", msg))); }
+// the flags in the order of the alphabet
+fn sortedflags(f) {
+  var c, i, r = "";
+  f = flat(f);
+  for (c = 'a'; c <= 'z'; c++) for (i = 0; i < f.slen; i++) if (f[i + 4] == c) r = concat(r, charstr(c));
+  return r;
+}
+fn rxerr(msg) { synerr(cat3(cat3("Invalid regular expression: /", rxsrc, "/"), sortedflags(rxflags), concat(": ", msg))); }
 fn rnode(k, a, b, c, d) { var n = alloc(T_VEC, 8); n.rk = k; n.ra = a; n.rb = b; n.rc2 = c; n.rd = d; return n; }
 fn rxcur() { return rp < rn ? rs[rp] : -1; }
 fn rxat(i) { return rp + i < rn ? rs[rp + i] : -1; }
@@ -85,6 +92,8 @@ fn setcanon0(l) {
 fn wordset(l) { addrange(l, '0', '9'); addrange(l, 'A', 'Z'); addrange(l, '_', '_'); addrange(l, 'a', 'z'); if (ru && ri) { addrange(l, 0x17F, 0x17F); addrange(l, 0x212A, 0x212A); } }
 fn spaceset(l) { addrange(l, 9, 13); addrange(l, 32, 32); addrange(l, 0xA0, 0xA0); addrange(l, 0x1680, 0x1680); addrange(l, 0x2000, 0x200A); addrange(l, 0x2028, 0x2029); addrange(l, 0x202F, 0x202F); addrange(l, 0x205F, 0x205F); addrange(l, 0x3000, 0x3000); addrange(l, 0xFEFF, 0xFEFF); }
 // \d \D \s \S \w \W \p \P after the backslash; returns a set or 0 (nothing consumed)
+var rincls;           // inside [ ]
+fn badprop() { rxerr(rincls ? "Invalid property name in character class" : "Invalid property name"); }
 fn classescape() {
   var c = rxcur(), l = list(), s, b, neg = 0;
   switch (c) {
@@ -97,12 +106,12 @@ fn classescape() {
     case 'p', 'P':
       if (!ru) return 0;
       rp++;
-      if (rxcur() != '{') rxerr("Invalid property name");
+      if (rxcur() != '{') badprop();
       rp++; b = list();
-      while (rxcur() != '}') { if (rp >= rn) rxerr("Invalid property name"); push(b, rs[rp]); rp++; }
+      while (rxcur() != '}') { if (rp >= rn) badprop(); push(b, rs[rp]); rp++; }
       b = propname(bufstr(b));
       s = upropname(b);
-      if (!s) { if (rv && c == 'p') if (stringprop(b, l)) { rp++; return l; } rxerr("Invalid property name"); }
+      if (!s) { if (rv && c == 'p') if (stringprop(b, l)) { rp++; return l; } badprop(); }
       addset(l, s);
       if (c == 'P') { if (rv && ri) l = setcanon(l); l = setinv(l); if (rv && ri) l = canononly(l); }
     default: return 0;
@@ -148,19 +157,19 @@ fn charescape(incls) {
     case 'c':
       v = rxcur();
       if ((v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') || (incls && !ru && v >= 0 && (isdigit(v) || v == '_'))) { rp++; return v % 32; }
-      if (ru) rxerr("Invalid unicode escape");
+      if (ru) rxerr("Invalid Unicode escape");
       rp -= 1;
       return '\\';
     case 'x': v = rxhex(2); if (v >= 0) return v; if (ru) rxerr("Invalid escape"); return 'x';
     case 'u': v = rxuni(); if (v >= 0) return v; if (ru) rxerr("Invalid Unicode escape"); return 'u';
     case '0', '1', '2', '3', '4', '5', '6', '7':
-      if (ru) { if (c == '0' && !(rxcur() >= '0' && rxcur() <= '9')) return 0; rxerr("Invalid escape"); }
+      if (ru) { if (c == '0' && !(rxcur() >= '0' && rxcur() <= '9')) return 0; rxerr("Invalid decimal escape"); }
       v = c - '0';
       if (rxcur() >= '0' && rxcur() <= '7') { v = v * 8 + rxcur() - '0'; rp++; if (v < 32) if (rxcur() >= '0' && rxcur() <= '7') { v = v * 8 + rxcur() - '0'; rp++; } }
       return v;
   }
   if (ru) { if (syntaxchar(c) || (incls && c == '-')) return c; rxerr("Invalid escape"); }
-  if (c == 'k' && rnamed) rxerr("Invalid named reference");
+  if (c == 'k' && rnamed) rxerr(incls ? "Invalid escape" : "Invalid named reference");
   return c;
 }
 // [ ... ] after the bracket
@@ -191,7 +200,7 @@ fn classatom() {
   rp++;
   if (rp >= rn) rxerr("\\ at end of pattern");
   if (rxcur() == 'b') { rp++; return 8; }
-  s = classescape();
+  rincls = 1; s = classescape(); rincls = 0;
   if (s) { clsset = s; return -1; }
   if (!ru && rxcur() == 'c') { c = rxat(1); if (!(c >= 0 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isdigit(c) || c == '_'))) return '\\'; }
   if (!ru) if (rxcur() == '8' || rxcur() == '9') { c = rxcur(); rp++; return c; }
@@ -206,13 +215,14 @@ fn vclass() {
   while (rxcur() != ']') {
     if (rp >= rn) rxerr("Unterminated character class");
     if (rxcur() == '&' && rxat(1) == '&') { if (first || op == 2 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 1; rp += 2; if (rxcur() == '&') rxerr("Invalid character in character class"); a = voperand(); r = setand(r, clsset); st = strand(st, clsstr, 1); continue; }
-    if (rxcur() == '-' && rxat(1) == '-') { if (first || op == 1 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 2; rp += 2; a = voperand(); r = setand(r, setinv(clsset)); st = strand(st, clsstr, 0); continue; }
+    if (rxcur() == '-' && rxat(1) == '-') { if (first) rxerr("Invalid character in character class"); if (op == 1 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 2; rp += 2; a = voperand(); r = setand(r, setinv(clsset)); st = strand(st, clsstr, 0); continue; }
     if (op) rxerr("Invalid set operation in character class");
     a = voperand(); s2 = clsstr;
     if (rxcur() == '-' && rxat(1) != '-') {
       if (a < 0) rxerr("Invalid character class");
-      rp++; b = voperand();
-      if (b < 0 || a > b) rxerr("Range out of order in character class");
+      rp++; if (rp >= rn) rxerr("Unterminated character class"); b = voperand();
+      if (b < 0) rxerr("Invalid character class");
+      if (a > b) rxerr("Range out of order in character class");
       clsset = list(); addrange(clsset, a, b); if (ri) clsset = setcanon(clsset);
       single = 0;
     } else single = first;
@@ -246,7 +256,7 @@ fn voperand() {
       rp++; l = list(); s = list(); b = list();
       while (1) {
         c = rxcur();
-        if (c < 0) rxerr("Invalid escape");
+        if (c < 0) rxerr("Unterminated character class");
         if (c == '|' || c == '}') {
           b = bufstr(b);
           if (b.slen && (b.slen == 1 || (b.slen == 2 && cpat(b, 0) > 65535))) addrange(l, cpat(b, 0), cpat(b, 0)); else push(s, b);
@@ -259,7 +269,7 @@ fn voperand() {
       clsset = ri ? setcanon(l) : l; clsstr = s;
       return -1;
     }
-    s = classescape();
+    rincls = 1; s = classescape(); rincls = 0;
     if (s) { clsset = ri ? setcanon(s) : s; if (clsstrp) { clsstr = clsstrp; clsstrp = 0; } return -1; }
     rp -= 1;
   }
@@ -372,7 +382,7 @@ fn parseterm() {
     case '.': rp++; n = rnode(RN_ANY, rdot, 0, 0, 0);
     case '[': rp++; if (rv) n = vnode(vclass()); else { v = classkey(']'); n = cachedclass(v, ']'); if (!n) { n = parseclass(); if (v) addprop(clscache, v, n, 7); } }
     case '*', '+', '?': rxerr("Nothing to repeat");
-    case '{': if (ru) rxerr("Nothing to repeat"); if (bracequant()) rxerr("Nothing to repeat"); rp++; n = charnode(c);
+    case '{': if (bracequant()) rxerr("Nothing to repeat"); if (ru) rxerr("Lone quantifier brackets"); rp++; n = charnode(c);
     case ']', '}': if (ru) rxerr("Lone quantifier brackets"); rp++; n = charnode(c);
     case '\\':
       rp++;
@@ -397,7 +407,7 @@ fn parseterm() {
   if (c == '*') { qmin = 0; qmax = -1; rp++; } else if (c == '+') { qmin = 1; qmax = -1; rp++; } else if (c == '?') { qmin = 0; qmax = 1; rp++; }
   else if (c == '{') { if (!bracequant()) { if (ru) rxerr("Incomplete quantifier"); return n; } }
   else return n;
-  if (!quant) rxerr("Nothing to repeat");
+  if (!quant) rxerr(n.rk == RN_LOOK ? "Invalid quantifier" : "Nothing to repeat");
   if (qmax >= 0 && qmin > qmax) rxerr("numbers out of order in {} quantifier");
   greedy = 1;
   if (rxcur() == '?') { greedy = 0; rp++; }
@@ -420,12 +430,12 @@ fn stringprop(name, l) {
   return 1;
 }
 fn groupname() {
-  var b = list(), c;
+  var b = list(), c, d;
   while (1) {
     if (rp >= rn) rxerr("Invalid capture group name");
     c = rs[rp];
     if (c == '>') { rp++; break; }
-    if (c == '\\') { rp++; if (rxcur() != 'u') rxerr("Invalid Unicode escape"); rp++; c = ru; ru = 1; c = rxuni() + c * 4194304; ru = c / 4194304; c = c % 4194304; if (c > 0x10FFFF) rxerr("Invalid Unicode escape"); }
+    if (c == '\\') { rp++; if (rxcur() != 'u') rxerr("Invalid capture group name"); rp++; d = ru; ru = 1; c = rxuni(); ru = d; if (c < 0 || c > 0x10FFFF) rxerr("Invalid Unicode escape"); }
     else { c = ru; ru = 1; c = rxnext() + c * 4194304; ru = c / 4194304; c = c % 4194304; }
     if (!(b.llen ? idpart(c) : idstart(c))) rxerr("Invalid capture group name");
     pushcp(b, c);
@@ -446,6 +456,7 @@ fn parsegroup() {
       rcount++; idx = rcount;
       addname(c, idx);
       n = closing();
+      closename(c, idx);
       return rnode(RN_GROUP, n, idx, 0, 0);
     }
     if (c == ':') { rp += 2; return rnode(RN_GROUP, closing(), 0, 0, 0); }
@@ -454,14 +465,14 @@ fn parsegroup() {
     while (1) {
       c = rxcur();
       if (c == ':') break;
-      if (c == '-') { if (neg) rxerr("Invalid group"); neg = 1; rp++; continue; }
+      if (c == '-') { if (neg) rxerr("Multiple dashes in flag group"); neg = 1; rp++; continue; }
       d = c == 'i' ? 1 : c == 'm' ? 2 : c == 's' ? 4 : 0;
       if (!d) rxerr("Invalid group");
-      if (on / d % 2 || off / d % 2) rxerr("Invalid group");
+      if (on / d % 2 || off / d % 2) rxerr("Repeated flag in flag group");
       if (neg) off += d; else on += d;
       rp++;
     }
-    if (neg && !on && !off) rxerr("Invalid group");
+    if (neg && !on && !off) rxerr("Invalid flag group");
     rp++;
     if (on % 2) ri = 1; if (on / 2 % 2) rmul = 1; if (on / 4) rdot = 1;
     if (off % 2) ri = 0; if (off / 2 % 2) rmul = 0; if (off / 4) rdot = 0;
@@ -473,15 +484,16 @@ fn parsegroup() {
   return rnode(RN_GROUP, closing(), idx, 0, 0);
 }
 // names: list of name, index, path of alternatives it sits in
-fn addname(name, idx) {
+// names are compared when a group ends, with those of open groups too
+fn addname(name, idx) { var q; push(rnames, name); push(rnames, idx); q = list(); setjoin(q, raltpath); push(rnames, q); }
+fn closename(name, idx) {
   var i, j, p, q, ok, n;
-  for (i = 0; i < rnames.llen; i += 3) if (at(rnames, i) == name) {
+  for (i = 0; i < rnames.llen; i += 3) if (at(rnames, i) == name && at(rnames, i + 1) != idx) {
     // allowed only when the two groups are in different alternatives of the same disjunction
     p = at(rnames, i + 2); q = raltpath; ok = 0; n = p.llen < q.llen ? p.llen : q.llen;
     for (j = 0; j < n; j += 2) { if (at(p, j) != at(q, j)) break; if (at(p, j + 1) != at(q, j + 1)) { ok = 1; break; } }
     if (!ok) rxerr("Duplicate capture group name");
   }
-  push(rnames, name); push(rnames, idx); q = list(); setjoin(q, raltpath); push(rnames, q);
 }
 var rdisj;
 fn disjunction() {
@@ -533,7 +545,7 @@ fn rxparse(s, f) {
   s = flat(s); rs = s + 4; rn = s.slen; rp = 0; rxsrc = s; rxflags = f;
   rv = hasflag(f, 'v'); ru = rv || hasflag(f, 'u'); ri = hasflag(f, 'i'); rmul = hasflag(f, 'm'); rdot = hasflag(f, 's');
   prescan();
-  rcount = 0; rnames = list(); rrefs = list(); raltpath = list(); rdisj = 0; clsstrp = 0;
+  rcount = 0; rnames = list(); rrefs = list(); rincls = 0; raltpath = list(); rdisj = 0; clsstrp = 0;
   n = disjunction();
   if (rp < rn) rxerr("Unmatched ')'");
   for (i = 0; i < rrefs.llen; i++) {

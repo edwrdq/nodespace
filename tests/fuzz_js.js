@@ -167,6 +167,24 @@ function watching() {
     const P = (t, id) => { const q = new Proxy(t, { get(t, k, r) { log('get' + id, name(k)); const v = Reflect.get(t, k, r === q ? t : r); return typeof v === 'function' && !Array.isArray(t) && (t instanceof Map || t instanceof Set || t instanceof Date || t instanceof RegExp && k !== 'exec' || ArrayBuffer.isView(t) || t instanceof Promise || t instanceof String || k === 'next') && k !== 'constructor' ? v.bind(t) : v; }, set(t, k, v, r) { log('set' + id, name(k)); return Reflect.set(t, k, v, r === q ? t : r); }, has(t, k) { log('has' + id, name(k)); return k in t; }, deleteProperty(t, k) { log('del' + id, name(k)); return delete t[k]; }, ownKeys(t) { log('keys' + id); return Reflect.ownKeys(t); }, getOwnPropertyDescriptor(t, k) { log('gopd' + id, name(k)); return Reflect.getOwnPropertyDescriptor(t, k); }, defineProperty(t, k, d) { log('def' + id, name(k), d); return Reflect.defineProperty(t, k, d); }, getPrototypeOf(t) { log('gpo' + id); return Reflect.getPrototypeOf(t); }, setPrototypeOf(t, p) { log('spo' + id); return Reflect.setPrototypeOf(t, p); }, isExtensible(t) { log('ext' + id); return Reflect.isExtensible(t); }, preventExtensions(t) { log('pext' + id); return Reflect.preventExtensions(t); }, ...typeof t === 'function' ? { apply(t, h, a) { log('apply' + id, a.length); return Reflect.apply(t, h, a); }, construct(t, a, n) { log('construct' + id, a.length, n === q); return Reflect.construct(t, a, n === q ? t : n); } } : {} }); return q; };
     ${Array.from({ length: 6 }, () => { const c = call(); return `try { log('>>', ${JSON.stringify(c.slice(0, 50))}); const r = ${c}; log('=', typeof r, typeof r === 'object' && r !== null ? Array.isArray(r) ? r.length : 0 : r); } catch (e) { log('threw', msg(e)); }`; }).join('\n')} return 0; })())`;
 }
+// regular expressions: all syntax, all flags, matched against short texts made of the same characters
+function regexes() {
+  const A = ['a', 'b', 'c', 'A', 'B', 'k', 'K', '\u212a', 's', '\u017f', 'S', '1', '_', ' ', '-', '\\n', '\u00e9', '\u00c9', '\u00df', '\u1e9e', '\u03c3', '\u03c2', '\u03a3', '\ud83d\ude00', '\ud83d', '\ude00', 'i', 'I', '\u0130', '\u0131', '\u01c5', '\u01c4', '\u2028'];
+  let v, u, g, names, d; const ch = () => pick(rnd(3) ? A.slice(0, 8) : A), esc = c => c === '-' && v ? '\\-' : c === '\\n' ? '\\n' : c;
+  const cls = () => pick(['\\d', '\\D', '\\w', '\\W', '\\s', '\\S', ...u || v ? ['\\p{L}', '\\P{Lu}', '\\p{Ll}', ...v ? [] : ['\\p{ASCII}'], '\\p{Script=Greek}', '\\p{Any}', '\\p{Lt}', '\\P{L}', '\\p{Emoji}'] : []]), one = () => rnd(4) ? esc(ch()) : pick(['\\x41', '\\u0061', '\\t', '\\cA', '\\0', '\\b', ...u || v ? ['\\u{1f600}', '\\u{61}', '\\ud83d\\ude00'] : ['\\a', '\\c', '\\8', '\\07']]).replace(/^\\b$/, rnd(9) ? 'c' : '\\b');
+  const range = () => pick(['a-c', 'A-C', 'a-z', '0-9', 'b-k', '\u00c0-\u00ff', '\\0-a', ...u || v ? ['\\u{1f600}-\\u{1f64f}'] : ['\\w-a']]), set = n => { const e = rnd(4) ? '' : '^', it = () => pick([one, one, cls, range])(); if (!v || rnd(2)) return `[${e}${many(3, it, '')}]`; const op = () => n <= 0 || rnd(2) ? pick([() => one().replace('\\b', 'b'), cls])() : set(n - 1), str = e ? '' : pick(['', '', '\\q{ab|c|}', '\\p{RGI_Emoji}']); return pick([() => `[${e}${op()}${rnd(2) ? '--' : '&&'}${op()}]`, () => `[${e}${op()}&&${op()}&&${op()}]`, () => `[${e}${op()}${str}${range()}]`, () => `[${e}${set(n - 1).replace('[^', '[')}${str}]`])(); };
+  const quant = () => pick(['*', '+', '?', '{2}', '{1,}', '{0,2}', '{3,}', '{0}']) + maybe(3, '?');
+  const term = () => { if (--d < 0) { d++; return one().replace('\\b', '\\B'); } try { const t = pick([() => esc(ch()), () => esc(ch()), () => esc(ch()), () => '.', cls, () => set(2), () => '^', () => '$', () => '\\b', () => { g++; return `(${dis()})`; }, () => `(?:${dis()})`, () => { g++; const n = pick(['n', 'm', 'x\u00e9']); names.push(n); return `(?<${n}>${dis()})`; }, () => `(?=${dis()})`, () => `(?!${dis()})`, () => `(?<=${dis()})`, () => `(?<!${dis()})`, () => g || !rnd(9) ? `\\${1 + rnd(g || 1)}` : 'a', () => names.length ? `\\k<${pick(names)}>` : pick(['b', 'b', '\\k']), () => `(?${pick(['i', '-i', 's', 'm', 'i-s', 'ims', '-ims'])}:${dis()})`])(); return rnd(3) || (/^(\^|\$|\\[bB]|\(\?<?[=!])/.test(t) && rnd(20)) ? t : t + quant(); } finally { d++; } };
+  const seq = () => Array.from({ length: 1 + rnd(3) }, term).join(''), dis = () => rnd(4) ? seq() : seq() + '|' + (rnd(5) ? seq() : '');
+  const txt = () => JSON.stringify(Array.from({ length: rnd(8) }, ch).join('').replace(/\\n/g, '\n')), out = [];
+  for (let i = 0; i < 20; i++) {
+    v = !rnd(4); u = !v && !rnd(2); g = 0; names = []; d = 4; let src = dis(); if (!rnd(6)) src = names.length ? src + '|' + src : src + '|(?<n>a)|(?<n>b)';
+    const fl = maybe(2, 'i') + maybe(3, 'g') + maybe(4, 'm') + maybe(4, 's') + maybe(6, 'y') + maybe(5, 'd') + (v ? 'v' : u ? 'u' : '');
+    const tx = () => u || v ? txt().replace(/[\ud800-\udfff]/g, 'z') : txt(); out.push(`T(${JSON.stringify(src)}, '${fl}', [${tx()}, ${tx()}, ${tx()}], ${pick(["'[$1$<n>$&]'", "'<$`>'", '(...a) => a.length + String(a[1])', '"$$$2"'])});`);
+  }
+  return `((() => { const T = (src, f, texts, rep) => { let r; try { r = new RegExp(src, f); } catch (e) { return log(src, e.message); } for (const t of texts) try { r.lastIndex = 0; const m = r.exec(t); log(src, f, t, m && [...m], m && m.index, m && m.groups && { ...m.groups }, m && m.indices && [...m.indices], r.lastIndex); r.lastIndex = 1; log(r.test(t), r.lastIndex, t.replace(r, rep), t.split(r, 5), t.search(r)); if (r.global) log(t.match(r), [...t.matchAll(r)].length); } catch (e) { log('threw', msg(e)); } };
+    ${out.join('\n')} return 0; })())`;
+}
 const single = process.argv[4];
 function expr() {
   if (depth > 1 && !rnd(30)) return pick([naming, driven, ordering, leaving, leaving])();
@@ -228,7 +246,7 @@ const out = [];
 for (let i = +process.argv[3]; i > 0; i--) {
   depth = 4 + rnd(4); names = 2; scopes = [[{ name: 'g0', kind: 'let' }, { name: 'g1', kind: 'let' }]]; fnKind = 'top'; loops = 0; labels = [];
   const strict = single === 'naming' ? '' : maybe(3, '"use strict"; '); let s = '';
-  for (let j = single ? 1 : 3 + rnd(8); j > 0; j--) s += (single ? `log(${{ ordering, classy, naming, driven, leaving, watching }[single]()});` : stmt()) + '\n';
+  for (let j = single ? 1 : 3 + rnd(8); j > 0; j--) s += (single ? `log(${{ ordering, classy, naming, driven, leaving, watching, regexes }[single]()});` : stmt()) + '\n';
   if (!rnd(3)) s = s.replace(/\b([vpfqi])(\d+)\b/g, `$1${LONG}$2`).replace(/\.a\b/g, '.a' + LONG).replace(/([{,(] ?)a: /g, `$1a${LONG}: `);
   out.push(`${strict}${PRE}let g0 = ${lit0()}, g1 = [1, 'two', { a: 3 }];\ntry {\n${s}} catch (e) { log('caught', msg(e)); }\n`);
 }
