@@ -119,8 +119,16 @@ fn copywithin(o, len, a) {
   return o;
 }
 fn ap_copywithin(this, n, a) { var o = toobject(this); return copywithin(o, lengthof(o), a); }
+fn fillgrow(o, n) { var d = o.d0, e = alloc(T_VEC, even(n + 2)); copychars(e + 2, d + 2, acap(d)); o.d0 = e; return 1; }
+fn hasbox(o, i, e) { var p = o.d0 + 2 + i, q = o.d0 + 2 + e; for (; p < q; p++) if (p[0]) if (ty2(p[0]) == T_BOX) return 1; return 0; }
 fn ap_fill(this, n, a) {
   var o = toobject(this), len = lengthof(o), i = relindex(a[1], len, 0), e = relindex(a[2], len, len);
+  // a plain array: the elements can be written directly
+  if (i < e) if (ty(o) == T_ARRAY) if (o.d0 && !o.oflags && !o.d2 && !protoindexed && o.proto == ArrayProto && e <= o.d1 && (e <= acap(o.d0) || (e < 100000000 && fillgrow(o, e))) && !hasbox(o, i, e)) {
+    var p = o.d0 + 2 + i, q = o.d0 + 2 + e, v = a[0];
+    for (; p < q; p++) p[0] = v;
+    return o;
+  }
   for (; i < e; i++) put(o, ikey(i), a[0]);
   return o;
 }

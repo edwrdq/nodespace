@@ -720,7 +720,10 @@ hot fn run() {
           case OP_NEWBOX: p = alloc(T_BOX, 4); if (pc[2]) p.boxval = UNDEF; fp[pc[1] + LOC] = p; pc += 3;
           case OP_BOXLOC: p = alloc(T_BOX, 4); p.boxval = fp[pc[1] + LOC]; fp[pc[1] + LOC] = p; pc += 2;
           case OP_COPYBOX: p = alloc(T_BOX, 4); p.boxval = fp[pc[1] + LOC].boxval; fp[pc[1] + LOC] = p; pc += 2;
-          case OP_TDZ: fp[pc[1] + LOC] = 0; pc += 2;
+          case OP_TDZ: p = fp + pc[1] + LOC; for (n = pc[2]; n; n -= 1) { p[0] = 0; p++; } pc += 3;
+          hot case OP_SETLOCCP: p = fp + pc[1] + LOC; if (p[0] == 0) tdz(pc[2]); sp--; p[0] = sp[0]; pc += 3;
+          hot case OP_GETLOCU: a = fp[pc[1] + LOC]; if (a == 0) tdz(pc[2]); sp[0] = a; sp[1] = UNDEF; sp += 2; pc += 3;
+          hot case OP_GETUPU: a = fp.fups[pc[1] + 2].boxval; if (a == 0) tdz(pc[2]); sp[0] = a; sp[1] = UNDEF; sp += 2; pc += 3;
           hot case OP_GETUP: a = fp.fups[pc[1] + 2].boxval; if (a == 0) tdz(pc[2]); sp[0] = a; sp++; pc += 3;
           hot case OP_SETUP, OP_INITUP: fp.fups[pc[1] + 2].boxval = sp[-1]; pc += 3;
           case OP_SETUPC: p = fp.fups[pc[1] + 2]; if (p.boxval == 0) tdz(pc[2]); p.boxval = sp[-1]; pc += 3;
@@ -732,6 +735,14 @@ hot fn run() {
             }
             if (!a) a = getglobal(pc[1], pc + 2, pc[0] == OP_TYPEOFGLOB);
             sp[0] = a; sp++; pc += 3;
+          hot case OP_GETGLOBU:
+            p = pc[2]; a = 0;
+            if (p) {
+              if (p % 2 == 0) a = p.boxval;
+              else { p = p / 2; b = globalobj.props; if (p + 2 < b[1] / 2) if (b[p] == pc[1]) if (b[p + 2] < F_ACC) a = b[p + 1]; }
+            }
+            if (!a) a = getglobal(pc[1], pc + 2, 0);
+            sp[0] = a; sp[1] = UNDEF; sp += 2; pc += 3;
           case OP_SETGLOB: p = pc[2]; if (p && p.boxval) p.boxval = sp[-1]; else { setglobal(pc[1], sp[-1], pc[3]); p = find(glex, pc[1]); if (p) if (p[1].boxkind != D_CONST) pc[2] = p[1]; } pc += 4;
           case OP_INITLEX: find(glex, pc[1])[1].boxval = sp[-1]; pc += 2;
           case OP_DECLVAR: if (!hasown(globalobj, pc[1])) addprop(globalobj, pc[1], UNDEF, pc[2] ? 7 : 3); pc += 3;
@@ -749,20 +760,35 @@ hot fn run() {
             if (k) if (a % 2 == 0) { t = ty(a); if (t == T_OBJ) { p = a.props; if (p) if (k + 2 < p[1] / 2) if (p[k] == pc[1]) if (p[k + 2] < F_ACC) c = p[k + 1]; } }
             sp[-1] = c ? c : propget(a, pc[1], pc + 2);
             pc += 3;
+          hot case OP_GETLOCP:
+            a = fp[pc[1] + LOC]; k = pc[4]; c = 0;
+            if (k) if (a % 2 == 0) { t = ty(a); if (t == T_OBJ) { p = a.props; if (p) if (k + 2 < p[1] / 2) if (p[k] == pc[3]) if (p[k + 2] < F_ACC) c = p[k + 1]; } }
+            if (!c) { if (a == 0) tdz(pc[2]); c = propget(a, pc[3], pc + 4); }
+            sp[0] = c; sp++; pc += 5;
+          hot case OP_THISP:
+            a = fp.fthis; k = pc[2]; c = 0;
+            if (k) if (a % 2 == 0) { t = ty(a); if (t == T_OBJ) { p = a.props; if (p) if (k + 2 < p[1] / 2) if (p[k] == pc[1]) if (p[k + 2] < F_ACC) c = p[k + 1]; } }
+            if (!c) c = propget(a, pc[1], pc + 2);
+            sp[0] = c; sp++; pc += 3;
+          hot case OP_LGETELEM:
+            a = fp[pc[1] + LOC]; b = k = fp[pc[3] + LOC]; c = 0;
+            if (k % 2) if (k > 0) if (a) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2) c = p[k + 2]; } }
+            if (!c) { if (a == 0) tdz(pc[2]); if (b == 0) tdz(pc[4]); c = getelem(a, b); }
+            sp[0] = c; sp++; pc += 5;
           hot case OP_GETELEM:
             a = sp[-2]; k = sp[-1]; c = 0;
             if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2) c = p[k + 2]; } }
             if (!c) c = getelem(a, sp[-1]);
             sp--; sp[-1] = c; pc++;
-          hot case OP_PUTPROP:
+          hot case OP_PUTPROP, OP_PUTPROPP:
             a = sp[-2]; k = pc[3]; b = sp[-1];
             if (k && a % 2 == 0 && ty(a) == T_OBJ && a.props && k + 2 < a.props[1] / 2 && a.props[k] == pc[1] && a.props[k + 2] % 2 && a.props[k + 2] < F_ACC) a.props[k + 1] = b;
             else {
               if (a % 2 == 0) if (ty(a) == T_OBJ) { p = find(a, pc[1]); if (p) if (p[2] < F_ACC) pc[3] = p - a.props; }
               setnamed(a, pc[1], b, pc[2]);
             }
-            sp--; sp[-1] = b; pc += 4;
-          hot case OP_PUTELEM:
+            if (pc[0] == OP_PUTPROPP) sp -= 2; else { sp--; sp[-1] = b; } pc += 4;
+          hot case OP_PUTELEM, OP_PUTELEMP:
             a = sp[-3]; k = sp[-2]; b = sp[-1]; c = 0;
             if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) {
               k = k / 2;
@@ -772,7 +798,7 @@ hot fn run() {
               }
             } }
             if (!c) setelem(a, sp[-2], b, pc[1]);
-            sp -= 2; sp[-1] = b; pc += 2;
+            if (pc[0] == OP_PUTELEMP) sp -= 3; else { sp -= 2; sp[-1] = b; } pc += 2;
           hot case OP_GETMETHOD: a = sp[-1]; sp[-1] = propget(a, pc[1], pc + 2); sp[0] = a; sp++; pc += 3;
           case OP_GETMELEM: a = sp[-2]; sp[-2] = getelem(a, sp[-1]); sp[-1] = a; pc++;
           case OP_DELPROP, OP_DELELEM:
@@ -792,6 +818,18 @@ hot fn run() {
             if (a % 2 && b % 2) { r = a + b - 1; if (r > VLIM || r < -VLIM) r = mknum(intval(r)); }
             else { t = ty0(a); if ((t == T_STR || t == T_ROPE) && isstr(b)) r = concat(a, b); else if ((t == T_FLOAT || t == 0) && (ty0(b) == T_FLOAT || b % 2)) r = numadd(a, b); else r = add(a, b); }
             sp[-1] = r; pc++;
+          hot case OP_GETLOCADDI: a = fp[pc[1] + LOC]; if (a % 2 && a < VLIM - 4000000000) sp[0] = a + pc[3] - 1; else { if (a == 0) tdz(pc[2]); sp[0] = a; sp++; a = add(a, pc[3]); sp--; sp[0] = a; } sp++; pc += 4;
+          hot case OP_GETLOCSUBI: a = fp[pc[1] + LOC]; if (a % 2 && a > 4000000000 - VLIM) sp[0] = a - pc[3] + 1; else { if (a == 0) tdz(pc[2]); a = arith(OP_SUB, a, pc[3]); sp[0] = a; } sp++; pc += 4;
+          hot case OP_LADD:
+            a = fp[pc[1] + LOC]; b = fp[pc[3] + LOC];
+            if (a % 2 && b % 2) { c = a + b - 1; if (c < VLIM && c > -VLIM) { sp[0] = c; sp++; pc += 5; continue; } }
+            if (a == 0) tdz(pc[2]); if (b == 0) tdz(pc[4]);
+            c = add(a, b); sp[0] = c; sp++; pc += 5;
+          hot case OP_LSUB:
+            a = fp[pc[1] + LOC]; b = fp[pc[3] + LOC];
+            if (a % 2 && b % 2) { c = a - b + 1; if (c < VLIM && c > -VLIM) { sp[0] = c; sp++; pc += 5; continue; } }
+            if (a == 0) tdz(pc[2]); if (b == 0) tdz(pc[4]);
+            c = arith(OP_SUB, a, b); sp[0] = c; sp++; pc += 5;
           hot case OP_ADDI: a = sp[-1]; if (a % 2 && a < VLIM - 4000000000) sp[-1] = a + pc[1] - 1; else sp[-1] = add(a, pc[1]); pc += 2;
           hot case OP_SUBI: a = sp[-1]; if (a % 2 && a > 4000000000 - VLIM) sp[-1] = a - pc[1] + 1; else sp[-1] = arith(OP_SUB, a, pc[1]); pc += 2;
           hot case OP_SUB:
@@ -830,6 +868,20 @@ hot fn run() {
             if (a % 2 && a < VLIM && a > -VLIM) p[0] = a + pc[2] * 2;
             else { if (a == 0) tdz(pc[3]); r = unaryop(pc[2] < 0 ? OP_DEC : OP_INC, a); fp[pc[1] + LOC] = r; }
             pc += 4;
+          hot case OP_INCLOOP:
+            p = fp + pc[1] + LOC; a = p[0];
+            if (a % 2 && a < VLIM && a > -VLIM) p[0] = a + pc[2] * 2;
+            else { if (a == 0) tdz(pc[3]); r = unaryop(pc[2] < 0 ? OP_DEC : OP_INC, a); fp[pc[1] + LOC] = r; }
+            pc += 4; if (alloced > gclimit) gc();
+          // a variable and a constant, or two variables, compared
+          hot case OP_KLT: a = fp[pc[1] + LOC]; b = pc[3]; if (a % 2 && b % 2) { if (a < b) pc = pc[4]; else pc += 5; } else { if (a == 0) tdz(pc[2]); if (less(a, b, 1) == 1) pc = pc[4]; else pc += 5; }
+          hot case OP_KNLT: a = fp[pc[1] + LOC]; b = pc[3]; if (a % 2 && b % 2) { if (a < b) pc += 5; else pc = pc[4]; } else { if (a == 0) tdz(pc[2]); if (less(a, b, 1) != 1) pc = pc[4]; else pc += 5; }
+          hot case OP_KGT: a = fp[pc[1] + LOC]; b = pc[3]; if (a % 2 && b % 2) { if (a > b) pc = pc[4]; else pc += 5; } else { if (a == 0) tdz(pc[2]); if (less(b, a, 0) == 1) pc = pc[4]; else pc += 5; }
+          hot case OP_KNGT: a = fp[pc[1] + LOC]; b = pc[3]; if (a % 2 && b % 2) { if (a > b) pc += 5; else pc = pc[4]; } else { if (a == 0) tdz(pc[2]); if (less(b, a, 0) != 1) pc = pc[4]; else pc += 5; }
+          hot case OP_KSEQ: a = fp[pc[1] + LOC]; b = pc[3]; if (a == 0) tdz(pc[2]); if (a % 2 && b % 2 ? a == b : stricteq(a, b)) pc = pc[4]; else pc += 5;
+          hot case OP_KSNE: a = fp[pc[1] + LOC]; b = pc[3]; if (a == 0) tdz(pc[2]); if (a % 2 && b % 2 ? a == b : stricteq(a, b)) pc += 5; else pc = pc[4];
+          hot case OP_LLT: a = fp[pc[1] + LOC]; b = fp[pc[3] + LOC]; if (a % 2 && b % 2) { if (a < b) pc = pc[5]; else pc += 6; } else { if (a == 0) tdz(pc[2]); if (b == 0) tdz(pc[4]); if (less(a, b, 1) == 1) pc = pc[5]; else pc += 6; }
+          hot case OP_LNLT: a = fp[pc[1] + LOC]; b = fp[pc[3] + LOC]; if (a % 2 && b % 2) { if (a < b) pc += 6; else pc = pc[5]; } else { if (a == 0) tdz(pc[2]); if (b == 0) tdz(pc[4]); if (less(a, b, 1) != 1) pc = pc[5]; else pc += 6; }
           hot case OP_JMP: pc = pc[1];
           hot case OP_LOOP: if (alloced > gclimit) gc(); pc++;
           hot case OP_JT: sp--; a = sp[0]; if (a == TRUE) pc = pc[1]; else if (a == FALSE) pc += 2; else pc = truthy(a) ? pc[1] : pc + 2;
@@ -934,6 +986,12 @@ hot fn run() {
           hot case OP_RET:
             r = sp[-1]; t = fp.fflag;
             if (t > 1) if (!isobj(r)) r = fp.fthis;
+            sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+            if (t % 2) return r;
+            if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
+            sp[0] = r; sp++; pc += 2;
+          hot case OP_RETU:
+            r = UNDEF; t = fp.fflag; if (t > 1) r = fp.fthis;
             sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
             if (t % 2) return r;
             if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);

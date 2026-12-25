@@ -4,7 +4,7 @@
 // Values read from or written to constant addresses are remembered in registers
 // until a store to an unknown address, a call or a place that can be jumped to.
 // Chains of tests of one such cell against constants become jump tables.
-// The program is split into regions that no jump leaves; a region is compiled when it is first called.
+// The program is split into regions that only far jumps and calls leave; a region is compiled when it is first entered.
 //   rbx heap base   r12 data stack pointer   r13 heap limit   r14 Ctx
 //   rax, rdx scratch; the registers in POOL hold cached stack values.
 #pragma once
@@ -52,8 +52,8 @@ struct Jit {
   Asm a;
   uint8_t **at = nullptr;                                // code address of each instruction, 0 if not compiled yet
   std::vector<size_t> regions;                           // where each region starts, and the end of the program
-  struct Later { uint8_t *stub; std::vector<uint8_t *> sites; };
-  std::unordered_map<size_t, Later> later;               // calls to places that are not compiled yet
+  struct Later { uint8_t *stub = nullptr; std::vector<uint8_t *> sites; std::vector<uint8_t **> cells; };
+  std::unordered_map<size_t, Later> later;               // calls, jumps and tables that lead to places that are not compiled yet
   std::vector<std::pair<uint8_t *, size_t>> fix;         // jumps to instructions
   enum Kind : uint8_t { CONST, REG, REGK, SLOT };
   struct Ent { Kind k; int r; int64_t v; };              // REGK: register plus pending tagged constant
@@ -521,6 +521,7 @@ struct Jit {
       }
     }
   }
+  static const size_t FARJUMP = 16384;                   // longer jumps do not join regions: one dispatcher would join them all
   void prepare() {
     size_t n = prog.size();
     at = (uint8_t **)mmap(nullptr, n * sizeof *at, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -533,13 +534,18 @@ struct Jit {
       if (op < CALL || op > END) continue;
       size_t t = (size_t)prog[i].arg;
       if (op != RET && op != END) isTarget[t] = true;
-      if (op == JMP || op == JZ || op == JN) {
+      if ((op == JMP || op == JZ || op == JN) && t + FARJUMP > i && t < i + FARJUMP) {
         reach = std::max(reach, t);
         while (regions.back() > t) regions.pop_back();
       }
       if ((op == JMP || op == RET || op == END) && reach <= i && i + 1 < n) regions.push_back(i + 1);
     }
     regions.push_back(n);
+  }
+  Later &waiting(size_t i) {
+    Later &l = later[i];
+    if (!l.stub) { l.stub = a.p; a.b(0xb8); a.d((int64_t)i); Asm::patch(a.jmp(), tLazy); }
+    return l;
   }
   void compile(size_t from, size_t to) {
     vs.clear(); known.clear(); base = 0; memset(refs, 0, sizeof refs);
@@ -558,18 +564,21 @@ struct Jit {
     emitStubs();
     for (auto &f : fix) {
       if (at[f.second]) { Asm::patch(f.first, at[f.second]); continue; }
-      Later &l = later[f.second];
-      if (l.sites.empty()) { l.stub = a.p; a.b(0xb8); a.d((int64_t)f.second); Asm::patch(a.jmp(), tLazy); }
+      Later &l = waiting(f.second);
       l.sites.push_back(f.first);
       Asm::patch(f.first, l.stub);
     }
     fix.clear();
+    for (auto &kv : trees) if (!kv.second.uses.empty()) for (size_t x : kv.second.to) if (!at[x]) waiting(x);
     while ((uintptr_t)a.p % 8) a.b(0xcc);
     for (auto &kv : trees) {
       if (kv.second.uses.empty()) continue;
       for (uint8_t *o : kv.second.outs) Asm::patch(o, kv.second.rest);
       for (uint8_t *u : kv.second.uses) Asm::patch(u, a.p);
-      for (size_t x : kv.second.to) a.q((int64_t)at[x]);
+      for (size_t x : kv.second.to) {
+        if (!at[x]) later[x].cells.push_back((uint8_t **)a.p);
+        a.q((int64_t)(at[x] ? at[x] : later[x].stub));
+      }
     }
     trees.clear();
   }
@@ -584,6 +593,7 @@ struct Jit {
         auto l = later.find(k);
         if (l == later.end()) continue;
         for (uint8_t *s : l->second.sites) Asm::patch(s, at[k]);
+        for (uint8_t **c : l->second.cells) *c = at[k];
         later.erase(l);
       }
     }
@@ -629,4 +639,18 @@ static bool jitRun() {
   callBase += GUARD;
   ((void (*)(cell *, cell *, u64, Ctx *, char *))entry)(heap, stackBase, ctx.limit, &ctx, callBase + STACK_BYTES);
   return true;
+}
+
+// Turns the sampled code addresses into instruction numbers; what is outside the compiled program counts as one past its end.
+static void showSamples() {
+  if (!theJit) return;
+  std::vector<std::pair<u64, size_t>> code;
+  for (size_t i = 0; i < prog.size(); i++) if (theJit->at[i]) code.push_back({(u64)theJit->at[i], i});
+  std::sort(code.begin(), code.end());
+  std::unordered_map<size_t, size_t> n;
+  for (u64 x : samples) {
+    auto k = std::upper_bound(code.begin(), code.end(), std::make_pair(x, ~(size_t)0));
+    n[k == code.begin() || x >= (u64)theJit->a.p ? prog.size() : k[-1].second]++;
+  }
+  for (auto &k : n) dprintf(2, "%zu %zu\n", k.first, k.second);
 }

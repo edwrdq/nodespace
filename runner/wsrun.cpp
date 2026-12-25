@@ -59,7 +59,10 @@ static inline void putByte(char c) {
 }
 static std::vector<u32> profile;         // executions of every instruction, for --profile
 static bool optProfile = false;
-static void showProfile() { if (optProfile) for (size_t i = 0; i < profile.size(); i++) if (profile[i]) dprintf(2, "%zu %u\n", i, profile[i]); }
+static bool optSample = false;
+static std::vector<u64> samples;         // code addresses seen by the timer of --sample
+static void showSamples();
+static void showProfile() { if (optSample) showSamples(); if (optProfile) for (size_t i = 0; i < profile.size(); i++) if (profile[i]) dprintf(2, "%zu %u\n", i, profile[i]); }
 [[noreturn]] static void die(int code, const char *msg) {
   flushOut();
   showProfile();
@@ -196,6 +199,7 @@ static cell hGetn(Ctx *c) {
 static cell hEnd(Ctx *c) {
   if (c->sp < stackBase) die(4, "stack underflow");
   flushOut();
+  showProfile();
   _exit(0);
 }
 static cell hRetEmpty(Ctx *) { die(4, "return with empty call stack"); }
@@ -281,14 +285,49 @@ static inline bool word(const char *p, u32 &bits, int &len) {
   bits = len ? t >> (32 - len) : 0;
   return true;
 }
+// The same for 31 to 60 characters.
+static inline bool longWord(const char *p, u64 &bits, int &len) {
+  u32 hi, lo;
+  __m128i a = _mm_loadu_si128((const __m128i *)(p + 32)), b = _mm_loadu_si128((const __m128i *)(p + 48));
+  __m128i nl = _mm_set1_epi8('\n');
+  u32 n = (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(a, nl)) | (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(b, nl)) << 16;
+  if (!n) return false;
+  len = 32 + __builtin_ctz(n);
+  if (len > 60 || p[31] == '\n') return false;
+  __m128i tab = _mm_set1_epi8('\t');
+  auto reverse = [](u32 t) { t = __builtin_bswap32(t); t = (t >> 4 & 0x0f0f0f0f) | (t & 0x0f0f0f0f) << 4; t = (t >> 2 & 0x33333333) | (t & 0x33333333) << 2; return (t >> 1 & 0x55555555) | (t & 0x55555555) << 1; };
+  __m128i c = _mm_loadu_si128((const __m128i *)p), d = _mm_loadu_si128((const __m128i *)(p + 16));
+  hi = reverse((u32)_mm_movemask_epi8(_mm_cmpeq_epi8(c, tab)) | (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(d, tab)) << 16);
+  lo = reverse((u32)_mm_movemask_epi8(_mm_cmpeq_epi8(a, tab)) | (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(b, tab)) << 16);
+  bits = ((u64)hi << 32 | lo) >> (64 - len);
+  return true;
+}
 #else
 static inline bool word(const char *p, u32 &bits, int &len) {
   bits = 0;
   for (len = 0; len < 32; len++) { if (p[len] == '\n') return true; if (!p[len]) return false; bits = bits * 2 + (p[len] == '\t'); }
   return false;
 }
+static inline bool longWord(const char *, u64 &, int &) { return false; }
 #endif
-static void parse(const char *p) {
+// Instructions by their first four characters, two bits each: space 0, tab 1, newline 2.
+struct Form { uint8_t op, len, kind; };                      // kind: 0 no argument, 1 number, 2 count, 3 label, 4 not an instruction
+static const Form *forms() {
+  static Form t[256];
+  static const struct { const char *text; Op op; int kind; } all[] = {
+    {"  ", PUSH, 1}, {" \n ", DUP, 0}, {" \n\t", SWAP, 0}, {" \n\n", DROP, 0}, {" \t ", COPY, 2}, {" \t\n", SLIDE, 2},
+    {"\n  ", LABEL, 3}, {"\n \t", CALL, 3}, {"\n \n", JMP, 3}, {"\n\t ", JZ, 3}, {"\n\t\t", JN, 3}, {"\n\t\n", RET, 0}, {"\n\n\n", END, 0},
+    {"\t   ", ADD, 0}, {"\t  \t", SUB, 0}, {"\t  \n", MUL, 0}, {"\t \t ", DIV, 0}, {"\t \t\t", MOD, 0}, {"\t\t ", STORE, 0}, {"\t\t\t", LOAD, 0},
+    {"\t\n  ", PUTC, 0}, {"\t\n \t", PUTN, 0}, {"\t\n\t ", GETC, 0}, {"\t\n\t\t", GETN, 0}};
+  for (int k = 0; k < 256; k++) t[k] = {END, 0, 4};
+  for (auto &f : all) {
+    int key = 0, n = (int)strlen(f.text);
+    for (int i = 0; i < n; i++) key |= (f.text[i] & 3) << 2 * i;
+    for (int k = 0; k < 256; k++) if ((k & ((1 << 2 * n) - 1)) == key) t[k] = {f.op, (uint8_t)n, (uint8_t)f.kind};
+  }
+  return t;
+}
+static void parse(const char *p, size_t size) {
   auto next = [&]() -> int { int c = *p; if (!c) return -1; p++; return c; };
   auto number = [&]() -> cell {
     int c = next();
@@ -297,6 +336,8 @@ static void parse(const char *p) {
     u32 w; int len;
     if (word(p, w, len)) { p += len + 1; return neg ? -((cell)w << 1) : (cell)w << 1; }
     u64 v = 0;
+    if (longWord(p, v, len)) { p += len + 1; return neg ? -(cell)(v << 1) : (cell)(v << 1); }
+    v = 0;
     size_t bits = 0;
     std::vector<bool> big;
     while ((c = next()) != '\n') {
@@ -330,6 +371,30 @@ static void parse(const char *p) {
     return r.first->second;
   };
   auto bad = [&]() { die(2, "unknown instruction"); };
+  // everything but the last few instructions, which may be cut off
+  const char *safe = size > 256 ? p + size - 256 : p;
+  const Form *form = forms();
+  while (p < safe) {
+    u32 w; int len;
+    memcpy(&w, p, 4);
+    Form f = form[(w & 0x03030303) * 0x01041040u >> 24];
+    p += f.len;
+    switch (f.kind) {
+      case 0: prog.push_back({(Op)f.op, 0}); break;
+      case 1:
+        if ((*p == ' ' || *p == '\t') && word(p + 1, w, len)) { bool neg = *p == '\t'; p += len + 2; prog.push_back({PUSH, neg ? -((cell)w << 1) : (cell)w << 1}); }
+        else prog.push_back({PUSH, number()});
+        break;
+      case 2: {
+        cell k = number();
+        if (k < 0 || isBig(k)) die(2, "bad copy or slide count");
+        prog.push_back({(Op)f.op, k >> 1});
+        break;
+      }
+      case 3: { int l = label(); if (f.op == LABEL && where[l] < 0) where[l] = (int64_t)prog.size(); prog.push_back({(Op)f.op, l}); break; }
+      default: bad();
+    }
+  }
   int c;
   while ((c = next()) >= 0) {
     if (c == ' ') {
@@ -381,10 +446,11 @@ static void parse(const char *p) {
   free(table);
 }
 // The whole file without comments, followed by zero bytes.
-static char *readProgram(const char *file) {
+static char *readProgram(const char *file, size_t &n) {
   int fd = open(file, O_RDONLY);
   if (fd < 0) die(2, "cannot open program");
-  size_t cap = (size_t)1 << 16, n = 0;
+  size_t cap = (size_t)1 << 16;
+  n = 0;
   struct stat st;
   if (!fstat(fd, &st) && st.st_size > 0) cap = (size_t)st.st_size + 1;
   char *b = (char *)malloc(cap + 64);
@@ -460,6 +526,7 @@ static char *reserve(size_t bytes) {
 #include "jit.h"
 #else
 static bool jitRun() { return false; }
+static void showSamples() {}
 #endif
 
 static void onSegv(int, siginfo_t *si, void *) {
@@ -471,6 +538,11 @@ static void onSegv(int, siginfo_t *si, void *) {
   flushOut();
   if (write(2, m, strlen(m))) {}
   _exit(4);
+}
+static void onSample(int, siginfo_t *, void *u) {
+#if defined(__x86_64__)
+  if (samples.size() < samples.capacity()) samples.push_back((u64)((ucontext_t *)u)->uc_mcontext.gregs[REG_RIP]);
+#endif
 }
 static void onAlarm(int) {
   flushOut();
@@ -488,6 +560,7 @@ int main(int argc, char **argv) {
     else if (a == "--floor") optFloor = true;
     else if (a == "--strict") optStrict = optInterp = true;
     else if (a == "--profile") optProfile = optInterp = true;
+    else if (a == "--sample") optSample = true;
     else if (a == "--time" && i + 1 < argc) optTime = atof(argv[++i]);
     else if (a == "--mem" && i + 1 < argc) optMemMB = (size_t)atol(argv[++i]);
     else if (a == "--batch" && i + 1 < argc) optBatch = atoi(argv[++i]);
@@ -506,11 +579,13 @@ int main(int argc, char **argv) {
       "  --mem MB      heap limit (default 4096)\n"
       "  --nul         append one NUL character to the input\n"
       "  --batch N     run to the first read, then serve jobs from stdin, N at a time\n"
-      "  --profile     interpret, then print instruction counts to stderr\n");
+      "  --profile     interpret, then print instruction counts to stderr\n"
+      "  --sample      print to stderr where a timer found the compiled program, as instruction and count\n");
     return 2;
   }
-  char *src = readProgram(file);
-  parse(src);
+  size_t size;
+  char *src = readProgram(file, size);
+  parse(src, size);
   free(src);
   if (!inFiles.empty() && !optBatch) inFd = -1;
 
@@ -537,6 +612,15 @@ int main(int argc, char **argv) {
   sb.sa_flags = SA_ONSTACK;
   sigaction(SIGALRM, &sb, nullptr);
   if (optTime > 0) setTimer(optTime);
+  if (optSample) {
+    samples.reserve(1 << 20);
+    struct sigaction sp{};
+    sp.sa_sigaction = onSample;
+    sp.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigaction(SIGPROF, &sp, nullptr);
+    itimerval iv{{0, 250}, {0, 250}};
+    setitimer(ITIMER_PROF, &iv, nullptr);
+  }
   if (!optInterp && jitRun()) return 0;
   profile.resize(prog.size());
   interpret();

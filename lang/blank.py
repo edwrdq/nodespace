@@ -702,7 +702,7 @@ class Compiler:
             end, dflt = s.lab(), s.lab()
             pairs, bodies = [], []
             for vals, b, w in st[2]:
-                l = s.lab(); bodies.append((l, b)); pairs += [(q, l, w) for q in vals]
+                l = s.lab(); CASES[l] = vals; bodies.append((l, b)); pairs += [(q, l, w) for q in vals]
             s.tree(t, sorted(pairs), dflt, None, None)
             for l, b in bodies: s.o('label', l); s.st(b); s.o('jmp', end)
             s.o('label', dflt); s.st(st[3]); s.o('label', end)
@@ -962,6 +962,7 @@ WS = {'dup': ' \n ', 'swap': ' \n\t', 'drop': ' \n\n', 'add': '\t   ', 'sub': '\
       'store': '\t\t ', 'load': '\t\t\t', 'ret': '\n\t\n', 'end': '\n\n\n', 'putc': '\t\n  ', 'putn': '\t\n \t', 'getc': '\t\n\t ', 'getn': '\t\n\t\t',
       'label': '\n  ', 'call': '\n \t', 'jmp': '\n \n', 'jz': '\n\t ', 'jn': '\n\t\t', 'push': '  '}
 
+CASES = {}      # label -> values of the switch case that starts there, for the map file
 def emit(parts, addr):
     count = {}
     for n, code in parts:
@@ -986,7 +987,9 @@ def emit(parts, addr):
                 v = c[1]
                 out.append('  ' + num(addr[v] if isinstance(v, tuple) else v))
             elif op == 'call': out.append(WS[op] + names['F' + c[1]])
-            elif op in ('label', 'jmp', 'jz', 'jn'): out.append(WS[op] + names[c[1]])
+            elif op in ('label', 'jmp', 'jz', 'jn'):
+                out.append(WS[op] + names[c[1]])
+                if op == 'label' and c[1] in CASES: mp.append((index, '%s case %s' % (n, ' '.join(map(str, CASES[c[1]])))))
             else: out.append(WS[op])
             index += 1
     return ''.join(out), index, mp

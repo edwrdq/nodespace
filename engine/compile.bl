@@ -16,7 +16,8 @@ enum {
   OP_ITERINIT, OP_ITERNEXT, OP_ITERSTEP, OP_ITERREST, OP_ITERCLOSE, OP_ITERCLOSET, OP_AITERINIT, OP_AITERCALL, OP_AITERCHK, OP_AITERRET, OP_AITERRETT, OP_CHKOBJ, OP_FORIN, OP_FORINNEXT,
   OP_ARGS, OP_MARGS, OP_REST, OP_GENSTART, OP_ASYNCSTART, OP_YIELD, OP_AWAIT, OP_RESUME, OP_YSCALL, OP_YSCHK, OP_YIELDRAW, OP_PUSHMODE, OP_YSINIT,
   OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP,
-  OP_GETLOC2, OP_GETLOCK, OP_SETLOCP,
+  OP_GETLOC2, OP_GETLOCK, OP_SETLOCP, OP_SETLOCCP, OP_PUTPROPP, OP_PUTELEMP, OP_GETUPU, OP_GETGLOBU, OP_GETLOCU, OP_GETLOCP, OP_THISP, OP_GETLOCADDI, OP_GETLOCSUBI,
+  OP_KLT, OP_KNLT, OP_KGT, OP_KNGT, OP_KSEQ, OP_KSNE, OP_LLT, OP_LNLT, OP_LADD, OP_LSUB, OP_LGETELEM, OP_INCLOOP, OP_RETU,
   OP_DISPNEW, OP_DISPADD, OP_DISPBEGIN, OP_DISPSTEP, OP_DISPERR, OP_DISPEND, OP_TAILCALL
 }
 fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar, fsnotail, fslastcall, fsdexit }
@@ -32,35 +33,80 @@ var fs;            // function being compiled
 
 // ---- emitting ----
 // Common neighbours are joined into one instruction, unless a label lies between them (fsbar).
-// fslast is the position of the last GETLOC or SETLOC.
-macro joins(c, n) = c.llen == fs.fslast + n && fs.fsbar != c.llen;
+// fslast is the position of the latest instruction that may be joined with the next one.
+// The operands of the first instruction stay where they are, those of the second follow.
+hot fn joins(c, op, n) { var l = fs.fslast; return c.llen == l + n && c.lvec[l + 2] == op && fs.fsbar != c.llen; }
+macro join(c, op) = c.lvec[fs.fslast + 2] = op;
 hot fn e0(op, d) {
   var c = fs.fscode;
   fs.fsd += d;
-  if (op == OP_POP) if (joins(c, 3)) if (c.lvec[fs.fslast + 2] == OP_SETLOC) { c.lvec[fs.fslast + 2] = OP_SETLOCP; fs.fslast = -9; return 0; }
+  switch (op) {
+    case OP_POP:
+      if (joins(c, OP_SETLOC, 3)) { join(c, OP_SETLOCP); return 0; }
+      if (joins(c, OP_SETLOCC, 3)) { join(c, OP_SETLOCCP); return 0; }
+      if (joins(c, OP_PUTPROP, 4)) { join(c, OP_PUTPROPP); return 0; }
+      if (joins(c, OP_PUTELEM, 2)) { join(c, OP_PUTELEMP); return 0; }
+    case OP_UNDEF:
+      if (joins(c, OP_GETLOC, 3)) { join(c, OP_GETLOCU); return 0; }
+      if (joins(c, OP_GETUP, 3)) { join(c, OP_GETUPU); return 0; }
+      if (joins(c, OP_GETGLOB, 3)) { join(c, OP_GETGLOBU); return 0; }
+      fs.fslast = c.llen;
+    case OP_THIS: fs.fslast = c.llen;
+    case OP_RET: if (joins(c, OP_UNDEF, 1)) { join(c, OP_RETU); return 0; }
+    case OP_LOOP: if (joins(c, OP_INCLOC, 4)) { join(c, OP_INCLOOP); return 0; }
+    case OP_ADD: if (joins(c, OP_GETLOC2, 5)) { join(c, OP_LADD); return 0; }
+    case OP_SUB: if (joins(c, OP_GETLOC2, 5)) { join(c, OP_LSUB); return 0; }
+    case OP_GETELEM: if (joins(c, OP_GETLOC2, 5)) { join(c, OP_LGETELEM); return 0; }
+  }
   push(c, op);
 }
 hot fn e1(op, a, d) {
   var c = fs.fscode;
   if (op == OP_CALL) fs.fslastcall = c.llen + 2;
   fs.fsd += d;
-  if (op == OP_CONST) if (joins(c, 3)) if (c.lvec[fs.fslast + 2] == OP_GETLOC) { c.lvec[fs.fslast + 2] = OP_GETLOCK; push(c, a); fs.fslast = -9; return 0; }
+  switch (op) {
+    case OP_CONST: if (joins(c, OP_GETLOC, 3)) { join(c, OP_GETLOCK); push(c, a); return 0; }
+    case OP_ADDI: if (joins(c, OP_GETLOC, 3)) { join(c, OP_GETLOCADDI); push(c, a); return 0; }
+    case OP_SUBI: if (joins(c, OP_GETLOC, 3)) { join(c, OP_GETLOCSUBI); push(c, a); return 0; }
+    case OP_PUTELEM: fs.fslast = c.llen;
+    case OP_TDZ:
+      // slots from a on: [slot, how many]
+      if (joins(c, OP_TDZ, 3)) if (c.lvec[c.llen] + c.lvec[c.llen + 1] == a) { c.lvec[c.llen + 1]++; return 0; }
+      fs.fslast = c.llen; push(c, op); push(c, a); push(c, 1);
+      return 0;
+  }
   push(c, op); push(c, a);
 }
 hot fn e2(op, a, b, d) {
   var c = fs.fscode;
   fs.fsd += d;
-  if (op == OP_GETLOC) {
-    if (joins(c, 3)) if (c.lvec[fs.fslast + 2] == OP_GETLOC) { c.lvec[fs.fslast + 2] = OP_GETLOC2; push(c, a); push(c, b); fs.fslast = -9; return 0; }
-    fs.fslast = c.llen;
-  } else if (op == OP_SETLOC) fs.fslast = c.llen;
+  switch (op) {
+    case OP_GETLOC:
+      if (joins(c, OP_GETLOC, 3)) { join(c, OP_GETLOC2); push(c, a); push(c, b); return 0; }
+      fs.fslast = c.llen;
+    case OP_SETLOC, OP_SETLOCC, OP_GETUP, OP_GETGLOB, OP_PUTPROP, OP_INCLOC: fs.fslast = c.llen;
+    case OP_GETPROP:
+      if (joins(c, OP_THIS, 1)) { join(c, OP_THISP); push(c, a); push(c, b); return 0; }
+      if (joins(c, OP_GETLOC2, 5)) {
+        // two variables, a property of the second one: the first goes by itself
+        join(c, OP_GETLOC); fs.fslast = c.llen - 2; push(c, c.lvec[c.llen + 1]); c.lvec[c.llen] = c.lvec[c.llen - 1]; join(c, OP_GETLOC);
+      }
+      if (joins(c, OP_GETLOC, 3)) { join(c, OP_GETLOCP); push(c, a); push(c, b); return 0; }
+  }
   push(c, op); push(c, a); push(c, b);
 }
 fn e3(op, a, b, c, d) { e2(op, a, b, d); push(fs.fscode, c); }
 fn newlab() { push(fs.fslab, 0 - 1); return fs.fslab.llen - 1; }
 fn setlab(l) { fs.fsbar = fs.fscode.llen; fs.fslab.lvec[l + 2] = fs.fscode.llen; }
 fn fixhere(l) { push(fs.fsfix, fs.fscode.llen); push(fs.fsfix, l); push(fs.fscode, 0); }
-fn ej(op, l, d) { push(fs.fscode, op); fixhere(l); fs.fsd += d; }
+fn ej(op, l, d) {
+  var c = fs.fscode, k = 0;
+  if (joins(c, OP_GETLOCK, 4)) switch (op) {
+    case OP_JLT: k = OP_KLT; case OP_JNLT: k = OP_KNLT; case OP_JGT: k = OP_KGT; case OP_JNGT: k = OP_KNGT; case OP_JSEQ: k = OP_KSEQ; case OP_JSNE: k = OP_KSNE;
+  } else if (joins(c, OP_GETLOC2, 5)) switch (op) { case OP_JLT: k = OP_LLT; case OP_JNLT: k = OP_LNLT; }
+  if (k) join(c, k); else push(c, op);
+  fixhere(l); fs.fsd += d;
+}
 fn here() { fs.fsbar = fs.fscode.llen; return fs.fscode.llen; }
 fn handler(start, end, target) {
   var h = fs.fshand;
@@ -1118,6 +1164,11 @@ fn stmt(n) {
     case N_FORIN: genforin(n, lab); fs.fsloc = on;
     case N_RETURN:
       if (n.na && fs.fsfd.fstrict && !fs.fsfd.fasync && !fs.fsfd.fgen && !fs.fsderived && !fs.fsnotail && !hasunwind(fs.fsctl)) { gentail(n.na); return 0; }
+      if (n.na) if (n.na.nk == N_COND) if (!fs.fsderived && !fs.fsfd.fasync && !hasunwind(fs.fsctl)) {
+        // both branches return
+        l = newlab(); gencond(n.na.na, l, 0); gen(n.na.nb); e0(OP_RET, -1); setlab(l); gen(n.na.nc); e0(OP_RET, -1);
+        return 0;
+      }
       if (n.na) gen(n.na); else e0(OP_UNDEF, 1);
       if (n.na && fs.fsfd.fasync && (fs.fsfd.fgen || hasunwind(fs.fsctl))) genawait();
       genreturn(fs.fsctl);
