@@ -34,7 +34,7 @@ fn defprops(o, ps) {
   for (i = 0; i < l.llen; i += 2) if (!defown(o, at(l, i), at(l, i + 1))) typeerr(concat("Cannot redefine property: ", keystr(at(l, i))));
 }
 fn o_create(this, n, a) {
-  if (a[0] != NULL && !isobj(a[0])) typeerr("Object prototype may only be an Object or null");
+  if (a[0] != NULL && !isobj(a[0])) typeerr(concat("Object prototype may only be an Object or null: ", describe(a[0])));
   var o = newobj(T_OBJ, a[0] == NULL ? 0 : a[0], 8);
   if (a[1] != UNDEF) defprops(o, a[1]);
   return o;
@@ -92,7 +92,7 @@ fn o_fromentries(this, n, a) {
   while (1) {
     e = iterstep(p);
     if (!e) break;
-    try { if (!isobj(e)) typeerr("Iterator value is not an entry object"); k = get(e, 1); e = get(e, 3); createdatathrow(o, tokey(k), e); }
+    try { if (!isobj(e)) typeerr(cat3("Iterator value ", describe(e), " is not an entry object")); k = get(e, 1); e = get(e, 3); createdatathrow(o, tokey(k), e); }
     catch (x) { iterclosequiet(p); throw x; }
   }
   sp = p;
@@ -110,7 +110,7 @@ fn o_symbols(this, n, a) { return keyarray(ownkeys(toobject(a[0]), 2)); }
 fn o_getproto(this, n, a) { return getproto(toobject(a[0])); }
 fn o_setproto(this, n, a) {
   if (nullish(a[0])) typeerr("Object.setPrototypeOf called on null or undefined");
-  if (a[1] != NULL && !isobj(a[1])) typeerr("Object prototype may only be an Object or null");
+  if (a[1] != NULL && !isobj(a[1])) typeerr(concat("Object prototype may only be an Object or null: ", describe(a[1])));
   if (isobj(a[0])) if (!setproto(a[0], a[1])) typeerr("Cannot set prototype: cyclic or not extensible");
   return a[0];
 }
@@ -240,7 +240,7 @@ fn agf_ctor(this, n, a) { return mkdynfunc(n, a, "async function*", NT, AsyncGen
 fn fp_empty(this, n, a) { return UNDEF; }
 fn fp_call(this, n, a) {
   var i;
-  if (!callable(this)) typeerr("Function.prototype.call called on non-callable");
+  if (!callable(this)) notapplied("call", this);
   sp[0] = this; sp[1] = a[0]; sp += 2;
   for (i = 1; i < n; i++) { sp[0] = a[i]; sp++; }
   return invoke(n ? n - 1 : 0);

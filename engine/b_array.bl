@@ -512,7 +512,7 @@ fn sortlist(l, f) {
 }
 fn ap_sort(this, n, a) {
   var o, len, l = list(), i;
-  if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
+  if (a[0] != UNDEF) if (!callable(a[0])) typeerr(concat("The comparison function must be either a function or undefined: ", describe(a[0])));
   o = toobject(this); len = lengthof(o); if (len < 2) return o;
   for (i = 0; i < len; i++) if (hasprop(o, ikey(i))) push(l, get(o, ikey(i)));
   tsshort = 1; sortlist(l, a[0] == UNDEF ? 0 : a[0]);
@@ -536,7 +536,7 @@ fn ap_flatmap(this, n, a) { var o = toobject(this), len = lengthof(o), r; callch
 fn ap_toreversed(this, n, a) { var o = toobject(this), len = lengthof(o), r = arrcreate(len), i; for (i = 0; i < len; i++) arrput(r, i, get(o, ikey(len - 1 - i))); return r; }
 fn ap_tosorted(this, n, a) {
   var o, len, l = list(), i;
-  if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
+  if (a[0] != UNDEF) if (!callable(a[0])) typeerr(concat("The comparison function must be either a function or undefined: ", describe(a[0])));
   o = toobject(this); len = lengthof(o);
   if (len > 4294967295) rangeerr("Invalid array length");
   for (i = 0; i < len; i++) push(l, get(o, ikey(i)));

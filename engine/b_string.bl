@@ -106,8 +106,8 @@ fn viaregexp(this, v, sym, flags) {
 }
 fn sp2_match(this, n, a) { var f; needthis(this); f = symcall(a[0], SYM_MATCH); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_MATCH, ""); }
 fn sp2_search(this, n, a) { var f; needthis(this); f = symcall(a[0], SYM_SEARCH); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_SEARCH, ""); }
-fn needglobal(v) { var f; if (isregexp(v)) { f = get(v, "flags"); if (nullish(f)) typeerr("flags is undefined"); if (strfind(tostring(f), "g", 0) < 0) typeerr("A regular expression with the global flag is required"); } }
-fn sp2_matchall(this, n, a) { var f; needthis(this); if (!nullish(a[0])) if (isobj(a[0])) needglobal(a[0]); f = symcall(a[0], SYM_MATCHALL); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_MATCHALL, "g"); }
+fn needglobal(v, name) { var f; if (isregexp(v)) { f = get(v, "flags"); if (nullish(f)) typeerr("flags is undefined"); if (strfind(tostring(f), "g", 0) < 0) typeerr(cat3("String.prototype.", name, " called with a non-global RegExp argument")); } }
+fn sp2_matchall(this, n, a) { var f; needthis(this); if (!nullish(a[0])) if (isobj(a[0])) needglobal(a[0], "matchAll"); f = symcall(a[0], SYM_MATCHALL); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_MATCHALL, "g"); }
 // append a replacement template; caps: list of captures (0 or UNDEF when missing)
 // without a buffer the result is only measured
 var expcount;
@@ -141,7 +141,7 @@ fn expandrepl(b, t, s, pos, matched, caps, groups) {
 fn replacecore(this, a, all) {
   var f, s, t, r, i, b, e = 0, v;
   needthis(this);
-  if (!nullish(a[0])) if (isobj(a[0])) { if (all) needglobal(a[0]); f = symcall(a[0], SYM_REPLACE); if (f) return call2(f, a[0], this, a[1]); }
+  if (!nullish(a[0])) if (isobj(a[0])) { if (all) needglobal(a[0], "replaceAll"); f = symcall(a[0], SYM_REPLACE); if (f) return call2(f, a[0], this, a[1]); }
   s = tostring(this); t = tostring(a[0]); r = a[1];
   if (!callable(r)) r = tostring(r);
   i = strfind(s, t, 0);

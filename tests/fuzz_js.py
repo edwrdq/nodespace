@@ -31,7 +31,7 @@ with cf.ThreadPoolExecutor(int(os.environ.get('JOBS', os.cpu_count()))) as ex:
         if lines == (w.split('\n') if w else []) and not e.strip(): continue
         bad += 1
         if keep: os.makedirs('build/fuzz_js', exist_ok=True); open(f'build/fuzz_js/{seed}_{i}.js', 'w', errors='replace').write(p)
-        if bad <= 10:
+        if bad <= limit:
             a, b = w.split('\n'), lines; k = next((j for j in range(max(len(a), len(b))) if a[j:j + 1] != b[j:j + 1]), 0)
             print(f'{seed}_{i} line {k}\n  node   {"".join(a[k:k + 1])[:300]}\n  engine {"".join(b[k:k + 1])[:300]} {e[:200]}')
 print(f'fuzz_js: {len(progs)} programs, {refused} refused by node, {timeouts} too slow, {bad} mismatches'); sys.exit(bool(bad))

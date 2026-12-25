@@ -65,19 +65,12 @@ fn crossnative(base, n, nt) {
   return r;
 }
 macro ty0(v) = v % 2 ? 0 : v[0] % 64;
-fn notcallable(f) { typeerr(concat(describe(f), " is not a function")); }
-fn describe(v) {
-  if (isobj(v)) return callable(v) ? "function" : ty(v) == T_ARRAY ? "[object Array]" : "#<Object>";
-  if (ty0(v) == T_SYM) return symstr(v);
-  if (isstr(v)) return concat("\"", concat(v, "\""));
-  return tostring(v);
-}
 // the stack holds f, this and n arguments; they are replaced by nothing and the result is returned
 fn needsnew(f) {
   // the error belongs to the realm of the class
   var o = realm, e;
   if (f.d0.frealm != o) setrealm(f.d0.frealm);
-  try { typeerr(concat("Class constructor ", concat(f.d0.fname, " cannot be invoked without 'new'"))); } catch (x) { e = x; }
+  try { typeerr(isstr(f.d0.fname) && f.d0.fname.slen ? cat3("Class constructor ", f.d0.fname, " cannot be invoked without 'new'") : "Class constructors cannot be invoked without 'new'"); } catch (x) { e = x; }
   if (realm != o) setrealm(o);
   throw e;
 }
@@ -279,13 +272,14 @@ fn asyncstep(g, mode, val) {
 }
 
 // ---- iteration ----
+// async: 0, 1, or 2 for the plain iterator of an asynchronous loop
 fn getiterator(v, async) {
   var f, i;
-  if (async) {
+  if (async == 1) {
     f = get(v, SYM_ASYNCITERATOR);
-    if (f == UNDEF || f == NULL) { getiterator(v, 0); itobj = asyncfromsync(itobj, itnext); itnext = get(itobj, "next"); return 0; }
-  } else f = get(v, SYM_ITERATOR);
-  if (!callable(f)) typeerr(concat(describe(v), " is not iterable"));
+    if (f == UNDEF || f == NULL) { getiterator(v, 2); itobj = asyncfromsync(itobj, itnext); itnext = get(itobj, "next"); return 0; }
+  } else f = nullish(v) ? UNDEF : get(v, SYM_ITERATOR);
+  if (!callable(f)) notiterable(v, async);
   i = call0(f, v);
   if (!isobj(i)) typeerr("Result of the Symbol.iterator method is not an object");
   f = get(i, "next");
@@ -487,7 +481,7 @@ fn throwkind(k, name) {
 }
 hot fn setelem(o, k, v, isstrict) {
   if (k % 2) if (k > 0) if (ty0(o) == T_TYPED) if (!o.d0.d4) { taput(o, k / 2, v); return 0; }
-  if (o == UNDEF || o == NULL) typeerr(concat("Cannot set properties of ", concat(tostring(o), concat(" (setting '", concat(keystr(tokey(k)), "')")))));
+  if (o == UNDEF || o == NULL) typeerr(concat("Cannot set properties of ", concat(tostring(o), concat(" (setting '", concat(isobj(k) ? describe(k) : keystr(tokey(k)), "')")))));
   k = tokey(k);
   setnamed(o, k, v, isstrict);
 }
@@ -500,7 +494,7 @@ fn setnamed(o, k, v, isstrict) {
 }
 hot fn getelem(o, k) {
   if (k % 2) if (k > 0) if (ty0(o) == T_TYPED) if (k / 2 < talen(o)) return taget(o, k / 2);
-  if (o == UNDEF || o == NULL) typeerr(concat("Cannot read properties of ", concat(tostring(o), concat(" (reading '", concat(isobj(k) ? "object" : keystr(tokey(k)), "')")))));
+  if (o == UNDEF || o == NULL) reading(o, isobj(k) ? describe(k) : keystr(tokey(k)));
   return get(o, tokey(k));
 }
 fn arith(op, a, b) {
@@ -515,7 +509,7 @@ fn arith(op, a, b) {
       case OP_MUL: return mkbig(x * y);
       case OP_DIV: if (y == 0) rangeerr("Division by zero"); t = iabs(x) / iabs(y); return mkbig((x < 0) == (y < 0) ? t : 0 - t);
       case OP_MOD: if (y == 0) rangeerr("Division by zero"); t = iabs(x) % iabs(y); return mkbig(x < 0 ? 0 - t : t);
-      case OP_POW: if (y < 0) rangeerr("Exponent must be non-negative"); if (y > 10000000 && iabs(x) > 1) rangeerr("Maximum BigInt size exceeded"); return mkbig(iabs(x) < 2 && y > 2 ? (x == 1 || x == 0 ? x : y % 2 ? -1 : 1) : ipow(x, y));
+      case OP_POW: if (y < 0) rangeerr("Exponent must be positive"); if (y > 10000000 && iabs(x) > 1) rangeerr("Maximum BigInt size exceeded"); return mkbig(iabs(x) < 2 && y > 2 ? (x == 1 || x == 0 ? x : y % 2 ? -1 : 1) : ipow(x, y));
       case OP_BAND: return mkbig(bigand(x, y));
       case OP_BOR: return mkbig(0 - bigand(0 - x - 1, 0 - y - 1) - 1);
       case OP_BXOR: return mkbig(x + y - 2 * bigand(x, y));
@@ -918,7 +912,7 @@ hot fn run() {
           case OP_NE: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = looseeq(a, b) ? FALSE : TRUE; pc++;
           hot case OP_SEQ: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a % 2 && b % 2 ? a == b : stricteq(a, b)) ? TRUE : FALSE; pc++;
           hot case OP_SNE: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a == b ? a != NAN : stricteq(a, b)) ? FALSE : TRUE; pc++;
-          case OP_IN: b = sp[-1]; if (!isobj(b)) typeerr(concat("Cannot use 'in' operator to search for a key in ", describe(b))); k = tokey(sp[-2]); sp--; sp[-1] = mkbool(hasprop(b, k)); pc++;
+          case OP_IN: b = sp[-1]; if (!isobj(b)) typeerr(cat3("Cannot use 'in' operator to search for '", describe(sp[-2]), cat3("' in ", describe(b), ""))); k = tokey(sp[-2]); sp--; sp[-1] = mkbool(hasprop(b, k)); pc++;
           case OP_INSTANCEOF: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = mkbool(instanceof(a, b)); pc++;
           case OP_NEG, OP_PLUS, OP_BNOT, OP_INC, OP_DEC:
             a = sp[-1]; b = pc[0]; r = 0;
@@ -991,7 +985,7 @@ hot fn run() {
               if (t == FK_CTOR || t == FK_DERIVED) needsnew(f);
               pushframe(p, n, UNDEF, 0);
             } else {
-              if (ty0(f) < T_FUNC) notcallable(f);
+              if (ty0(f) < T_FUNC) failcall(f, " is not a function");
               r = invoke(n); sp[0] = r; sp++; pc += 2;
             }
           case OP_TAILCALL:
@@ -1004,10 +998,10 @@ hot fn run() {
               pushframe(a, n, UNDEF, t);
               continue;
             }
-            if (ty0(f) < T_FUNC) notcallable(f);
+            if (ty0(f) < T_FUNC) failcall(f, " is not a function");
             r = invoke(n); sp[0] = r; sp++; pc += 2;
           case OP_CALLOPT: if (nullish(sp[-2])) { sp--; sp[-1] = UNDEF; pc = pc[1]; } else pc += 2;
-          case OP_CALLARR: sp--; a = sp[0]; if (!callable(sp[-2])) notcallable(sp[-2]); r = invoke(pushelems(a)); sp[0] = r; sp++; pc++;
+          case OP_CALLARR: sp--; a = sp[0]; if (!callable(sp[-2])) failcall(sp[-2], " is not a function"); r = invoke(pushelems(a)); sp[0] = r; sp++; pc++;
           hot case OP_NEW:
             n = pc[1]; p = sp - n - 1;
             for (a = sp; a > p + 1; a--) a[0] = a[-1];
@@ -1019,8 +1013,9 @@ hot fn run() {
               pushframe(p, n, f, 2);
               continue;
             }
+            if (!isctor(f)) failcall(f, " is not a constructor");
             r = construct(n, f); sp[0] = r; sp++; pc += 2;
-          case OP_NEWARR_: sp--; a = sp[0]; f = sp[-1]; sp[0] = UNDEF; sp++; r = construct(pushelems(a), f); sp[0] = r; sp++; pc++;
+          case OP_NEWARR_: sp--; a = sp[0]; f = sp[-1]; if (!isctor(f)) failcall(f, " is not a constructor"); sp[0] = UNDEF; sp++; r = construct(pushelems(a), f); sp[0] = r; sp++; pc++;
           case OP_SUPERCTOR: a = getproto(sp[-1]); sp[-1] = a; pc++;
           case OP_SUPERCALL:
             sp--; a = sp[0]; n = pc[1]; p = sp - n - 1;
@@ -1090,7 +1085,7 @@ hot fn run() {
             f = sp[-1]; if (ty0(f) == T_FUNC) if (pc[1] || isanonfn(f)) setfnname(f, tokey(sp[-2]), pc[1]);
             pc += 2;
           case OP_OBJREST: n = pc[1]; a = newplain(); copydata(a, sp[-1 - n], sp - n, n); sp -= n; sp[-1] = a; pc += 2;
-          case OP_REQOBJ: if (nullish(sp[-1])) typeerr(concat("Cannot destructure '", concat(tostring(sp[-1]), "' as it is undefined or null."))); pc++;
+          case OP_REQOBJ: if (nullish(sp[-1])) notobject(sp[-1]); pc++;
           hot case OP_FUNC: sp[0] = mkfunc(pc[1]); sp++; pc += 2;
           case OP_REGEX: sp[0] = newregexp(pc[1], pc[2], RegExpProto); sp++; pc += 3;
           case OP_TEMPLATE: sp[0] = templateobj(pc[1], pc[2], pc + 3); sp++; pc += 4;

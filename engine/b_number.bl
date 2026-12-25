@@ -17,7 +17,7 @@ fn n_issafe(this, n, a) { var v = a[0]; return mkbool(v == NZERO || (isint(v) &&
 fn np_valueof(this, n, a) { return thisnum(this); }
 fn np_tostring(this, n, a) {
   var v = thisnum(this), r = a[0] == UNDEF ? 10 : toint(a[0]);
-  if (r < 2 || r > 36) rangeerr("toString() radix must be between 2 and 36");
+  if (r < 2 || r > 36) rangeerr("toString() radix argument must be between 2 and 36");
   if (r == 10 || isspecial(v)) return tostring(v);
   if (isint(v)) if (iabs(intval(v)) < 9007199254740992) return inttostr(intval(v), r);
   return radixstr(v, r);
@@ -132,7 +132,7 @@ fn bi_ctor(this, n, a) {
   var v;
   if (NT != UNDEF) typeerr("BigInt is not a constructor");
   v = toprimitive(a[0], 1);
-  if (isnum(v)) { if (!isintegral(v)) rangeerr("The number cannot be converted to a BigInt because it is not an integer"); return mkbig(trunc(v)); }
+  if (isnum(v)) { if (!isintegral(v)) rangeerr(cat3("The number ", tostring(v), " cannot be converted to a BigInt because it is not an integer")); return mkbig(trunc(v)); }
   return tobigint(v);
 }
 fn thisbig(v) { if (ty0(v) == T_BIGINT) return v; if (ty0(v) == T_BIGO) return v.d0; typeerr("not a BigInt"); }

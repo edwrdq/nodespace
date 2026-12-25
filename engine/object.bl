@@ -756,12 +756,13 @@ fn strtobig(s) {
   return mkbig(sg ? 0 - c : c);
 }
 fn tobigint(v) {
+  var o;
   v = toprimitive(v, 1);
   switch (isint(v) ? T_FLOAT : ty(v)) {
     case T_BIGINT: return v;
     case T_BOOL: return mkbig(v == TRUE);
-    case T_STR, T_ROPE: v = strtobig(v); if (!v) synerr("Cannot convert string to a BigInt"); return v;
-    default: typeerr("Cannot convert value to a BigInt");
+    case T_STR, T_ROPE: o = v; v = strtobig(v); if (!v) synerr(cat3("Cannot convert ", o, " to a BigInt")); return v;
+    default: typeerr(cat3("Cannot convert ", describe(v), " to a BigInt"));
   }
 }
 // a < b: 1, 0, or 2 when undefined; operands are already primitive
@@ -798,7 +799,7 @@ fn add(a, b) {
 fn mixerr() { typeerr("Cannot mix BigInt and other types, use explicit conversions"); }
 fn instanceof(v, f) {
   var h, p;
-  if (!isobj(f)) typeerr("Right-hand side of 'instanceof' is not callable");
+  if (!isobj(f)) typeerr("Right-hand side of 'instanceof' is not an object");
   h = get(f, SYM_HASINSTANCE);
   if (h != UNDEF && h != NULL) { if (!callable(h)) typeerr("Symbol.hasInstance is not a function"); return truthy(call1(h, f, v)); }
   if (!callable(f)) typeerr("Right-hand side of 'instanceof' is not callable");
@@ -972,7 +973,7 @@ fn fromdesc(d) {
 }
 fn todesc(o) {
   var d, v;
-  if (!isobj(o)) typeerr("Property description must be an object");
+  if (!isobj(o)) typeerr(concat("Property description must be an object: ", describe(o)));
   d = newdesc(0, 0); d.dmask = 0;
   if (hasprop(o, "enumerable")) { d.dmask += 2; if (truthy(get(o, "enumerable"))) d.dflags += 2; }
   if (hasprop(o, "configurable")) { d.dmask += 4; if (truthy(get(o, "configurable"))) d.dflags += 4; }

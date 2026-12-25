@@ -3,8 +3,19 @@
 // ---- JSON.parse ----
 var js, jp, je, jrec;      // text, position, end, record source text for the reviver
 fn jerr() {
+  // a character that fits nowhere: with up to ten characters of context on each side
+  var a = 0, b = je, s;
   if (jp >= je) synerr("Unexpected end of JSON input");
-  synerr(concat("Unexpected token '", concat(charstr(js[jp]), concat("' in JSON at position ", inttostr(jp, 10)))));
+  s = newstr(je); copychars(s + 4, js, je);
+  if (streq(s, "undefined") || streq(s, "NaN") || streq(s, "Infinity") || streq(s, "[object Object]")) synerr(cat3("\"", s, "\" is not valid JSON"));
+  if (je >= 21) { if (jp >= 10) a = jp - 10; if (jp < je - 10) b = jp + 10; }
+  synerr(cat3(cat3("Unexpected token '", charstr(js[jp]), "', "), cat3(a ? "...\"" : "\"", substr(s, a, b), b < je ? "\"..." : "\""), " is not valid JSON"));
+}
+fn jfail(msg) { jfailat(concat(msg, " in")); }
+fn jfailat(msg) {
+  var i, line = 1, col = 1;
+  for (i = 0; i < jp && i < je; i++) { col++; if (js[i] == 10 || (js[i] == 13 && js[i + 1] != 10)) { line++; col = 1; } }
+  synerr(cat3(msg, cat3(" JSON at position ", inttostr(jp, 10), " (line "), cat3(inttostr(line, 10), cat3(" column ", inttostr(col, 10), ")"), "")));
 }
 fn jskip() { while (jp < je && (js[jp] == 32 || js[jp] == 10 || js[jp] == 13 || js[jp] == 9)) jp++; }
 fn jword(w, v) { var i; for (i = 0; i < w.slen; i++) { if (jp >= je || js[jp] != w[i + 4]) jerr(); jp++; } return v; }
@@ -12,10 +23,10 @@ fn jstring() {
   var st, b = 0, c, i, h, v, r;
   jp++; st = jp;
   while (1) {
-    if (jp >= je) synerr("Unterminated string in JSON");
+    if (jp >= je) jfail("Unterminated string");
     c = js[jp];
     if (c == '"') break;
-    if (c < 32) jerr();
+    if (c < 32) jfail("Bad control character in string literal");
     if (c == '\\') {
       if (!b) { b = list(); for (i = st; i < jp; i++) push(b, js[i]); }
       jp++; if (jp >= je) jerr();
@@ -27,8 +38,8 @@ fn jstring() {
         case 'n': c = 10;
         case 'r': c = 13;
         case 't': c = 9;
-        case 'u': v = 0; for (i = 1; i <= 4; i++) { h = jp + i < je ? hexval(js[jp + i]) : 99; if (h > 15) { jp += i; jerr(); } v = v * 16 + h; } jp += 4; c = v;
-        default: jerr();
+        case 'u': v = 0; for (i = 1; i <= 4; i++) { h = jp + i < je ? hexval(js[jp + i]) : 99; if (h > 15) { jp += i; jfail("Bad Unicode escape"); } v = v * 16 + h; } jp += 4; c = v;
+        default: jfail("Bad escaped character");
       }
     }
     if (b) push(b, c);
@@ -41,10 +52,10 @@ fn jstring() {
 fn jnumber() {
   var st = jp, v;
   if (js[jp] == '-') jp++;
-  if (jp >= je || !isdigit(js[jp])) jerr();
-  if (js[jp] == '0') jp++; else while (jp < je && isdigit(js[jp])) jp++;
-  if (jp < je && js[jp] == '.') { jp++; if (jp >= je || !isdigit(js[jp])) jerr(); while (jp < je && isdigit(js[jp])) jp++; }
-  if (jp < je && (js[jp] == 'e' || js[jp] == 'E')) { jp++; if (jp < je && (js[jp] == '+' || js[jp] == '-')) jp++; if (jp >= je || !isdigit(js[jp])) jerr(); while (jp < je && isdigit(js[jp])) jp++; }
+  if (jp >= je || !isdigit(js[jp])) jfail("No number after minus sign");
+  if (js[jp] == '0') { jp++; if (jp < je && isdigit(js[jp])) { jfail("Unexpected number"); } } else while (jp < je && isdigit(js[jp])) jp++;
+  if (jp < je && js[jp] == '.') { jp++; if (jp >= je || !isdigit(js[jp])) jfail("Unterminated fractional number"); while (jp < je && isdigit(js[jp])) jp++; }
+  if (jp < je && (js[jp] == 'e' || js[jp] == 'E')) { jp++; if (jp < je && (js[jp] == '+' || js[jp] == '-')) jp++; if (jp >= je || !isdigit(js[jp])) jfail("Exponent part is missing a number"); while (jp < je && isdigit(js[jp])) jp++; }
   if (js[st] == '-') { v = readdecimal(js + st + 1, js + jp); return numneg(v); }
   return readdecimal(js + st, js + jp);
 }
@@ -62,15 +73,14 @@ fn jvalue() {
       if (r) r[4] = newtable();
       if (jp < je && js[jp] == '}') jp++;
       else while (1) {
-        jskip(); if (jp >= je || js[jp] != '"') jerr();
+        jskip(); if (jp >= je || js[jp] != '"') jfail(o.np ? "Expected double-quoted property name" : "Expected property name or '}'");
         k = atomize(jstring()); jskip();
-        if (jp >= je || js[jp] != ':') jerr();
+        if (jp >= je || js[jp] != ':') jfail("Expected ':' after property name");
         jp++; v = jvalue();
         if (r) tput(r[4], k, jlast);
         c = find(o, k); if (c) c[1] = v; else addprop(o, k, v, 7);
-        jskip(); if (jp >= je) jerr();
-        c = js[jp]; if (c == '}') { jp++; break; }
-        if (c != ',') jerr();
+        jskip(); c = jp < je ? js[jp] : 0; if (c == '}') { jp++; break; }
+        if (c != ',') jfail("Expected ',' or '}' after property value");
         jp++;
       }
       v = o;
@@ -80,9 +90,8 @@ fn jvalue() {
       if (jp < je && js[jp] == ']') jp++;
       else while (1) {
         push(o, jvalue()); if (r) push(r[4], jlast);
-        jskip(); if (jp >= je) jerr();
-        c = js[jp]; if (c == ']') { jp++; break; }
-        if (c != ',') jerr();
+        jskip(); c = jp < je ? js[jp] : 0; if (c == ']') { jp++; break; }
+        if (c != ',') jfail("Expected ',' or ']' after array element");
         jp++;
       }
       v = arrfromlist(o);
@@ -113,7 +122,7 @@ fn jparse(s, rec) {
   var v, r;
   s = flat(s); js = s + 4; jp = 0; je = s.slen; jrec = rec;
   v = jvalue(); jskip();
-  if (jp < je) jerr();
+  if (jp < je) jfailat("Unexpected non-whitespace character after");
   return v;
 }
 fn j_parse(this, n, a) {
@@ -142,6 +151,17 @@ fn jquote(b, s) {
 }
 fn jnl(b, ind) { if (jgap.slen) { push(b, 10); bufs(b, ind); } }
 // writes the value; returns 0 for undefined
+fn jkeyname(k) { return isint(k) ? concat("index ", keystr(k)) : cat3("property '", keystr(k), "'"); }
+fn jctor(v) { var n = ctorname(v); return cat3("object with constructor '", n ? n : "Object", "'"); }
+fn jcircle(i, k) {
+  // the way from the object to itself: the first steps and the last one
+  var s = cat3("Converting circular structure to JSON\n    --> starting at ", jctor(at(jstack, i)), ""), n = jstack.llen, first = i;
+  for (i += 2; i < n; i += 2) {
+    if (i > first + 4 && i < n - 2) { s = concat(s, "\n    |     ..."); i = n - 2; }
+    s = cat3(s, cat3("\n    |     ", jkeyname(at(jstack, i + 1)), " -> "), jctor(at(jstack, i)));
+  }
+  typeerr(cat3(s, cat3("\n    --- ", jkeyname(k), " closes the circle"), ""));
+}
 fn jser(holder, k, v, ind) {
   var f, i, n, ks, any = 0, in2, m, b = jb;
   stackcheck();
@@ -164,8 +184,8 @@ fn jser(holder, k, v, ind) {
     case T_UNDEF, T_SYM: return 0;
   }
   if (callable(v)) return 0;
-  for (i = 0; i < jstack.llen; i++) if (at(jstack, i) == v) typeerr("Converting circular structure to JSON");
-  push(jstack, v);
+  for (i = 0; i < jstack.llen; i += 2) if (at(jstack, i) == v) jcircle(i, k);
+  push(jstack, v); push(jstack, k);
   in2 = concat(ind, jgap);
   if (isarray(v)) {
     push(b, '['); n = lengthof(v);
@@ -187,7 +207,7 @@ fn jser(holder, k, v, ind) {
     if (any) jnl(b, ind);
     push(b, '}');
   }
-  jstack.llen -= 1;
+  jstack.llen -= 2;
   return 1;
 }
 fn j_stringify(this, n, a) {
@@ -225,20 +245,20 @@ fn j_raw(this, n, a) {
 fn j_israw(this, n, a) { return mkbool(ty0(a[0]) == T_RAWJSON); }
 
 // ---- Reflect ----
-fn r_need(v) { if (!isobj(v)) typeerr("Reflect method called on non-object"); }
-fn r_apply(this, n, a) { if (!callable(a[0])) notcallable(a[0]); return calllist(a[0], a[1], listfrom(a[2])); }
+fn r_need(v, name) { if (!isobj(v)) typeerr(cat3("Reflect.", name, " called on non-object")); }
+fn r_apply(this, n, a) { if (!callable(a[0])) notapplied("apply", a[0]); return calllist(a[0], a[1], listfrom(a[2])); }
 fn r_construct(this, n, a) { var nt = n > 2 ? a[2] : a[0]; if (!isctor(a[0])) typeerr(concat(describe(a[0]), " is not a constructor")); if (!isctor(nt)) typeerr(concat(describe(nt), " is not a constructor")); return newlist(a[0], listfrom(a[1]), nt); }
-fn r_defprop(this, n, a) { var k; r_need(a[0]); k = tokey(a[1]); return mkbool(defown(a[0], k, todesc(a[2]))); }
-fn r_delete(this, n, a) { r_need(a[0]); return mkbool(delete(a[0], tokey(a[1]))); }
-fn r_get(this, n, a) { r_need(a[0]); return getfrom(a[0], tokey(a[1]), n > 2 ? a[2] : a[0]); }
-fn r_set(this, n, a) { r_need(a[0]); return mkbool(setprop(a[0], tokey(a[1]), a[2], n > 3 ? a[3] : a[0])); }
-fn r_getdesc(this, n, a) { r_need(a[0]); return fromdesc(getown(a[0], tokey(a[1]))); }
-fn r_getproto(this, n, a) { r_need(a[0]); return getproto(a[0]); }
-fn r_setproto(this, n, a) { r_need(a[0]); if (a[1] != NULL && !isobj(a[1])) typeerr("Object prototype may only be an Object or null"); return mkbool(setproto(a[0], a[1])); }
-fn r_has(this, n, a) { r_need(a[0]); return mkbool(hasprop(a[0], tokey(a[1]))); }
-fn r_isext(this, n, a) { r_need(a[0]); return mkbool(isextensible(a[0])); }
-fn r_prevent(this, n, a) { r_need(a[0]); return mkbool(prevent(a[0])); }
-fn r_ownkeys(this, n, a) { r_need(a[0]); return keyarray(ownkeys(a[0], 3)); }
+fn r_defprop(this, n, a) { var k; r_need(a[0], "defineProperty"); k = tokey(a[1]); return mkbool(defown(a[0], k, todesc(a[2]))); }
+fn r_delete(this, n, a) { r_need(a[0], "deleteProperty"); return mkbool(delete(a[0], tokey(a[1]))); }
+fn r_get(this, n, a) { r_need(a[0], "get"); return getfrom(a[0], tokey(a[1]), n > 2 ? a[2] : a[0]); }
+fn r_set(this, n, a) { r_need(a[0], "set"); return mkbool(setprop(a[0], tokey(a[1]), a[2], n > 3 ? a[3] : a[0])); }
+fn r_getdesc(this, n, a) { r_need(a[0], "getOwnPropertyDescriptor"); return fromdesc(getown(a[0], tokey(a[1]))); }
+fn r_getproto(this, n, a) { r_need(a[0], "getPrototypeOf"); return getproto(a[0]); }
+fn r_setproto(this, n, a) { r_need(a[0], "setPrototypeOf"); if (a[1] != NULL && !isobj(a[1])) typeerr(concat("Object prototype may only be an Object or null: ", describe(a[1]))); return mkbool(setproto(a[0], a[1])); }
+fn r_has(this, n, a) { r_need(a[0], "has"); return mkbool(hasprop(a[0], tokey(a[1]))); }
+fn r_isext(this, n, a) { r_need(a[0], "isExtensible"); return mkbool(isextensible(a[0])); }
+fn r_prevent(this, n, a) { r_need(a[0], "preventExtensions"); return mkbool(prevent(a[0])); }
+fn r_ownkeys(this, n, a) { r_need(a[0], "ownKeys"); return keyarray(ownkeys(a[0], 3)); }
 
 // ---- Proxy ----
 fn mkproxy(t, h) {

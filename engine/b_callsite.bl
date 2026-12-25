@@ -1,0 +1,161 @@
+// The words of errors such as "a.b(...) is not a function". Every function keeps a table of the places that may fail:
+// [offset in the code, start and end in the source, what else to say]. Only when an error is thrown is that piece of
+// the source parsed again and written down.
+fn ivtext() { return "(intermediate value)"; }
+fn sitehere() {
+  // the entry for the instruction that runs now, or 0
+  var f, t, i, c;
+  if (!fp || !pc) return 0;
+  f = fp.ffunc;
+  if (ty0(f) != T_FUNC) return 0;
+  f = f.d0.fcode; t = f.hfsite;
+  if (!t) return 0;
+  c = pc - f.hfcode - 2;
+  for (i = t + 3; i < t + 3 + t[2]; i += 4) if (i[0] == c) return i;
+  return 0;
+}
+fn sitenode(s) {
+  var fd = fp.ffunc.d0, f, str = fd.fsrc;
+  src = str + 4; srcstr = str; srclen = s[2] ? s[2] : str.slen;
+  inmodule = 0; exportnames = 0; evalctx = 0;
+  strict = fd.fstrict; infn = 0; inscope = 0; privs = 0; covererr = 0; noin = 0; inclassinit = 0; labels = 0; inparams = 0; awaitpos = yieldpos = 0;
+  cur = s[1]; tend = 0; prevend = 0; tnl = 1; toct = 0; peeking = 1;
+  f = newfn(FK_DERIVED); f.fasync = fd.fasync; f.fgen = fd.fgen; f.fmodule = fd.fmodule; infn = f; f.fscope = newscope();
+  next();
+  return s[2] ? expression() : assign();
+}
+// the text of an expression; iter when it was iterated, where calls are written without their dots
+fn sitetext(s, iter) {
+  var n, r = 0;
+  if (s[1] == 0 - 3) return concat(ivtext(), concat(ivtext(), ivtext()));
+  if (s[1] == 0 - 4) return ".catch";
+  if (s[1] == 0 - 5) return ".for";
+  try {
+    n = sitenode(s);
+    if (iter && (n.nk == N_CALL || n.nk == N_NEW)) r = concat(showp(n.na, 1), " is not a function or its return value"); else r = showp(n, iter);
+  } catch (e) { r = 0; }
+  peeking = 0;
+  return r;
+}
+fn showp(n, iter) { var s = show(n, iter); return s.slen ? s : ivtext(); }
+fn optext(op) {
+  var s = "", c;
+  if (op == P_IN) return "in";
+  if (op == P_INSTANCEOF) return "instanceof";
+  switch (op) {
+    case P_SHL: return "<<"; case P_SHR: return ">>"; case P_USHR: return ">>>"; case P_POW: return "**";
+    case P_LE: return "<="; case P_GE: return ">="; case P_EQ, P_NE: return "=="; case P_EQS, P_NES: return "===";
+    case P_ANDAND: return "&&"; case P_OROR: return "||"; case P_QQ: return "??"; case P_INC: return "++"; case P_DEC: return "--";
+  }
+  return charstr(op);
+}
+fn cat3(a, b, c) { return concat(a, concat(b, c)); }
+fn show(n, iter) {
+  var s = "", l, i, a;
+  deep();
+  switch (n.nk) {
+    case N_CONST:
+      if (isstr(n.na)) return cat3("\"", n.na, "\"");
+      return ty0(n.na) == T_BIGINT ? "" : tostring(n.na);
+    case N_ID: return n.na == "new.target" ? "" : n.na;
+    case N_REGEX: return cat3("/", n.na, concat("/", n.nb));
+    case N_MEMBER: return cat3(showp(n.na, iter), n.nc ? "?." : ".", n.nb);
+    case N_INDEX:
+      s = concat(showp(n.na, iter), n.nc ? "?." : "");
+      if (n.nb.nk == N_CONST) if (isstr(n.nb.na)) return cat3(s, n.nc ? "" : ".", n.nb.na);
+      if (n.nb.nk == N_TEMPLATE) if (n.nb.na.llen == 1) return cat3(s, n.nc ? "" : ".", at(n.nb.na, 0));
+      return cat3(s, "[", concat(showp(n.nb, iter), "]"));
+    case N_PRIVMEM: return cat3(concat(showp(n.na, iter), n.nc ? "?." : ""), "[", concat(n.nb, "]"));
+    case N_CALL, N_TAGGED: return concat(showp(n.na, iter), iter ? "" : "(...)");
+    case N_IMPORT: return cat3("import(", showp(n.na, iter), ")");
+    case N_OPTCHAIN: return isparen(n) ? "" : show(n.na, iter);
+    case N_COND: return cat3(ivtext(), ivtext(), ivtext());
+    case N_BIN, N_LOGIC:
+      l = n.na;
+      s = cat3(showp(n.nb, iter), cat3(" ", optext(l), " "), showp(n.nc, iter));
+      a = n.nb;
+      if (a.nk == n.nk) if (a.na == l) if (l != P_POW) { a = flat(showp(a, iter)); if (a[4] == '(') s = cat3(substr(a, 1, a.slen - 1), cat3(" ", optext(l), " "), showp(n.nc, iter)); }
+      if (l == P_NE || l == P_NES) return cat3("(!(", s, "))");
+      return cat3("(", s, ")");
+    case N_UNARY:
+      l = n.na; a = n.nb;
+      if (l == '-') if (a.nk == N_CONST) if (ty0(a.na) != T_BIGINT) return tostring(numneg(a.na));
+      if (l == '!') if (a.nk == N_CONST) return truthy(a.na) ? "false" : "true";
+      return cat3("(", l < 256 ? charstr(l) : concat(l, " "), concat(showp(a, iter), ")"));
+    case N_UPDATE: return n.nc ? cat3("(", optext(n.na), concat(showp(n.nb, iter), ")")) : cat3("(", showp(n.nb, iter), concat(optext(n.na), ")"));
+    case N_ASSIGN: return n.nb.nk == N_ARRPAT || n.nb.nk == N_OBJPAT ? "" : show(n.nb, iter);
+    case N_SEQ:
+      a = showp(n.na, iter);
+      if (n.na.nk == N_SEQ) { a = flat(a); a = substr(a, 1, a.slen - 1); }
+      return cat3("(", a, cat3(" , ", showp(n.nb, iter), ")"));
+    case N_TEMPLATE:
+      if (n.na.llen == 1) return cat3("\"", at(n.na, 0), "\"");
+      for (i = 0; i < n.nb.llen; i++) s = concat(s, showp(at(n.nb, i), iter));
+      return s;
+    case N_SPREAD: return cat3("(...", showp(n.na, iter), ")");
+    case N_ARRAY:
+      l = n.na;
+      for (i = 0; i < l.llen; i++) { if (i) s = concat(s, ","); if (at(l, i)) s = concat(s, showp(at(l, i), iter)); }
+      return cat3("[", s, "]");
+    case N_OBJECT:
+      for (i = 0; i < n.na.llen; i++) s = concat(s, ivtext());
+      return cat3("{", s, "}");
+  }
+  return "";
+}
+// a value whose source is not known: its type, and the value of simple ones
+fn valsite(v) {
+  var t = typeof(v);
+  if (isstr(v)) return cat3("string \"", v, "\"");
+  if (v == NULL || t == "number" || t == "boolean") return cat3(t, " ", tostring(v));
+  return t;
+}
+fn notcallable(f) { typeerr(concat(valsite(f), " is not a function")); }
+fn tafn(f) { if (!callable(f)) typeerr(concat(describe(f), " is not a function")); }
+fn notapplied(how, f) {
+  var t = typeof(f);
+  typeerr(cat3(cat3("Function.prototype.", how, " was called on "), describe(f), cat3(", which is ", t == "object" ? "an object" : t == "undefined" ? t : concat("a ", t), " and not a function")));
+}
+fn failcall(f, what) {
+  // the callee of the current instruction cannot be called (or constructed)
+  var s = sitehere(), t = 0;
+  if (s) t = sitetext(s, 0);
+  typeerr(concat(t ? t : describe(f), what));
+}
+fn notiterable(v, async) {
+  var s = 0, t, op = pc ? pc[0] : 0;
+  if (op == OP_ITERINIT || op == OP_SPREAD || op == OP_AITERINIT) s = sitehere();
+  if (s) if (s[3] == 2 && !nullish(v)) typeerr("Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+  t = s ? sitetext(s, s[3] != 2) : 0;
+  if (!t) typeerr(concat(valsite(v), " is not iterable (cannot read property Symbol(Symbol.iterator))"));
+  typeerr(cat3(t, async ? " is not async iterable" : " is not iterable", s[3] == 2 ? cat3(" (cannot read property ", tostring(v), ")") : ""));
+}
+fn reading(v, k) { typeerr(cat3("Cannot read properties of ", tostring(v), cat3(" (reading '", k, "')"))); }
+fn notobject(v) {
+  // destructuring undefined or null
+  var s = sitehere(), t = 0, as = v == NULL ? "' as it is null." : "' as it is undefined.";
+  if (s) {
+    if (s[1] == 0 - 2 && s[3]) reading(v, keystr(s[3]));
+    if (s[1] >= 0 || s[1] < 0 - 2) t = sitetext(s, 0);
+  }
+  if (!t) t = v == NULL ? "object null" : "undefined";
+  if (s) if (s[3]) typeerr(cat3("Cannot destructure property '", keystr(s[3]), cat3("' of '", t, as)));
+  typeerr(cat3("Cannot destructure '", t, as));
+}
+// a value inside a message, found without running any code of the program
+fn describe(v) {
+  var t = ty0(v), p, n;
+  if (t == T_SYM) return symstr(v);
+  if (!isobj(v)) return tostring(v);
+  if (t == T_FUNC || t == T_NATIVE || t == T_BOUND) return fp_tostring(v, 0, 0);
+  if (t == T_PROXY) return callable(v) ? "function () { [native code] }" : "#<Object>";
+  if (t == T_ERROR) { p = plainprop(v, "name"); n = plainprop(v, "message"); return cat3(isstr(p) ? p : "Error", isstr(n) && n.slen ? ": " : "", isstr(n) ? n : ""); }
+  p = plainprop(v, "toString");
+  if (ty0(p) == T_NATIVE) if (p == plainprop(ObjectProto, "toString")) { n = ctorname(v); if (n) return cat3("#<", n, ">"); }
+  switch (t) {
+    case T_ARRAY: return "[object Array]"; case T_DATE: return "[object Date]"; case T_REGEXP: return "[object RegExp]"; case T_ARGS: return "[object Arguments]";
+    case T_NUMO: return "[object Number]"; case T_STRO: return "[object String]"; case T_BOOLO: return "[object Boolean]"; case T_ERROR: return "[object Error]";
+  }
+  return "[object Object]";
+}
+fn plainprop(o, k) { var d; while (o) { if (ty(o) == T_PROXY) return 0; if (o.oflags > 1) fnprops(o); d = find(o, k); if (d) return d[2] < F_ACC ? d[1] : 0; o = o.proto; } return 0; }
