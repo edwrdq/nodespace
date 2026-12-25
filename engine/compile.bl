@@ -21,7 +21,7 @@ fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, f
 fields 2 { cspar, csfs, csnames, csdyn, csvar, csswitch }
 fields 2 { vislot, viboxed, vikind, vifs, viname }
 // extra fields describing direct eval context live on the scope chain
-fields 8 { cssuper, csnewt, csfield }
+fields 8 { cssuper, csnewt, csfield, csparams }
 // control stack entries
 enum { CT_LOOP, CT_SWITCH, CT_LABEL, CT_FINALLY, CT_ITER }
 fields 2 { ctpar, ctkind, ctlabels, ctbreak, ctcont, ctslot, ctexits, ctasync, ctdepth }
@@ -294,15 +294,50 @@ fn gendiscard(n) {
   if (n.nk == N_UPDATE) { genupdate(n, 0); return 0; }
   gen(n); e0(OP_POP, -1);
 }
+// A name that may live in a with object or among eval variables is looked up once per assignment:
+// wresolve leaves the object (or undefined) in a slot and returns slot + 1, or 0 for ordinary names.
+fn wresolve(name) {
+  var d, i, s, l;
+  resolve(name); d = dyns;
+  if (!d) return 0;
+  s = tmploc(1); l = newlab();
+  e0(OP_UNDEF, 1); e2(OP_SETLOC, s, 0, 0); e0(OP_POP, -1);
+  for (i = 0; i < d.llen; i++) { loadvar(at(d, i)); push(fs.fscode, OP_WITHHAS); push(fs.fscode, name); push(fs.fscode, s); fixhere(l); fs.fsd -= 1; }
+  setlab(l);
+  return s + 1;
+}
+fn wget(name, s) {
+  var l, m, v;
+  if (!s) { genname(name, 0); return 0; }
+  l = newlab(); m = newlab();
+  e2(OP_GETLOC, s - 1, 0, 1); ej(OP_JNULLISH, l, -1);
+  e2(OP_GETLOC, s - 1, 0, 1); e2(OP_GETPROP, name, 0, 0); ej(OP_JMP, m, 0); fs.fsd -= 1;
+  setlab(l);
+  v = resolve(name); if (v) loadvar(v); else e2(OP_GETGLOB, name, 0, 1);
+  setlab(m);
+}
+fn wset(name, s) {
+  var l, m, v;
+  if (!s) { setname(name, 0); return 0; }
+  l = newlab(); m = newlab();
+  e2(OP_GETLOC, s - 1, 0, 1); ej(OP_JNULLISH, l, -1);
+  e2(OP_GETLOC, s - 1, 0, 1);
+  push(fs.fscode, OP_WITHSET); push(fs.fscode, name); push(fs.fscode, fs.fsfd.fstrict + 2); fixhere(m); fs.fsd -= 1;
+  setlab(l);
+  v = resolve(name);
+  if (v) storevar(v, 0); else e3(OP_SETGLOB, name, 0, fs.fsfd.fstrict, 0);
+  setlab(m);
+}
 fn genupdate(n, want) {
   var t = n.nb, inc = n.na == P_INC, v, k;
   if (t.nk == N_ID) {
     v = resolve(t.na);
     if (v && !dyns && !want) if (v.vifs == fs && !v.viboxed && v.vikind != D_CONST && v.vikind != D_FNAME) { e3(OP_INCLOC, v.vislot, inc ? 1 : -1, v.viname, 0); return 0; }
-    genname(t.na, 0); e0(OP_TONUMERIC, 0);
+    k = wresolve(t.na);
+    wget(t.na, k); e0(OP_TONUMERIC, 0);
     if (want && !n.nc) e0(OP_DUP, 1);
     e0(inc ? OP_INC : OP_DEC, 0);
-    setname(t.na, 0);
+    wset(t.na, k);
     if (!want || !n.nc) e0(OP_POP, -1);
     return 0;
   }
@@ -317,7 +352,7 @@ fn genupdate(n, want) {
   if (!want || !n.nc) e0(OP_POP, -1);
 }
 fn genassign(n) {
-  var op = n.na, t = n.nb, l, k, m;
+  var op = n.na, t = n.nb, l, k, m, w;
   if (op == '=') {
     if (t.nk == N_ARRPAT || t.nk == N_OBJPAT) { gen(n.nc); e0(OP_DUP, 1); genpat(t, 0); return 0; }
     if (t.nk == N_ID) {
@@ -337,12 +372,13 @@ fn genassign(n) {
   k = genref(t);
   if (t.nk == N_INDEX) e1(OP_TOKEY, 1, 0);
   if (k) e1(OP_DUPN, k, k);
-  getref(t);
+  w = -1;
+  if (t.nk == N_ID) { w = wresolve(t.na); wget(t.na, w); } else getref(t);
   if (op == P_ANDAND || op == P_OROR || op == P_QQ) {
     l = newlab(); m = newlab();
     ej(op == P_ANDAND ? OP_JFK : op == P_OROR ? OP_JTK : OP_JNNK, l, -1);
     if (t.nk == N_ID && !isparen(t)) gennamed(n.nc, t.na); else gen(n.nc);
-    putref(t);
+    if (w >= 0) wset(t.na, w); else putref(t);
     ej(OP_JMP, m, 0);
     setlab(l);
     fs.fsd += k;
@@ -350,23 +386,13 @@ fn genassign(n) {
     setlab(m);
     return 0;
   }
-  gen(n.nc); e0(binop(op), -1); putref(t);
+  gen(n.nc); e0(binop(op), -1);
+  if (w >= 0) wset(t.na, w); else putref(t);
 }
 fn genwithassign(n) {
-  // simple assignment to a name that may live in a with object or eval variables
-  var s = tmploc(1), d = dyns, i, l = newlab(), name = n.nb.na, m, v;
-  e0(OP_UNDEF, 1); e2(OP_SETLOC, s, 0, 0); e0(OP_POP, -1);
-  for (i = 0; i < d.llen; i++) { loadvar(at(d, i)); push(fs.fscode, OP_WITHHAS); push(fs.fscode, name); push(fs.fscode, s); fixhere(l); fs.fsd -= 1; }
-  setlab(l);
-  gennamed(n.nc, name);
-  l = newlab(); m = newlab();
-  e2(OP_GETLOC, s, 0, 1); ej(OP_JNULLISH, l, -1);
-  e2(OP_GETLOC, s, 0, 1);
-  push(fs.fscode, OP_WITHSET); push(fs.fscode, name); push(fs.fscode, fs.fsfd.fstrict + 2); fixhere(m); fs.fsd -= 1;
-  setlab(l);
-  v = resolve(name);
-  if (v) storevar(v, 0); else e3(OP_SETGLOB, name, 0, fs.fsfd.fstrict, 0);
-  setlab(m);
+  var s = wresolve(n.nb.na);
+  gennamed(n.nc, n.nb.na);
+  wset(n.nb.na, s);
 }
 fn hasspread(l) { for (var i = 0; i < l.llen; i++) if (at(l, i).nk == N_SPREAD) return 1; return 0; }
 fn genargarray(l) {
@@ -764,7 +790,7 @@ fn compilefn(fd) {
       else { e2(OP_GETLOC, i, 0, 1); genpat(p, D_PARAM); }
     }
     // parameters behave like var from here on
-    c = fs.fscs; 
+    c = fs.fscs; c.csparams = 1;
     for (i = 0; i < l.llen; i += 2) if (at(l, i + 1) == D_PARAM) find(c.csnames, at(l, i))[1].vikind = D_VAR;
     // the body gets its own scope; a var with the name of a parameter starts with its value
     pushcs();
@@ -974,7 +1000,9 @@ fn stmt(n) {
         genname(n.na.fname, 0);
         c = fs.fscs;
         while (c.csfs == fs && !find(c.csnames, n.na.fname)) c = c.cspar;
-        a = fs.fscs; fs.fscs = c.cspar;
+        c = c.cspar;
+        while (c) { if (c.csfs != fs) break; d = find(c.csnames, n.na.fname); if (d) if (d[1].vikind == D_VAR || d[1].vikind == D_PARAM) break; if (!c.cspar) { if (d) c = 0; break; } if (c.cspar.csfs != fs && !d) break; c = c.cspar; }
+        a = fs.fscs; fs.fscs = c;
         setname(n.na.fname, 2);
         fs.fscs = a;
         e0(OP_POP, -1);
@@ -1246,7 +1274,7 @@ fn evalconflicts(fd, cs) {
     c = cs;
     while (c) {
       p = find(c.csnames, n);
-      if (p) { p = p[1].vikind; if (p == D_LET || p == D_CONST || p == D_CLASS || p == D_CATCH || (p == D_FUNC && c.csdyn != 2)) redecl(n); }
+      if (p) { p = p[1].vikind; if (p == D_LET || p == D_CONST || p == D_CLASS || p == D_CATCH || (p == D_FUNC && c.csdyn != 2) || c.csparams) redecl(n); }
       if (c.csdyn == 2) break;
       c = c.cspar;
     }

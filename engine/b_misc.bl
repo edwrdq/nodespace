@@ -293,7 +293,7 @@ fn inspectv(v, depth, ind) {
     if (n) { pre = concat("[class ", s.slen ? s : "(anonymous)"); if (v.proto != FunctionProto && v.proto) { d = isobj(v.proto) ? find(v.proto, "name") : 0; if (d) if (isstr(d[1])) pre = concat(pre, concat(" extends ", d[1])); } pre = concat(pre, "]"); }
     else { pre = t == T_FUNC && v.d0.fasync ? v.d0.fgen ? "[AsyncGeneratorFunction" : "[AsyncFunction" : t == T_FUNC && v.d0.fgen ? "[GeneratorFunction" : "[Function"; pre = concat(pre, s.slen ? concat(": ", concat(s, "]")) : " (anonymous)]"); }
   }
-  else if (t == T_ERROR) { s = finddata(v, "stack"); pre = s && isstr(s) ? s : call0(find(ErrorProto, "toString")[1], v); if (depth) pre = concat("[", concat(pre, "]")); }
+  else if (t == T_ERROR) { s = v.d0; pre = s && isstr(s) ? s : call0(find(ErrorProto, "toString")[1], v); if (depth) pre = concat("[", concat(pre, "]")); }
   else if (t == T_REGEXP) pre = concat("/", concat(rx_source(v, 0, 0), concat("/", v.d1)));
   else if (t == T_DATE) pre = datetext(v);
   else if (t == T_NUMO || t == T_BOOLO || t == T_STRO || t == T_SYMO || t == T_BIGO) pre = concat("[", concat(t == T_NUMO ? "Number" : t == T_BOOLO ? "Boolean" : t == T_STRO ? "String" : t == T_SYMO ? "Symbol" : "BigInt", concat(": ", concat(inspectv(v.d0, depth, ind), "]"))));

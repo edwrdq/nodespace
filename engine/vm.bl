@@ -154,6 +154,7 @@ fn fnprops(o) {
     fd = o.d0;
     addprop(o, "length", mkint(fd.flen), F_C);
     addprop(o, "name", fd.fname && fd.fname != 0 - 1 ? fd.fname : "", F_C);
+    if (fd.fkind == FK_NORMAL && !fd.farrow && !fd.fasync && !fd.fgen && !fd.fstrict) { addprop(o, "arguments", NULL, 0); addprop(o, "caller", NULL, 0); }
     if (fd.fkind == FK_NORMAL && !fd.farrow && (!fd.fasync || fd.fgen)) {
       p = newplain();
       if (fd.fgen) p.proto = fd.fasync ? AsyncGeneratorProto : GeneratorProto; else addprop(p, "constructor", o, 5);

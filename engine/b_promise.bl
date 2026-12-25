@@ -97,7 +97,7 @@ fn runjobs() {
 }
 fn checkunhandled() {
   var i, p;
-  for (i = 0; i < unhandled.llen; i++) { p = at(unhandled, i); if (!p.d3) { p = p.d1; unhandled.llen = 0; puts("(in promise) "); throw p; } }
+  for (i = 0; i < unhandled.llen; i++) { p = at(unhandled, i); if (!p.d3) { puts("(in promise) "); reportuncaught(p.d1); } }
   unhandled.llen = 0;
 }
 // ---- timers run in time order on a clock that only they move ----

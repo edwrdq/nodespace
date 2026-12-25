@@ -305,12 +305,20 @@ fn mkerrorobj(n, a, dflt, i) {
   var e = newobj(T_ERROR, protofrom(NT == UNDEF ? CALLEE : NT, dflt), 8);
   if (a[i] != UNDEF) hidden(e, "message", tostring(a[i]));
   installcause(e, a[i + 1]);
-  hidden(e, "stack", errstack(e));
+  e.d0 = errstack(e);
   return e;
+}
+fn ep_getstack(this, n, a) { needobj(this, "Error.prototype.stack getter"); return ty(this) == T_ERROR && this.d0 ? this.d0 : UNDEF; }
+fn ep_setstack(this, n, a) {
+  needobj(this, "Error.prototype.stack setter");
+  if (!isstr(a[0])) typeerr("stack must be a string");
+  if (this == ErrorProto) typeerr("Cannot assign to Error.prototype.stack");
+  if (getown(this, "stack")) put(this, "stack", a[0]); else createdatathrow(this, "stack", a[0]);
+  return UNDEF;
 }
 fn e_ctor(this, n, a) { return mkerrorobj(n, a, CALLEE.d4, 0); }
 fn e_aggregate(this, n, a) { var e = mkerrorobj(n, a, AggregateErrorProto, 1), l = iterlist(a[0]); hidden(e, "errors", arrfromlist(l)); return e; }
-fn e_suppressed(this, n, a) { var c = CALLEE.d4, e = newobj(T_ERROR, protofrom(NT == UNDEF ? CALLEE : NT, c), 8); if (a[2] != UNDEF) hidden(e, "message", tostring(a[2])); hidden(e, "error", a[0]); hidden(e, "suppressed", a[1]); hidden(e, "stack", errstack(e)); return e; }
+fn e_suppressed(this, n, a) { var c = CALLEE.d4, e = newobj(T_ERROR, protofrom(NT == UNDEF ? CALLEE : NT, c), 8); if (a[2] != UNDEF) hidden(e, "message", tostring(a[2])); hidden(e, "error", a[0]); hidden(e, "suppressed", a[1]); e.d0 = errstack(e); return e; }
 fn ep_tostring(this, n, a) {
   needobj(this, "Error.prototype.toString");
   var nm = get(this, "name"), m;
@@ -331,7 +339,7 @@ fn errclass(name, pr, id, n) {
 }
 fn initerrors() {
   ErrorCtor = errclass("Error", ErrorProto, &e_ctor, 1);
-  def(ErrorProto, "toString", &ep_tostring, 0); def(ErrorCtor, "isError", &e_iserror, 1); def(ErrorCtor, "captureStackTrace", &e_capture, 2);
+  def(ErrorProto, "toString", &ep_tostring, 0); addprop(ErrorProto, "stack", mkpair(mknative(&ep_getstack, "get stack", 0), mknative(&ep_setstack, "set stack", 1)), F_ACC + F_C); def(ErrorCtor, "isError", &e_iserror, 1); def(ErrorCtor, "captureStackTrace", &e_capture, 2);
   errclass("TypeError", TypeErrorProto, &e_ctor, 1); errclass("RangeError", RangeErrorProto, &e_ctor, 1); errclass("SyntaxError", SyntaxErrorProto, &e_ctor, 1);
   errclass("ReferenceError", ReferenceErrorProto, &e_ctor, 1); errclass("EvalError", EvalErrorProto, &e_ctor, 1); errclass("URIError", URIErrorProto, &e_ctor, 1);
   errclass("AggregateError", AggregateErrorProto, &e_aggregate, 2);

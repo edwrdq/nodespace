@@ -96,7 +96,7 @@ fn ih_return(this, n, a) {
   st = this.d1; k = this.d2;
   if (st == 1) typeerr("Generator is already running");
   if (st == 2) return iterresult(UNDEF, 1);
-  this.d1 = 1;
+  this.d1 = st ? 1 : 2;
   try {
     if (k == IH_CONCAT) { if (this.d6[3]) closeobj(this.d6[3]); }
     else if (k == IH_ZIP) closeall(this.d5, 0);

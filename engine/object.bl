@@ -392,7 +392,8 @@ hot fn setprop(o, k, v, recv) {
           continue;
         }
       } else if (k == "length") if (t == T_ARRAY) {
-        if (o != recv) { if (o.d2) return 0; break; }
+        if (o.d2) return 0;
+        if (o != recv) break;
         return defarrlen(o, lendesc(v));
       }
     } else if (t == T_PROXY) return proxyset(o, k, v, recv);
@@ -511,8 +512,7 @@ fn ownkeys(o, which) {
 fn mkerror(pr, msg) {
   var e = newobj(T_ERROR, pr, 8);
   if (msg) hidden(e, "message", msg);
-  hidden(e, "stack", 1);
-  find(e, "stack")[1] = errstack(e);
+  e.d0 = errstack(e);
   return e;
 }
 fn errstack(e) {

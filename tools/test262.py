@@ -152,6 +152,9 @@ def run(tests, tmp, jobs, limit, listing, log, engine, partial):
         if '/' not in d: print('  %-12s %6d / %-6d %5.1f%%' % (d, dirs[d][0], dirs[d][1], 100 * dirs[d][0] / dirs[d][1]))
     res = 'test262: %d of %d tests pass (%.2f%%), %d runs in %.0f s' % (ok, len(by), 100 * ok / max(1, len(by)), len(runs), time.time() - t0)
     print(res)
+    slow = sorted(runs, key=lambda x: -x.ms)
+    with open(os.path.join(ROOT, 'results', name + '-slow.txt'), 'w') as f: f.writelines('%8.0f ms  %s [%s]\n' % (x.ms, x.test, x.mode) for x in slow[:400])
+    print('run time: %.0f s in total, median %.1f ms, slowest 1%% take %.0f s' % (sum(x.ms for x in runs) / 1000, slow[len(slow) // 2].ms, sum(x.ms for x in slow[:len(slow) // 100 + 1]) / 1000))
     if log and not partial:
         with open(os.path.join(ROOT, 'TEST262.md'), 'a') as f:
             f.write('| %s | %d | %d | %.2f%% |\n' % (time.strftime('%Y-%m-%d %H:%M'), ok, len(by), 100 * ok / len(by)))
@@ -160,7 +163,7 @@ def judge(x, st):
     try: t = open(x.out, encoding='utf-8', errors='replace').read()
     except OSError: t = ''
     neg = x.meta['negative']
-    m = re.search(r'^(?:\(in promise\) )?Uncaught (.*)', t, re.M) or re.search(r'^\(in promise\) (.*)', t, re.M)
+    m = re.search(r'^Uncaught (.*)', t, re.M)          # unhandled rejections are reported as "(in promise) Uncaught"; hosts do not fail on them
     if st: x.ok = False; x.text = {124: 'TIMEOUT ', 5: 'MEMORY '}.get(st, 'EXIT %d ' % st) + t[-200:]
     elif neg: x.ok = bool(m) and re.match(re.escape(neg[1]) + r'\b', m.group(1)) is not None; x.text = 'expected %s, got: ' % neg[1] + t
     elif m: x.text = t[max(0, m.start() - 100):]

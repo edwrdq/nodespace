@@ -1017,7 +1017,9 @@ fn findlabel(name, cont) {
 }
 fn functiondecl(start, async) {
   // the current token follows the word function
-  var n = functionexpr(start, async, 1), f = n.na, top = inscope == infn.fscope;
+  var n = functionexpr(start, async, 1), f = n.na, top = inscope == infn.fscope, i, g;
+  // only plain functions may be declared twice in a block
+  if (!top) for (i = 0; i < inscope.sfuncs.llen; i++) { g = at(inscope.sfuncs, i).na; if (g.fname == f.fname) if (async || f.fgen || g.fasync || g.fgen) redecl(f.fname); }
   declare(f.fname, D_FUNC);
   if (top) { if (!find(infn.fvarset, f.fname)) { tput(infn.fvarset, f.fname, D_FUNC); push(infn.fvars, f.fname); } }
   else if (!strict && !async && !f.fgen) {

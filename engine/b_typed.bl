@@ -14,29 +14,29 @@ fn isbigkind(k) { return k == TA_BI || k == TA_BU; }
 // ---- numbers as bytes ----
 fn floatbits(v, mb, eb) {
   // IEEE bits of a number: mb mantissa bits, eb exponent bits
-  var s = 0, m, e, k, bias = P2[eb - 1] - 1;
-  if (v == NAN) return (P2[eb] - 1) * P2[mb] + P2[mb - 1];
-  if (v == INF) return (P2[eb] - 1) * P2[mb];
-  if (v == NINF) return (P2[eb + 1] - 1) * P2[mb];
-  if (v == NZERO) return P2[mb + eb];
+  var s = 0, m, e, k, bias = p2(eb - 1) - 1;
+  if (v == NAN) return (p2(eb) - 1) * p2(mb) + p2(mb - 1);
+  if (v == INF) return (p2(eb) - 1) * p2(mb);
+  if (v == NINF) return (p2(eb + 1) - 1) * p2(mb);
+  if (v == NZERO) return p2(mb + eb);
   if (v == 1) return 0;
   v = roundto(v, mb + 1, 1 - bias - mb, bias + 1);
   if (isspec(v) || v == 1) return floatbits(v, mb, eb);
   unpack(v); m = um; e = ue;
   if (m < 0) { s = 1; m = 0 - m; }
   k = bitlen(m) + e - 1;                        // exponent of the leading bit
-  if (k < 1 - bias) { m = e + bias + mb - 1 >= 0 ? m * P2[e + bias + mb - 1] : m / P2[1 - e - bias - mb]; return s * P2[mb + eb] + m; }
+  if (k < 1 - bias) { m = e + bias + mb - 1 >= 0 ? m * p2(e + bias + mb - 1) : m / p2(1 - e - bias - mb); return s * p2(mb + eb) + m; }
   k = mb + 1 - bitlen(m);
-  m = k >= 0 ? m * P2[k] : m / P2[0 - k];
+  m = k >= 0 ? m * p2(k) : m / p2(0 - k);
   e -= k;
-  return s * P2[mb + eb] + (e + mb + bias) * P2[mb] + m - P2[mb];
+  return s * p2(mb + eb) + (e + mb + bias) * p2(mb) + m - p2(mb);
 }
 fn bitsfloat(b, mb, eb) {
-  var s = b / P2[mb + eb], e, m, bias = P2[eb - 1] - 1;
-  b = b % P2[mb + eb]; e = b / P2[mb]; m = b % P2[mb];
-  if (e == P2[eb] - 1) return m ? NAN : s ? NINF : INF;
+  var s = b / p2(mb + eb), e, m, bias = p2(eb - 1) - 1;
+  b = b % p2(mb + eb); e = b / p2(mb); m = b % p2(mb);
+  if (e == p2(eb) - 1) return m ? NAN : s ? NINF : INF;
   if (e == 0) { if (m == 0) return s ? NZERO : 1; return mkfloat(s ? 0 - m : m, 1 - bias - mb); }
-  return mkfloat(s ? 0 - m - P2[mb] : m + P2[mb], e - bias - mb);
+  return mkfloat(s ? 0 - m - p2(mb) : m + p2(mb), e - bias - mb);
 }
 fn readval(p, kind, le) {
   var n = tasize(kind), v = 0, i;
@@ -114,8 +114,8 @@ fn abufctor(a, t, dflt) {
   o = NT;
   n = toindex(a[0]);
   if (isobj(a[1])) { m = get(a[1], "maxByteLength"); m = m == UNDEF ? -1 : toindex(m); }
-  o = protofrom(o, dflt);
   if (m >= 0 && n > m) rangeerr("Invalid array buffer max length");
+  o = protofrom(o, dflt);
   return newabuf(t, o, n, m);
 }
 fn ab_ctor(this, n, a) { return abufctor(a, T_ABUF, ABufProto); }
