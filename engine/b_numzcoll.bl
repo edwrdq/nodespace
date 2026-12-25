@@ -172,10 +172,11 @@ fn collsetup(x) {
 fn cl_ctor(this, n, a) { var nt = NT, o = inew(IK_COLL, nt); o.d1 = mkcoll(a[0], a[1]); return o; }
 fn cl_bound(this, n, a) { var x = CALLEE.d4, s = tostring(a[0]), t = tostring(a[1]); return mkint(collate(x, s, t)); }
 fn cl_compare(this, n, a) { var x = ineed(this, IK_COLL).d1; if (!x.clbound) { x.clbound = mknative(&cl_bound, "", 2); x.clbound.d4 = x; } return x.clbound; }
+fn zhhant(l) { likely(l.llang, l.lscr, l.lreg); return streq(mxS, "hant"); }
 fn cl_resolved(this, n, a) {
   var x = ineed(this, IK_COLL).d1, o = newplain();
-  createdata(o, "locale", locstring(x.clloc, 1)); createdata(o, "usage", nthword("sort|search", x.clusage)); createdata(o, "sensitivity", nthword("base|accent|case|variant", x.clsens));
-  createdata(o, "ignorePunctuation", mkbool(x.clpunct)); createdata(o, "collation", x.clco); createdata(o, "numeric", mkbool(x.clnum)); createdata(o, "caseFirst", nthword("false|upper|lower", x.clcase));
+  createdata(o, "locale", shorttag(x.clloc, "en-US|de-AT|fr-CA|ar-SA|fa-AF|he-IL")); createdata(o, "usage", nthword("sort|search", x.clusage)); createdata(o, "sensitivity", nthword("base|accent|case|variant", x.clsens));
+  createdata(o, "ignorePunctuation", mkbool(x.clpunct)); createdata(o, "collation", streq(x.clco, "default") && !x.clusage && streq(x.clloc.llang, "zh") ? instrs(splitstr(localcos(x.clloc), ' '), "stroke") && zhhant(x.clloc) ? "stroke" : "pinyin" : x.clco); createdata(o, "numeric", mkbool(x.clnum)); createdata(o, "caseFirst", nthword("false|upper|lower", x.clcase));
   return o;
 }
 fn sp2_localecmp(this, n, a) {

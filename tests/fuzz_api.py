@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Random calls of the built-in functions (fuzz_api.js) in node and in the engine. Usage: fuzz_api.py [COUNT [SEED [PARTS]]] [-v]
+"""Random calls of the built-in functions (fuzz_api.js) in node and in the engine. Usage: fuzz_api.py [COUNT [SEED [PARTS]]] [-v] [Temporal|Intl]
 Only functions that both have are called: the engine follows test262, which already covers proposals that node lacks."""
 import os, sys, json, subprocess, concurrent.futures as cf
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-args = [a for a in sys.argv[1:] if a != '-v']; verbose = '-v' in sys.argv
+kind = ''.join(a for a in sys.argv[1:] if a in ('Temporal', 'Intl')); args = [a for a in sys.argv[1:] if a.isdigit()]; verbose = '-v' in sys.argv
 count, seed, parts = (int(a) for a in args + ['8000', '1', '4'][len(args):])
-src = open('tests/fuzz_api.js').read(); env = dict(os.environ, TZ='UTC')
+src = 'globalThis.KIND = "%s";' % kind + open('tests/fuzz_api.js').read(); env = dict(os.environ, TZ='UTC')
 def node(s): return subprocess.run(['node', '-'], input=s.encode(), capture_output=True, timeout=120, env=env)
 def engine(s): return subprocess.run(['build/wsrun', '--time', '100', '--mem', '1500', 'engine.ws'], input=s.encode() + b'\0', capture_output=True)
 def lines(r): return r.stdout.decode(errors='replace').split('\n')[:-1]
@@ -24,6 +24,6 @@ with cf.ThreadPoolExecutor(parts) as ex:
         for x, y in zip(a, b):
             if x != y:
                 bad += 1
-                if verbose or bad <= 5: print('  node  ', x[:700 if verbose else 300]); print('  engine', y[:700 if verbose else 300])
-print('fuzz_api: %d calls of %d functions, %d mismatches' % (total, len(names), bad))
+                if verbose or bad <= 5: print('  node  ', x[:3000 if verbose else 300]); print('  engine', y[:3000 if verbose else 300])
+print('fuzz_api%s: %d calls of %d functions, %d mismatches' % (kind and ' ' + kind, total, len(names), bad))
 sys.exit(bad > 0)

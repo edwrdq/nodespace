@@ -9,12 +9,13 @@ fn inew(k, nt) { var o = newobj(T_INTL, nt == UNDEF ? iproto(k) : protofrom(nt, 
 var latab, intabs;
 fn lget(k) { if (!latab) latab = untable(0, LCELLS, LCHARS, LLINES); return chunkget(latab, k); }
 fn langtab(i) {
-  // the table of language number i
+  // the table of language number i; NLANGS later, its table of names and of calendars other than the Gregorian
   var s;
-  if (!intabs) { intabs = list(); for (s = 0; s < NLANGS; s++) push(intabs, 0); }
-  if (!at(intabs, i)) { s = rawtable(NLANGS * 3 + 4) + 2; d_intl_sizes(s); intabs.lvec[i + 2] = untable(0 - 1 - i, s[i * 3], s[i * 3 + 1], s[i * 3 + 2]); }
+  if (!intabs) { intabs = list(); for (s = 0; s < NLANGS * 2; s++) push(intabs, 0); }
+  if (!at(intabs, i)) { s = rawtable(NLANGS * 6 + 4) + 2; d_intl_sizes(s); intabs.lvec[i + 2] = untable(0 - 1 - i, s[i * 3], s[i * 3 + 1], s[i * 3 + 2]); push(at(intabs, i), i); }
   return at(intabs, i);
 }
+fn moreget(tab, k) { return chunkget(langtab(at(tab, 3) + NLANGS), k); }
 fn cmps(a, b) {
   var i, n;
   a = flat(a); b = flat(b); n = a.slen < b.slen ? a.slen : b.slen;
@@ -158,6 +159,13 @@ fn idstring(l) {
   if (l.lreg) { push(b, '-'); s = l.lreg; for (i = 0; i < s.slen; i++) push(b, isletter(s[i + 4]) ? s[i + 4] - 32 : s[i + 4]); }
   for (i = 0; i < l.lvars.llen; i++) { push(b, '-'); bufs(b, at(l.lvars, i)); }
   return bufstr(b);
+}
+fn shorttag(l, list) {
+  // the locale without script and region, for a service whose data has only those in the list apart; extensions stay
+  var r = newloc(), t = flat(idstring(l)), n = l.llang, e = locstring(l, 1);
+  if (instrs(splitstr(list, '|'), t)) return e;
+  if (streq(n, "zh") || streq(n, "sr")) return e;
+  return concat(n, substr(flat(e), t.slen, flat(e).slen));
 }
 fn locstring(l, u) {
   // the whole identifier; without the -u- extension if u is 0
@@ -333,12 +341,22 @@ fn regionget(p, l) { var v = lget(concat(p, regionpref(l))); return v ? v : lget
 fn hourcycles(l) { var v = lget(concat("h", concat(l.llang, concat("-", regionpref(l))))); return v ? v : regionget("h", l); }
 fn localnus(l) { var x = bestavail(l), v; if (!x) return "latn"; v = loclookup("n", l); return v ? v : "latn"; }
 fn localcos(l) { var v = loclookup("o", l); return v ? v : "emoji eor"; }
+fn defaultnu(l) {
+  // the numbering system of a locale, for languages we have no other data of too
+  var g = l.llang, s = l.lscr, r = l.lreg, v;
+  if (s ? streq(s, "arab") : r ? streq(g, "pa") && streq(r, "pk") || streq(g, "uz") && streq(r, "af") || streq(g, "ur") && streq(r, "in") : 0) if (streq(g, "pa") || streq(g, "uz") || streq(g, "ur")) return "arabext";
+  if (s) if (streq(s, "deva") && (streq(g, "ks") || streq(g, "sd"))) return "latn";
+  if (r) if (streq(g, "sd") && streq(r, "in")) return "latn";
+  v = segidx(g, "bn|as|mni|mr|ne|sa|bgc|bho|raj|dz|ps|ks|lrc|mzn|my|sd|ckb|ccp|nqo|sat");
+  if (v >= 0) return nthword("beng|beng|beng|deva|deva|deva|deva|deva|deva|tibt|arabext|arabext|arabext|arabext|mymr|arab|arab|cakm|nkoo|olck", v);
+  return localnus(l);      // test262 wants the native digits next to latn, which node leaves out
+}
 enum { LL_CAL, LL_COL, LL_HC, LL_NU }
 fn l_list(this, n, a) {
   var g = CALLEE.d5, l = ineed(this, IK_LOCALE).d1, v, r;
   v = kwget(l, g == LL_CAL ? "ca" : g == LL_COL ? "co" : g == LL_HC ? "hc" : "nu");
   if (v) { r = list(); push(r, v); return arrfromlist(r); }
-  return wordsarr(g == LL_CAL ? regionget("c", l) : g == LL_COL ? localcos(l) : g == LL_HC ? hourcycles(l) : localnus(l));
+  return wordsarr(g == LL_CAL ? regionget("c", l) : g == LL_COL ? localcos(l) : g == LL_HC ? hourcycles(l) : defaultnu(l));
 }
 fn l_zones(this, n, a) {
   var l = ineed(this, IK_LOCALE).d1, v;

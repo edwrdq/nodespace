@@ -54,8 +54,15 @@ const curname = (t, c) => { const mk = o => [nf(t, { style: 'currency', currency
   return plural(t, x => { const [f, pr] = w[x[1]]; return [pr.select(x[0]), part(f.formatToParts(x[0]), 'currency')]; }, [...NUMS.filter(Number.isInteger).map(n => [n, 0]), ...NUMS.map(n => [n, 1])]); };
 const MAJOR = 'XTS USD EUR GBP JPY CNY KRW INR BRL CAD AUD CHF RUB MXN SEK NOK DKK PLN TRY ILS THB TWD HKD SGD NZD ZAR SAR AED EGP IRR CZK HUF'.split(' ');
 exports.LANGS = LANGS;
-const DSCRIPTS = 'Arab Cyrl Deva Grek Hang Hani Hans Hant Hebr Hira Jpan Kana Kore Latn Thai Zyyy Zzzz'.split(' ');
-const DLANGS = 'en en-US en-GB en-CA en-AU fr fr-CA fr-CH de de-AT de-CH es es-ES es-MX es-419 pt pt-BR pt-PT zh zh-Hans zh-Hant it nl nl-BE sv pl ru tr sl ja ko ar fa hi he th bn cs da el fi hu id la no ro sk uk ur vi gv und'.split(' ');
+// every code that has a name in English; the names of dialects are stored with script or region
+const abc = [...'abcdefghijklmnopqrstuvwxyz'], enDn = type => { const f = new Intl.DisplayNames('en', { type, fallback: 'none' }); return c => { try { return f.of(c) !== undefined; } catch { return false; } }; };
+const two = abc.flatMap(a => abc.map(b => a + b)), three = two.flatMap(a => abc.map(b => a + b));
+const DSCRIPTS = three.flatMap(a => abc.map(b => a[0].toUpperCase() + a.slice(1) + b)).filter(enDn('script')), known = [...two, ...three].filter(c => { try { return Intl.getCanonicalLocales(c)[0] === c; } catch { return false; } }).filter(enDn('language'));
+const VARS = '1606nict 1694acad 1901 1959acad 1994 1996 abl1943 alalc97 aluku ao1990 arevela arevmda baku1926 balanka barla biske boont cornu dajnko ekavsk emodeng fonipa fonupa hepburn ijekavsk jyutping kkcor kscor lipaw luna1918 monoton ndyuka nedis newfound nulik oxendict pamaka petr1708 pinyin polyton posix puter rigik rozaj rumgr scotland scouse simple solba surmiran sursilv sutsilv tarask uccor ucrcor ulster unifon vaidika valencia vallader wadegile'.split(' ');
+// currencies of the past too
+const CURS = three.map(c => c.toUpperCase()).filter(enDn('currency'));
+const enName = new Intl.DisplayNames('en', { type: 'language' });
+const DLANGS = [...new Set([...known, 'und', ...'en-US en-GB en-CA en-AU fr-CA fr-CH de-AT de-CH es-ES es-MX es-419 pt-BR pt-PT zh-Hans zh-Hant nl-BE'.split(' '), ...'ar-001 az-Arab fa-AF hi-Latn nds-NL ro-MD sw-CD'.split(' ')])];
 const RUNITS = 'second minute hour day week month quarter year'.split(' ');
 const sizes0 = {}, memoY = {}, memo = f => { const m = new Map(); return t => { if (!m.has(t)) m.set(t, f(t)); return m.get(t); }; }; const count = (k, n) => sizes0[k] = (sizes0[k] || 0) + n;
 function build() { for (const l of LANGS) {
@@ -78,16 +85,18 @@ function build() { for (const l of LANGS) {
     put('T+', plural(t, n => [pr.select(n), text(f.formatToParts(n, u))], NUMS)); put('T-', plural(t, n => [pr.select(n), text(f.formatToParts(-n, u))], NUMS));
     put('Q', [-2, -1, 0, 1, 2].map(n => { const p = au.formatToParts(n, u); return p.length === 1 && p[0].type === 'literal' && p[0].value !== f.format(n, u) ? p[0].value : ''; }).join('|')); } });
   step('names', () => { const dn = (t, type, style, o) => new Intl.DisplayNames(t, { type, style, fallback: 'none', ...o });
-    for (const t of l === 'zh' ? ['zh', 'zh-Hant'] : [l]) {
+    for (const t of locs[l]) {
       const put = (k, v) => { if (v !== undefined && get(l, k, t) !== v) E[l].set(k + t.toLowerCase(), v); };
-      const all = (k, type, codes) => { const f = dn(t, type, 'long'), g = dn(t, type, 'short'), h = dn(t, type, 'narrow'); for (const c of codes) { const a = f.of(c), b = g.of(c), n = h.of(c); put(k + 'l' + c.toLowerCase() + ' ', a); if (b !== a) put(k + 's' + c.toLowerCase() + ' ', b); if (n !== b) put(k + 'n' + c.toLowerCase() + ' ', n); } };
+      const all = (k, type, codes) => { const f = dn(t, type, 'long'), g = dn(t, type, 'short'), h = dn(t, type, 'narrow'), std = type === 'language' && ['long', 'short', 'narrow'].map(z => dn(t, type, z, { languageDisplay: 'standard' })); for (const c of codes) { let a = f.of(c), b = g.of(c), n = h.of(c);
+        if (std && c.includes('-')) { [a, b, n].forEach((v, i) => { const q = k + 'lsn'[i] + c.toLowerCase() + ' '; if (v === undefined) return; if (v !== std[i].of(c)) { if (!i || v !== [a, b, n][i - 1] || get(l, q, t) !== undefined) put(q, v); } else if (get(l, q, t) !== undefined || i && [a, b, n].slice(0, i).some((w, m) => w !== std[m].of(c))) put(q, '\x06'); }); continue; } put(k + 'l' + c.toLowerCase() + ' ', a); if (b !== a) put(k + 's' + c.toLowerCase() + ' ', b); if (n !== b) put(k + 'n' + c.toLowerCase() + ' ', n); } };
       all('Dr', 'region', [...regions.filter(r => dn('en', 'region', 'long').of(r) !== undefined && Intl.getCanonicalLocales('und-' + r)[0] === 'und-' + r), '419', '001', '150', '002', '019', '142', '009']);
-      all('Dl', 'language', DLANGS); all('Ds', 'script', DSCRIPTS); all('Dc', 'currency', l === 'en' ? CUR : MAJOR); all('Da', 'calendar', Intl.supportedValuesOf('calendar'));
+      all('Dl', 'language', DLANGS); all('Ds', 'script', DSCRIPTS); all('Dc', 'currency', CURS); all('Da', 'calendar', Intl.supportedValuesOf('calendar'));
+      const x0 = dn(t, 'language', 'long').of('fr'); if (x0) for (const v of VARS) { const w = dn(t, 'language', 'long').of('fr-' + v); if (w && w !== x0) { const m = w.slice(x0.length).replace(/^ *[(（]|[)）]$/g, ''); if (m !== v.toUpperCase()) put('Dv' + v + ' ', m); } }
       all('Df', 'dateTimeField', ['era', 'year', 'quarter', 'month', 'weekOfYear', 'weekday', 'day', 'dayPeriod', 'hour', 'minute', 'second', 'timeZoneName']);
       const w = dn(t, 'language', 'long').of('fr-Latn-BR'), x = dn(t, 'language', 'long').of('fr'), y = dn(t, 'script', 'long').of('Latn'), z = dn(t, 'region', 'long').of('BR');
       if (!w) continue;                                   // no names of its own: the root pattern
       const i = w.indexOf(x), j = w.indexOf(y, i), k = w.indexOf(z, j); if (i || j < 0 || k < 0) console.error('names', t, w, x, y, z); else put('Dp', [w.slice(x.length, j), w.slice(j + y.length, k), w.slice(k + z.length)].join('|'));
-      const q = dn(t, 'language', 'long').of('fr-Hant'), m = q && q.slice(x.length); if (m) put('Dh', ['Hant', 'Hans'].map(h => { const v = dn(t, 'language', 'long').of('fr-' + h), p = get(l, 'Dp', t).split('|'); return v.slice(x.length + p[0].length, v.length - p[2].length); }).join('|'));
+      const q = dn(t, 'language', 'long').of('fr-Hant'), m = q && q.slice(x.length); if (m) { const L = dn(t, 'language', 'long'), C = dn(t, 'script', 'long'), p = get(l, 'Dp', t).split('|'); for (const h of DSCRIPTS) { const v = L.of('fr-' + h); if (!v || !C.of(h)) continue; const u = v.slice(x.length + p[0].length, v.length - p[2].length); if (u !== C.of(h) || get(l, 'Dh' + h.toLowerCase() + ' ', t)) put('Dh' + h.toLowerCase() + ' ', u); } }
     } });
   step('dates', () => { const own = [l, ...D.REGIONS.filter(t => t.split('-')[0] === l)], samples = own.map(D.sample);
     // regional data is stored only where it differs from the parent; "Ga" says whose data another region takes
@@ -96,8 +105,9 @@ function build() { for (const l of LANGS) {
     for (const t of own) {
       const nm = D.names(t, 'gregory'); nm.forEach((v, i) => { const r = nm.findIndex(x => x === v); put('Gn' + String.fromCharCode(97 + i) + 'gregory ', t, r < i ? '=' + String.fromCharCode(97 + r) : v); });
       for (const [k, v] of D.dates(t, 'gregory', nm)) put('Gd' + k + 'gregory ', t, v);
-      put('Gt', t, D.times(t, nm)); put('Gp', t, D.periods(t)); put('Gz', t, D.zones(t));
-      if (t === l) for (const c of D.CALS[l] || []) { const n = D.names(t, c); n.forEach((v, i) => { if (i > 5 && i < 12) return; const r = n.findIndex(x => x === v); put('Gn' + String.fromCharCode(97 + i) + c + ' ', t, r < i ? '=' + String.fromCharCode(97 + r) : v); }); for (const [k, v] of D.dates(t, c, n)) put('Gd' + k + c + ' ', t, v); }
+      for (const [k, v] of D.ranges(t, nm)) put('Gr' + k + ' ', t, v);
+      put('Grq ', t, D.timeRanges(t, nm)); put('Gt', t, D.times(t, nm)); put('Gp', t, D.periods(t)); put('Gz', t, D.zones(t));
+      if (t === l) for (const c of D.CALS[l] || []) { const n = D.names(t, c); n.forEach((v, i) => { if (i > 5 && i < 12) return; const r = n.findIndex(x => x === v); put('Gn' + String.fromCharCode(97 + i) + c + ' ', t, r < i ? '=' + String.fromCharCode(97 + r) : v); }); for (const [k, v] of D.dates(t, c, n)) put('Gd' + k + c + ' ', t, v); if (c !== 'iso8601') { const v = D.times(t, n, c); if (v !== get(l, 'Gt', t)) put('Gt' + c + ' ', t, v); } }
     }
     for (const [z, v] of D.zoneNames(l)) if (/[^|]/.test(v)) E[l].set('Gx' + z.toLowerCase(), v);
     for (const t of own) if (t !== l) for (const [z, v] of D.zoneNames(t)) if (v !== (E[l].get('Gx' + z.toLowerCase()) || '|||||')) put('Gx' + z.toLowerCase() + ' ', t, v);
@@ -111,7 +121,7 @@ function build() { for (const l of LANGS) {
   step('regions', () => { const w = own.map(words); for (const t of locs[l]) if (!own.includes(t)) { const x = words(t); let top = -1, best = 0; w.forEach((q, j) => { const n = q.filter((y, k) => y === x[k]).length; if (n > top) { top = n; best = j; } }); const p = own.includes(parent(t)) ? own.indexOf(parent(t)) : 0; if (best !== p) E[l].set('Ba' + t.toLowerCase(), own[best].toLowerCase()); } });
   step('symbols', () => { for (const [p, d] of [['Y', 'symbol'], ['Z', 'narrowSymbol']]) { const f = memo(t => CUR.map(c => part(nf(t, { style: 'currency', currency: c, currencyDisplay: d }).formatToParts(1), 'currency')));
     for (const t of locs[l]) { const up = parent(t) ? f(parent(t)) : p === 'Z' ? memoY[l] : CUR, v = CUR.map((c, i) => f(t)[i] === up[i] ? '' : c + f(t)[i]).filter(x => x).join('|'); if (v) E[l].set(p + t.toLowerCase(), v); } if (p === 'Y') memoY[l] = f(l); } });
-  step('curnames', () => { for (const c of l === 'en' ? ['XTS', ...CUR] : MAJOR) each(l, 'M' + c.toLowerCase() + ' ', t => curname(t, c), c === 'XTS' || MAJOR.includes(c) ? own : [l]); });
+  step('curnames', () => { for (const c of ['XTS', ...CURS.filter(c => c !== 'XTS')]) each(l, 'M' + c.toLowerCase() + ' ', t => curname(t, c), own); });
   step('units', () => { for (const u of [...UNITS, ...OWN]) for (const d of ['short', 'narrow', 'long']) for (const t of own) { const v = unit(t, u, d); if (unitText(l, u, d, t) !== v) E[l].set('U' + d[0] + u + ' ' + t.toLowerCase(), v); }
     for (const u of UNITS) for (const d of ['short', 'narrow', 'long']) for (const t of own) { const v = per(t, u, d); if (v !== undefined && perText(l, u, d, t) !== v) E[l].set('V' + d[0] + u + ' ' + t.toLowerCase(), v); } });
 } }
@@ -122,12 +132,14 @@ if (require.main === module) {
       const w = pat(nf(l, { style: 'unit', unit: a + '-per-' + b, unitDisplay: d }).formatToParts(5)), u = pat(nf(l, { style: 'unit', unit: a, unitDisplay: d }).formatToParts(5)), v = perText(l, b, d, l), g = a === 'percent' && d !== 'long' ? u : v.includes('\u0001') ? v.replace('\u0005', inside(u)) : u.replace(inside(u), v.replace('\u0005', inside(u))); if (g !== w) { bad++; if (k++ < 1) ex.push([l, d, a, b, w, g].map(x => x.replace(/\u0003/g, '^')).join(' ')); } }
     } console.error('per units', n, 'wrong', bad, '\n' + ex.join('\n')); }
   let code = '', total = [0, 0], sizes = [];
-  LANGS.forEach((l, i) => { const c = require('./chunk.js').chunk('d_intl_' + l, E[l]); code += c.code; sizes.push(...c.sizes); total[0] += c.sizes[1]; total[1] += c.bytes; });
+  // names and other calendars are in a chunk of their own, unpacked only when one is asked for
+  const more = k => /^[DM]/.test(k) || /^G[ndrt]\S* /.test(k) && !/gregory /.test(k);
+  for (const w of [0, 1]) LANGS.forEach(l => { const c = require('./chunk.js').chunk((w ? 'd_more_' : 'd_intl_') + l, [...E[l]].filter(e => more(e[0]) == w)); code += c.code; sizes.push(...c.sizes); total[0] += c.sizes[1]; total[1] += c.bytes; });
   console.error(JSON.stringify(sizes0), 'characters', total[0], 'deflated', total[1]);
   fs.writeFileSync(__dirname + '/../engine/intldata.bl', `// Generated by tools/gen_intl.js from node's Intl (CLDR ${process.versions.cldr}). Do not edit.
 data d_intl_sizes { ${sizes.join(', ')} }
 const NLANGS = ${LANGS.length};
 fn intllang(s) { return segidx(s, "${LANGS.join('|')}"); }
-fn intlload(i, p) { switch (i) { ${LANGS.map((l, i) => `case ${i}: return d_intl_${l}(p);`).join(' ')} } return p; }
+fn intlload(i, p) { switch (i) { ${LANGS.map((l, i) => `case ${i}: return d_intl_${l}(p); case ${i + LANGS.length}: return d_more_${l}(p);`).join(' ')} } return p; }
 ${code}`);
 }

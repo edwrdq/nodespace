@@ -97,7 +97,9 @@ fn relparts(x, v, unit) {
   if (!finite(v)) rangeerr("The number of units must be finite");
   l = list(); neg = isneg(v);
   if (x.lftype) {
+    // like ICU, to two digits after the point
     i = v == NZERO ? 0 : isint(v) ? intval(v) : 9;
+    if (!isint(v) && v != NZERO) if (numcmp(neg ? numneg(v) : v, mkint(3)) < 0) { i = trunc(numadd(nummul(neg ? numneg(v) : v, mkint(100)), numdiv(mkint(1), mkint(2)))); i = i % 100 ? 9 : i / 100; if (neg) i = 0 - i; }
     if (i >= -2 && i <= 2) { t = at(splitstr(rtext(x, "Q", rfunit), '|'), i + 2); if (t.slen) { part(l, NP_LIT, t, 0); return l; } }
   }
   nvnum(v); nvS = 0; r = nfparts(x.lfnum, 0);
