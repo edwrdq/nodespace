@@ -1,0 +1,104 @@
+// Makes one input for the engine out of a program that uses npm packages, and prints what node prints for it.
+// usage: node tools/npm_bundle.js program.js bundle.js expected.txt
+// The packages are used exactly as npm delivers them (build/npm/node_modules). Like node does, each file becomes the
+// body of a function (exports, require, module, __filename, __dirname). There are no Node modules: requiring one throws.
+const fs = require('fs'), path = require('path'), vm = require('vm'), { createRequire, isBuiltin } = require('module');
+const [program, out, expected] = process.argv.slice(2);
+const ROOT = path.resolve(__dirname, '..', 'build', 'npm'), files = new Map(), links = {};
+function pkgOf(file) { for (let d = path.dirname(file); d.length >= ROOT.length; d = path.dirname(d)) if (fs.existsSync(d + '/package.json') && JSON.parse(fs.readFileSync(d + '/package.json')).name) return d; }
+const isESM = f => !fs.existsSync(f) || !f.endsWith('js') || f.endsWith('.mjs') || /^(import|export)\b/m.test(fs.readFileSync(f, 'utf8'));
+function browserMap(file) {
+  // the "browser" field: replacements for files that need Node
+  const d = pkgOf(file); if (!d) return null;
+  const b = JSON.parse(fs.readFileSync(d + '/package.json')).browser;
+  return b && typeof b === 'object' ? { d, b } : null;
+}
+function resolve(from, name) {
+  const m = browserMap(from);
+  if (m && name in m.b && !name.startsWith('.')) { if (m.b[name] === false) return '(empty)'; return resolve(from, m.b[name].startsWith('.') ? path.resolve(m.d, m.b[name]) : m.b[name]); }
+  if (isBuiltin(name)) return null;
+  let r; try { r = createRequire(from).resolve(name); } catch { return null; }
+  if (isBuiltin(r)) return null;
+  const t = browserMap(r);
+  if (t) for (const k in t.b) if (k.startsWith('.') && [k, k + '.js', k + '/index.js'].some(x => path.resolve(t.d, x) === r)) {
+    if (t.b[k] === false) return '(empty)';
+    const f = path.resolve(t.d, t.b[k]);
+    if (!isESM(f)) return f;
+  }
+  return r;
+}
+const id = f => path.relative(ROOT, f).replace(/^node_modules\//, '');
+const wrap = (name, src) => `__files[${JSON.stringify(name)}] = function (exports, require, module, __filename, __dirname) {${src}\n};`;
+// ---- programs made of ES modules: node loads them with vm.SourceTextModule; the engine finds each module by its path ----
+async function esm() {
+  const lines = [], mods = new Map(), parts = new Map();
+  const ctx = vm.createContext({ setTimeout, clearTimeout });
+  ctx.console = vm.runInContext('(function (f) { return { log: function () { f(Array.prototype.slice.call(arguments)); }, warn: function () {}, error: function () {} }; })', ctx)(v => { lines.push(v.map(String).join(' ')); });
+  const add = (file, name, src) => { const m = new vm.SourceTextModule(src, { context: ctx, identifier: name }); mods.set(file, m); m.file = file; m.modname = name; parts.set(name, src); return m; };
+  const main = add(path.resolve(program), path.basename(program), fs.readFileSync(program, 'utf8')), bare = [];
+  await main.link((spec, from) => {
+    const base = from === main ? ROOT + '/main.mjs' : from.file, rel = spec.startsWith('.');
+    const file = rel ? path.resolve(path.dirname(base), spec) : resolveImport(spec, base), name = id(file);
+    const m = mods.get(file) || add(file, name, fs.readFileSync(file, 'utf8'));
+    if (!rel) bare.push([path.dirname(from.modname), spec, m]);
+    return m;
+  });
+  await main.evaluate();
+  const src = parts.get(path.basename(program)); parts.delete(path.basename(program));
+  for (const [dir, spec, m] of bare) {
+    // the engine looks for a package beside the module that asks for it: pass its exports on from there
+    const at = dir === '.' ? spec : dir + '/' + spec, up = './' + '../'.repeat(at.split('/').length - 1) + m.modname;
+    parts.set(at, `export * from ${JSON.stringify(up)};` + ('default' in m.namespace ? ` export { default } from ${JSON.stringify(up)};` : ''));
+  }
+  await new Promise(r => setTimeout(r, 50));
+  fs.writeFileSync(out, 'console.warn = console.error = function () {};' + [...parts].map(([n, s]) => '\n\x02' + n + '\n' + s).join('') + '\n\x03' + path.basename(program) + '\n' + src);
+  fs.writeFileSync(expected, lines.map(l => l + '\n').join(''));
+}
+function resolveImport(spec, base) {
+  // the entry for ES modules: conditions "browser", "import" and "default"
+  const parts = spec.split('/'), n = spec[0] === '@' ? 2 : 1, pkg = parts.slice(0, n).join('/'), sub = ['.', ...parts.slice(n)].join('/');
+  let d = path.dirname(base); while (!fs.existsSync(d + '/node_modules/' + pkg + '/package.json')) { if (d === '/') throw new Error('no package ' + pkg); d = path.dirname(d); }
+  d += '/node_modules/' + pkg;
+  const j = JSON.parse(fs.readFileSync(d + '/package.json')), pick = e => { if (typeof e === 'string') return e; for (const k in e) if (['browser', 'import', 'default'].includes(k)) { const r = pick(e[k]); if (r) return r; } };
+  let e = j.exports; if (e && Object.keys(e)[0]?.startsWith('.')) e = e[sub];
+  return path.resolve(d, e ? pick(e) : sub === '.' ? j.module || j.main || 'index.js' : sub);
+}
+const START = `var __files = {}, __links = {}, __cache = {};
+function __load(id) {
+  if (__cache[id]) return __cache[id].exports;
+  var m = __cache[id] = { exports: {}, id: id, loaded: false }, ok = false;
+  try { __files[id].call(m.exports, m.exports, function (n) { return __require(id, n); }, m, '/' + id, '/' + id.replace(/\\/?[^\\/]*$/, '')); ok = true; }
+  finally { if (!ok) delete __cache[id]; }
+  m.loaded = true;
+  return m.exports;
+}
+function __require(from, name) {
+  var to = __find(from, name);
+  if (!to) { var e = new Error("Cannot find module '" + name + "'"); e.code = 'MODULE_NOT_FOUND'; throw e; }
+  return __load(to);
+}`;
+const text = f => { let s = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '').replace(/^#!.*/, ''); return f.endsWith('.json') ? 'module.exports = ' + s : s; };
+if (program.endsWith('.mjs')) { esm(); return; }
+const lines = [], show = v => { lines.push(v.map(x => typeof x === 'string' ? x : String(x)).join(' ')); };
+const ctx = vm.createContext({ setTimeout, clearTimeout });
+ctx.console = vm.runInContext('(function (f) { return { log: function () { f(Array.prototype.slice.call(arguments)); }, warn: function () {}, error: function () {}, info: function () {}, debug: function () {} }; })', ctx)(show);
+vm.runInContext(START, ctx);
+ctx.__find = (from, name) => {
+  const src = from === '(main)' ? ROOT + '/main.js' : ROOT + '/node_modules/' + from, r = resolve(src, name);
+  if (r === null) return undefined;
+  const i = r === '(empty)' ? r : id(r);
+  (links[from] = links[from] || {})[name] = i;
+  if (!files.has(i)) { files.set(i, r === '(empty)' ? '' : text(r)); vm.runInContext(wrap(i, files.get(i)), ctx, { filename: i }); }
+  return i;
+};
+const main = wrap('(main)', fs.readFileSync(program, 'utf8'));
+process.on('uncaughtException', e => { console.error(e); process.exit(1); });
+vm.runInContext(main + "\n__load('(main)');", ctx, { filename: program });
+process.on('exit', () => {
+  // the console of the engine prints strings as they are; everything else is the program's business
+  const quiet = "console.warn = console.error = console.info = console.debug = function () {};";
+  const find = `__links = ${JSON.stringify(links)};\nfunction __find(from, name) { return __links[from] && __links[from][name]; }\n${quiet}`;
+  const parts = [START + '\n' + find, ...[...files].map(([i, s]) => wrap(i, s)), main + "\n__load('(main)');"];
+  fs.writeFileSync(out, parts.map(p => { if (/^[\x01-\x04]/m.test(p) || p.includes('\0')) throw new Error('control character in a source'); return p; }).join('\n\x01'));
+  fs.writeFileSync(expected, lines.map(l => l + '\n').join(''));
+});

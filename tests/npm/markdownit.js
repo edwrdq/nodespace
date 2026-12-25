@@ -1,0 +1,3 @@
+// Uses real packages from npm; the engine must print what node prints. See tests/npm.py
+var md = '# Title\n\nHello *world* **bold** `code` [link](http://a.b "t") ![img](x.png)\n\n- a\n- b\n  1. c\n  2. d\n\n> quote\n> more\n\n```js\nvar x = 1 < 2;\n```\n\n| a | b |\n|---|:-:|\n| 1 | 2 |\n\n---\n\n<div>html</div>\n\nline  \nbreak ~~del~~ https://auto.link and &copy; \\*esc\\*\n\n- [x] done\n- [ ] todo\n\n[ref]: http://ref.com\n[ref] text\n\nSetext\n---\n';
+var MI = require('markdown-it'); console.log(new MI({ html: true, linkify: true, typographer: true }).render(md + '\n"smart" -- quotes... (c) \'x\'\n')); console.log(JSON.stringify(new MI().parse(md, {}).map(function (t) { return t.type; })));

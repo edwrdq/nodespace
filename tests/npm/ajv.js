@@ -1,0 +1,4 @@
+// Uses real packages from npm; the engine must print what node prints. See tests/npm.py
+var A = require('ajv'); A = A.default || A; var a = new A({ allErrors: true });
+var v = a.compile({ type: 'object', properties: { foo: { type: 'integer', minimum: 3 }, bar: { type: 'string', pattern: '^a+$' }, arr: { type: 'array', items: { enum: [1, 'x'] }, uniqueItems: true }, any: { oneOf: [{ type: 'null' }, { $ref: '#/definitions/q' }] } }, required: ['foo'], additionalProperties: false, definitions: { q: { type: 'object', required: ['k'] } } });
+[{ foo: 5, bar: 'aaa' }, { foo: 1.5, bar: 'b', x: 1 }, { arr: [1, 'x', 1, 2], any: {} }, { foo: 3, any: { k: 1 } }, 7].forEach(function (d) { console.log(v(d), JSON.stringify(v.errors), a.errorsText(v.errors)); }); try { a.compile({ type: 'nope' }); } catch (e) { console.log(e.message); }

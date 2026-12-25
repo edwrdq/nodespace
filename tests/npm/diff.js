@@ -1,0 +1,3 @@
+// Uses real packages from npm; the engine must print what node prints. See tests/npm.py
+var D = require('diff'); var a = 'line one\nline two\nline three\nfour\n', b = 'line one\nline 2\nline three\nfive\nfour\n';
+console.log(JSON.stringify(D.diffChars('beep boop', 'beep boob blah'))); console.log(JSON.stringify(D.diffWords('the quick brown fox', 'the slow brown dog'))); console.log(D.createPatch('f.txt', a, b, 'old', 'new')); console.log(D.applyPatch(a, D.createPatch('f.txt', a, b)) === b); console.log(JSON.stringify(D.diffJson({ a: 1, b: [1, 2] }, { a: 1, b: [1, 3], c: 0 }))); console.log(JSON.stringify(D.parsePatch(D.createPatch('f', a, b)))); console.log(D.convertChangesToXML(D.diffLines(a, b)));
