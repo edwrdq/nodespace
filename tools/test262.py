@@ -16,6 +16,8 @@ The engine sees one stream: scripts separated by control characters at the start
   U+0002 name      source text of a module, stored under its name
   U+0003 name      the same, and it is the module to run
   U+0004 name      a binary module, in hexadecimal
+  U+0005           a script as hexadecimal UTF-16 code units, for sources with a NUL character
+  U+0006           a setting of the host: cannot block
 """
 import os, re, sys, subprocess, threading, time, json, collections, tempfile, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -82,6 +84,7 @@ def run(tests, tmp, jobs, limit, listing, log, engine, partial):
         with open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f: f.write(text)
         return p
     sep, strict = put('sep', '\n\x01'), put('strict', '"use strict";\n')
+    block = put('block', '\n\x06cannot block\n\x01')     # the flag CanBlockIsFalse asks for a host like this
     H = lambda n: os.path.join(T262, 'harness', n)
     runs, nmod = [], 0
     for r, p in tests:
@@ -109,6 +112,11 @@ def run(tests, tmp, jobs, limit, listing, log, engine, partial):
                 x.infiles = pre + extra[:-1] + [put('m%d' % nmod, '\n\x03' + os.path.basename(p) + '\n'), p]
                 if pre and not extra: x.infiles = pre[:-1] + x.infiles[len(pre):]
             else: x.infiles = pre + extra + ([strict] if mode == 'strict' else []) + [p]
+            if '\0' in src and mode != 'module':
+                # NUL ends the input, so this source goes in as hexadecimal code units
+                nmod += 1
+                x.infiles = (pre + extra)[:-1] + [put('m%d' % nmod, '\n\x05' + (('"use strict";\n' if mode == 'strict' else '') + src).encode('utf-16-be', 'surrogatepass').hex())]
+            if 'CanBlockIsFalse' in fl: x.infiles = [block] + x.infiles
             runs.append(x)
     t0 = time.time()
     # several servers, so that starting processes is not the bottleneck

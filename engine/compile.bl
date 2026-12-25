@@ -12,7 +12,7 @@ enum {
   OP_CALL, OP_CALLARR, OP_NEW, OP_NEWARR_, OP_SUPERCTOR, OP_SUPERCALL, OP_SUPERARR, OP_INITFIELDS, OP_DEFDERIVED, OP_DIREVAL, OP_RET, OP_RETDERIVED, OP_THROW, OP_THROWERR,
   OP_ARRAY, OP_NEWARRAY, OP_APPEND, OP_APPENDHOLE, OP_SPREAD, OP_NEWOBJ, OP_NEWNULL, OP_DEFPROP, OP_DEFELEM, OP_DEFMETHOD, OP_DEFACC, OP_SETPROTO, OP_COPYDATA, OP_SETNAME, OP_OBJREST, OP_REQOBJ,
   OP_FUNC, OP_REGEX, OP_TEMPLATE, OP_TOSTR, OP_CONCAT,
-  OP_MKCLASS, OP_DEFCM, OP_DEFFIELD, OP_RUNSTATIC, OP_NEWPRIV,
+  OP_MKCLASS, OP_DEFCM, OP_DEFFIELD, OP_DEFACCESSOR, OP_DECOR, OP_DECORCLASS, OP_RUNSTATIC, OP_NEWPRIV,
   OP_ITERINIT, OP_ITERNEXT, OP_ITERSTEP, OP_ITERREST, OP_ITERCLOSE, OP_ITERCLOSET, OP_AITERINIT, OP_AITERCALL, OP_AITERCHK, OP_AITERRET, OP_AITERRETT, OP_CHKOBJ, OP_FORIN, OP_FORINNEXT,
   OP_ARGS, OP_MARGS, OP_REST, OP_GENSTART, OP_ASYNCSTART, OP_YIELD, OP_AWAIT, OP_RESUME, OP_YSCALL, OP_YSCHK, OP_YIELDRAW, OP_PUSHMODE, OP_YSINIT,
   OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP,
@@ -427,7 +427,7 @@ fn genassign(n) {
 }
 fn genwithassign(n) {
   var s = wresolve(n.nb.na);
-  gennamed(n.nc, n.nb.na);
+  if (isparen(n.nb)) gen(n.nc); else gennamed(n.nc, n.nb.na);
   wset(n.nb.na, s);
 }
 fn hasspread(l) { for (var i = 0; i < l.llen; i++) if (at(l, i).nk == N_SPREAD) return 1; return 0; }
@@ -521,7 +521,7 @@ fn gendelete(a) {
     v = resolve(a.na); d = dyns;
     l = newlab();
     if (d) for (i = 0; i < d.llen; i++) { loadvar(at(d, i)); push(fs.fscode, OP_WITHDEL); push(fs.fscode, a.na); fixhere(l); fs.fsd -= 1; }
-    if (v || a.na == "this" || a.na == "new.target") e1(OP_CONST, a.na == "this" ? TRUE : FALSE, 1); else e1(OP_DELGLOB, a.na, 1);
+    if (v || a.na == "this" || a.na == "new.target") e1(OP_CONST, a.na == "this" || a.na == "new.target" ? TRUE : FALSE, 1); else e1(OP_DELGLOB, a.na, 1);
     setlab(l);
     return 0;
   }
@@ -532,8 +532,9 @@ fn gendelete(a) {
     return 0;
   }
   if (a.nk == N_OPTCHAIN) {
-    l = newlab(); i = newlab(); a = a.na;
+    d = a; a = a.na;
     if (a.nk == N_MEMBER || a.nk == N_INDEX) {
+      l = newlab(); i = newlab();
       genchain(a.na, l, 0);
       if (a.nc) ej(OP_JNULLU, l, 0);
       if (a.nk == N_MEMBER) e2(OP_DELPROP, a.nb, fs.fsfd.fstrict, 0); else { gen(a.nb); e1(OP_DELELEM, fs.fsfd.fstrict, -1); }
@@ -542,6 +543,7 @@ fn gendelete(a) {
       setlab(i);
       return 0;
     }
+    a = d;
   }
   gendiscard(a); e1(OP_CONST, TRUE, 1);
 }
@@ -586,7 +588,7 @@ fn genyield(n) {
     ej(OP_JMP, l, 0);
     fs.fsd -= 1;
     setlab(r);
-    genretstack(ag);
+    genretstack(0);
     setlab(m);
     fs.fsd -= 2;
     return 0;
@@ -678,10 +680,12 @@ fn genpat(n, mode) {
         t = p.nb; d = 0;
         if (t.nk == N_ASSIGNPAT) { d = t.nb; t = t.na; }
         k = mode == 0 && (t.nk == N_MEMBER || t.nk == N_INDEX || t.nk == N_PRIVMEM) ? genref(t) : 0;
+        nm = -1;
+        if (t.nk == N_ID) if (mode == 0 || mode == D_VAR) { resolve(t.na); if (dyns) nm = wresolve(t.na); }
         e1(OP_DUPAT, k, 1);
         if (s >= 0) { e2(OP_GETLOC, s, 0, 1); e0(OP_GETELEM, -1); } else e2(OP_GETPROP, atomize(p.na.na), 0, 0);
         gendefault(t, d);
-        if (k) { putref(t); e0(OP_POP, -1); } else genpat(t, mode);
+        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); } else if (k) { putref(t); e0(OP_POP, -1); } else genpat(t, mode);
       }
       e0(OP_POP, -1); fs.fsloc = on;
     case N_ARRPAT:
@@ -697,9 +701,11 @@ fn genpat(n, mode) {
         if (t.nk == N_REST) { rest = 1; t = t.na; }
         else if (t.nk == N_ASSIGNPAT) { p = t.nb; t = t.na; }
         k = mode == 0 && (t.nk == N_MEMBER || t.nk == N_INDEX || t.nk == N_PRIVMEM) ? genref(t) : 0;
+        nm = -1;
+        if (t.nk == N_ID) if (mode == 0 || mode == D_VAR) { resolve(t.na); if (dyns) nm = wresolve(t.na); }
         e1(rest ? OP_ITERREST : OP_ITERSTEP, s, 1);
         gendefault(t, p);
-        if (k) { putref(t); e0(OP_POP, -1); } else genpat(t, mode);
+        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); } else if (k) { putref(t); e0(OP_POP, -1); } else genpat(t, mode);
       }
       fs.fsctl = c.ctpar;
       genitertail(s, hs, 0);
@@ -790,6 +796,8 @@ fn compilefn(fd) {
     e2(OP_NEWBOX, v.vislot, 1, 0); e0(OP_NEWNULL, 1); storevar(v, 1); e0(OP_POP, -1);
     c.csdyn = 2; c.csvar = v;
   }
+  // the fields of the new object come before the parameters
+  if (fd.fkind == FK_CTOR) { e0(OP_THIS, 1); e0(OP_CURFN, 1); e0(OP_INITFIELDS, -1); e0(OP_POP, -1); }
   // arguments object
   hasargs = !fd.farrow && fd.fkind != FK_FIELD && fd.fkind != FK_STATIC && (usesname(fd, "arguments") || find(fd.finner, "arguments") != 0 || fd.feval);
   if (hasargs) {
@@ -860,7 +868,6 @@ fn compilefn(fd) {
   }
   l = sc.sfuncs;
   for (i = 0; i < l.llen; i++) { genfunc(at(l, i).na, 0); storevar(resolve(at(l, i).na.fname), 1); e0(OP_POP, -1); }
-  if (fd.fkind == FK_CTOR) { e0(OP_THIS, 1); e0(OP_CURFN, 1); e0(OP_INITFIELDS, -1); e0(OP_POP, -1); }
   if (fd.fexpr) { gen(fd.fbody); genreturn(0); }
   else { genscoped(fd.fbody, sc); e0(OP_UNDEF, 1); genreturn(0); }
   if (fs.fsdexit) { setlab(fs.fsdexit - 1); fs.fsd += 1; derivedret(); e0(OP_RET, -1); }
@@ -908,8 +915,21 @@ fn derivedret() {
 fn fixhereat(l) { push(fs.fsfix, fs.fscode.llen - 1); push(fs.fsfix, l); }
 
 // ---- classes ----
+// evaluate decorators into an array of (function, this) pairs; returns its slot + 1
+fn gendecs(l) {
+  var s = tmploc(2), i;
+  e1(OP_ARRAY, 0, 1);
+  for (i = 0; i < l.llen; i++) {
+    gencallee(at(l, i));
+    e2(OP_SETLOC, s + 1, 0, 0); e0(OP_POP, -1); e0(OP_APPEND, -1);
+    e2(OP_GETLOC, s + 1, 0, 1); e0(OP_APPEND, -1);
+  }
+  e2(OP_SETLOC, s, 0, 0); e0(OP_POP, -1);
+  return s + 1;
+}
 fn genclass(n, name, dummy) {
-  var sc = n.ne, l = n.nd, i, m, k, on = fs.fsloc, ent, nm = n.na ? n.na : name && name != 0 - 1 ? name : "", ctor, os = fs.fsfd.fstrict, fd, v, x, kind, onfn;
+  var sc = n.ne, l = n.nd, i, m, k, on = fs.fsloc, ent, nm = n.na ? n.na : name && name != 0 - 1 ? name : "", ctor, os = fs.fsfd.fstrict, fd, v, x, kind, onfn, cd = 0, md;
+  if (n.ndecs) cd = gendecs(n.ndecs);
   fs.fsfd.fstrict = 1;
   ent = enterscope(sc);
   for (i = 0; i < sc.slex.llen; i += 2) { k = at(sc.slex, i); if (k[4] == '#') { e1(OP_NEWPRIV, k, 1); setname(k, 1); e0(OP_POP, -1); } }
@@ -927,13 +947,14 @@ fn genclass(n, name, dummy) {
   for (i = 0; i < l.llen; i++) {
     m = at(l, i); kind = m.nc;
     if (kind == PK_STATIC) { e0(OP_UNDEF, 1); genfunc(m.nb.na, ""); e1(OP_DEFFIELD, 1, -2); continue; }
-    x = m.na; nm = 0;
+    x = m.na; nm = 0; md = m.nf ? gendecs(m.nf) : 0;
     if (m.ne) { gen(x); e1(OP_TOKEY, 0, 0); }
     else if (x.nk == N_PRIVID) { genname(x.na, 0); nm = x.na; }
     else { nm = keyval(atomize(x.na)); e1(OP_CONST, nm, 1); }
+    if (md) e3(OP_DECOR, kind, m.nd, md - 1, 0);
     if (kind == PK_FIELD || kind == PK_ACCESSOR) {
       if (m.nb) { v = m.nb.na; if (isanon(v.fbody) ) { if (nm) { if (v.fbody.nk == N_FUNC) v.fbody.na.fname = nm; else v.fbody.nd = v.fbody.nd; } v.fhasuse = 5; } genfunc(v, ""); } else e0(OP_UNDEF, 1);
-      e1(OP_DEFFIELD, m.nd, -2);
+      e1(kind == PK_FIELD ? OP_DEFFIELD : OP_DEFACCESSOR, m.nd, -2);
       continue;
     }
     fd = m.nb.na;
@@ -941,6 +962,8 @@ fn genclass(n, name, dummy) {
     if (!nm) e1(OP_SETNAME, kind == PK_GET ? 1 : kind == PK_SET ? 2 : 0, 0);
     e2(OP_DEFCM, kind, m.nd, -2);
   }
+  for (i = 0; i < l.llen; i++) if (at(l, i).nf) cd = cd ? cd : -1;
+  if (cd) e1(OP_DECORCLASS, cd, 0);
   if (n.na) { e1(OP_DUPAT, 1, 1); setname(n.na, 1); e0(OP_POP, -1); }
   e0(OP_RUNSTATIC, -1);
   leavescope(ent, on);
@@ -1068,6 +1091,8 @@ fn stmt(n) {
         while (c.csfs == fs && !find(c.csnames, n.na.fname)) c = c.cspar;
         c = c.cspar;
         while (c) { if (c.csfs != fs) break; d = find(c.csnames, n.na.fname); if (d) if (d[1].vikind == D_VAR || d[1].vikind == D_PARAM) break; if (!c.cspar) { if (d) c = 0; break; } if (c.cspar.csfs != fs && !d) break; c = c.cspar; }
+        // an object of a with statement never receives it
+        while (c) { if (c.csdyn == 2) break; d = find(c.csnames, n.na.fname); if (d) if (d[1].vikind == D_VAR || d[1].vikind == D_PARAM) break; c = c.cspar; }
         a = fs.fscs; fs.fscs = c;
         setname(n.na.fname, 2);
         fs.fscs = a;

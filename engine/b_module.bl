@@ -125,7 +125,7 @@ fn namespace(m, defer) {
   if (defer) m.mdefns = o; else m.mns = o;
   l = list(); exportlist(m, newtable(), l, list());
   a = l.lvec + 2;
-  for (i = 1; i < l.llen; i++) { k = a[i]; for (j = i - 1; j >= 0; j -= 1) { if (strcmp(a[j], k) <= 0) break; a[j + 1] = a[j]; } a[j + 1] = k; }
+  for (i = 1; i < l.llen; i++) { k = a[i]; for (j = i - 1; j >= 0; j -= 1) { if (strcmp(keystr(a[j]), keystr(k)) <= 0) break; a[j + 1] = a[j]; } a[j + 1] = k; }
   for (i = 0; i < l.llen; i++) {
     k = at(l, i);
     if (defer && k == "then") continue;

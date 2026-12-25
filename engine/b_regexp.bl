@@ -676,6 +676,8 @@ hot fn rxrun(x, s, n, pos) {
         k = b - a; e = 1;
         if (p[3] > 0) { if (pos + k > n) e = 0; else for (i = 0; i < k; i++) if (s[a + i] != s[pos + i]) if (!p[2] || rxcanon(s[a + i], uni) != rxcanon(s[pos + i], uni)) { e = 0; break; } if (!e && p[2] && uni) { e = refi(s, n, a, b, pos); if (e) k = e - 1 - pos; } }
         else { if (pos < k) e = 0; else for (i = 1; i <= k; i++) if (s[b - i] != s[pos - i]) if (!p[2] || rxcanon(s[b - i], uni) != rxcanon(s[pos - i], uni)) { e = 0; break; } }
+        // with the flag u a match may not end inside a surrogate pair
+        if (e && uni) { l = pos + k * p[3]; if (l > 0 && l < n) if (s[l - 1] >= 0xD800 && s[l - 1] < 0xDC00 && s[l] >= 0xDC00 && s[l] < 0xE000) e = 0; }
         if (e) { pos += k * p[3]; p += 4; continue; }
       case R_LOOK:
         k = p[1] + 2; undo2(k, t); t += 3; undo2(k + 1, t); t += 3;
@@ -754,11 +756,12 @@ fn rxexec(x, s, i, sticky) {
 var LASTIDX;
 fn rxinit(o, pattern, flags) {
   o.d2 = rxcompile(pattern, flags); o.d0 = pattern; o.d1 = flags;
+  o.d4 = realm;
   put(o, "lastIndex", 1);
   return o;
 }
-fn rxalloc(pr) { var o = newobj(T_REGEXP, pr, 10); addprop(o, "lastIndex", 1, F_W); return o; }
-fn newregexp(pattern, flags, pr) { return rxinit(rxalloc(pr), flat(pattern), flat(flags)); }
+fn rxalloc(pr) { var o = newobj(T_REGEXP, pr, 12); addprop(o, "lastIndex", 1, F_W); return o; }
+fn newregexp(pattern, flags, pr) { var o = rxalloc(pr); o.d3 = 1; return rxinit(o, flat(pattern), flat(flags)); }
 fn rx_ctor(this, n, a) {
   var p = a[0], f = a[1], isre = isregexp(p), c, src2, fl, o;
   if (NT == UNDEF) {
@@ -781,6 +784,7 @@ fn needregexp(v, name) { if (ty0(v) != T_REGEXP) typeerr(concat("Receiver is not
 fn rx_compile(this, n, a) {
   var p = a[0], f;
   needregexp(this, "compile");
+  if (!this.d3 || this.d4 != realm) typeerr("RegExp.prototype.compile called on a regular expression of a subclass or another realm");
   if (ty0(p) == T_REGEXP) { if (a[1] != UNDEF) typeerr("Invalid flags"); return rxinit(this, p.d0, p.d1); }
   p = p == UNDEF ? "" : tostring(p); f = a[1] == UNDEF ? "" : tostring(a[1]);
   return rxinit(this, flat(p), flat(f));

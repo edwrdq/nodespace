@@ -49,69 +49,157 @@ fn datestr(v, mode) {
   return bufstr(b);
 }
 fn datetext(o) { return o.d0 == NAN ? "Invalid Date" : datestr(o.d0, 4); }
+// exactly w digits, or -1
 fn dnum(w) { var v = 0, i, c; for (i = 0; i < w; i++) { c = jp + i < je ? js[jp + i] : 0; if (!isdigit(c)) return -1; v = v * 10 + c - '0'; } jp += w; return v; }
 fn dch(c) { if (jp < je) if (js[jp] == c) { jp++; return 1; } return 0; }
-fn parsedate(s) {
-  var y, mo = 1, d = 1, h = 0, mi = 0, sec = 0, ms = 0, off = 0, sg, i, k;
-  s = flat(s); js = s + 4; jp = 0; je = s.slen;
-  sg = 0; if (jp < je) if (js[0] == '+' || js[0] == '-') { sg = js[0] == '-' ? -1 : 1; jp++; }
-  y = dnum(sg ? 6 : 4);
-  if (y >= 0) {
-    if (sg < 0) { if (y == 0) return NAN; y = 0 - y; }
-    if (dch('-')) { mo = dnum(2); if (mo < 1 || mo > 12) return legacydate(s); if (dch('-')) { d = dnum(2); if (d < 1 || d > 31) return legacydate(s); } }
-    if (dch('T') || dch('t') || (jp > 9 && dch(' '))) {
-      h = dnum(2); if (h < 0 || !dch(':')) return legacydate(s);
-      mi = dnum(2); if (mi < 0) return legacydate(s);
-      if (dch(':')) { sec = dnum(2); if (sec < 0) return legacydate(s); if (dch('.') || dch(',')) { k = 0; ms = 0; while (jp < je && isdigit(js[jp])) { if (k < 3) ms = ms * 10 + js[jp] - '0'; k++; jp++; } if (!k) return NAN; while (k < 3) { ms *= 10; k++; } } }
-      if (dch('Z') || dch('z')) ;
-      else if (jp < je && (js[jp] == '+' || js[jp] == '-')) { sg = js[jp] == '-' ? -1 : 1; jp++; k = dnum(2); if (k < 0) return NAN; dch(':'); i = dnum(2); if (i < 0) return NAN; off = sg * (k * 60 + i); }
-    }
-    if (jp < je) return legacydate(s);
-    if (h > 24 || mi > 59 || sec > 59 || (h == 24 && (mi || sec || ms))) return NAN;
-    if (d > daysfromciv(y, mo, 1) - daysfromciv(y, mo - 1, 1)) return NAN;
-    return timeclip(daysfromciv(y, mo - 1, d) * DAY + h * 3600000 + mi * 60000 + sec * 1000 + ms - off * 60000);
-  }
-  return legacydate(s);
+// ---- reading dates ----
+// First the standard format; when a string leaves it, reading goes on from there with loose rules: numbers fill
+// day fields unless a colon or a running time claims them, words name months and zones, a sign after a time starts
+// an offset, and other words are only allowed before the first number.
+array dday[4];       // up to three numbers of the date, in the order found
+array dtim[4];       // hour, minute, second, millisecond
+var dayn, timn, dmonth, dhalf, dsign, dzh, dzm, diso;
+fn dletter(c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+fn dspace(c) { return isspace(c); }
+fn ddigits() { var i = jp; while (i < je && isdigit(js[i])) i++; return i - jp; }
+fn dnumber() {
+  // a run of digits; more than nine that count are cut
+  var v = 0, k = 0;
+  while (jp < je && js[jp] == '0') jp++;
+  while (jp < je && isdigit(js[jp])) { if (k < 9) v = v * 10 + js[jp] - '0'; k++; jp++; }
+  return v;
 }
-fn legacydate(s) {
-  // "Tue Mar 01 2022 10:00:00 GMT+0100 (x)", "01 Mar 2022", "Mar 1, 2022", "3/1/2022 10:00"
-  var y = -100000, mo = -1, d = -1, h = 0, mi = 0, sec = 0, off = 0, c, v, st, w, i, neg, pm = -1, ms = 0;
-  jp = 0;
+fn dmillis() { var v = 0, k = 0; while (jp < je && isdigit(js[jp])) { if (k < 3) v = v * 10 + js[jp] - '0'; k++; jp++; } while (k < 3) { v *= 10; k++; } return v; }
+fn dpair(lo, hi) { var v; if (ddigits() != 2) return -1; v = (js[jp] - '0') * 10 + js[jp + 1] - '0'; if (v < lo || v > hi) return -1; jp += 2; return v; }
+fn dsetzone(m) { dsign = m < 0 ? -1 : 1; m = iabs(m); dzh = m / 60; dzm = m % 60; }
+fn dstandard() {
+  // 1: a complete standard string, 0: go on loosely, -1: invalid
+  var sg = 0, v, late;
+  if (jp >= je) return 0;
+  if (js[jp] == '+' || js[jp] == '-') {
+    sg = js[jp] == '-' ? -1 : 1; jp++;
+    if (ddigits() != 6) { jp -= 1; return 0; }
+    v = dnumber(); if (sg < 0 && v == 0) return -1;
+    dday[0] = sg * v;
+  } else { if (ddigits() != 4) return 0; dday[0] = dnumber(); }
+  dayn = 1;
+  if (dch('-')) {
+    v = dpair(1, 12); if (v < 0) return 0;
+    dday[1] = v; dayn = 2;
+    if (dch('-')) { v = dpair(1, 31); if (v < 0) return 0; dday[2] = v; dayn = 3; }
+  }
+  if (jp < je) {
+    if (!((js[jp] == 'T' || js[jp] == 't') && !(jp + 1 < je && dletter(js[jp + 1])))) return 0;
+    jp++;
+    v = dpair(0, 24); if (v < 0 || !dch(':')) return -1;
+    late = v == 24; dtim[0] = v;
+    v = dpair(0, late ? 0 : 59); if (v < 0) return -1;
+    dtim[1] = v; timn = 2;
+    if (dch(':')) {
+      v = dpair(0, late ? 0 : 59); if (v < 0) return -1;
+      dtim[2] = v; timn = 3;
+      if (dch('.')) { if (!ddigits()) return -1; v = dmillis(); if (late && v) return -1; dtim[3] = v; timn = 4; }
+    }
+    if (dch('Z') || dch('z')) dsetzone(0);
+    else if (jp < je && (js[jp] == '+' || js[jp] == '-')) {
+      dsign = js[jp] == '-' ? -1 : 1; jp++;
+      if (ddigits() == 4) { v = dnumber(); dzh = v / 100; dzm = v % 100; if (dzh > 23 || dzm > 59) return -1; }
+      else { dzh = dpair(0, 23); if (dzh < 0 || !dch(':')) return -1; dzm = dpair(0, 59); if (dzm < 0) return -1; }
+    }
+    if (jp < je) return -1;
+  }
+  if (!dsign && !timn) dsetzone(0);
+  diso = 1;
+  return 1;
+}
+fn dzoneword(w) {
+  // minutes from UTC, or -10000
+  if (streq(w, "z") || streq(w, "ut") || streq(w, "utc") || streq(w, "gmt")) return 0;
+  if (w.slen == 3) if (w[6] == 't' && (w[5] == 's' || w[5] == 'd')) {
+    w = strfind("ecmp", substr(w, 0, 1), 0) * 60 + (w[5] == 's' ? 300 : 240);
+    return w < 240 || w > 480 ? -10000 : 0 - w;
+  }
+  return -10000;
+}
+fn dloose() {
+  var c, n, k, w, seen = dayn > 0;
   while (jp < je) {
     c = js[jp];
-    if (c == '(') { while (jp < je && js[jp] != ')') jp++; jp++; continue; }
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-      st = jp; while (jp < je && ((js[jp] >= 'a' && js[jp] <= 'z') || (js[jp] >= 'A' && js[jp] <= 'Z'))) jp++;
-      w = lowercase(flat(substr(s, st, jp)));
-      if (jp - st >= 3) { v = strfind("janfebmaraprmayjunjulaugsepoctnovdec", substr(w, 0, 3), 0); if (v >= 0 && v % 3 == 0) { mo = v / 3; continue; } }
-      if (streq(w, "am")) pm = 0; else if (streq(w, "pm")) pm = 1;
-      else if (streq(w, "gmt") || streq(w, "utc") || streq(w, "z") || streq(w, "t")) ;
-      else if (jp - st >= 3 && strfind("sunmontuewedthufrisat", substr(w, 0, 3), 0) >= 0) ;
-      else return NAN;
-      continue;
-    }
-    if (isdigit(c) || ((c == '-' || c == '+') && jp + 1 < je && isdigit(js[jp + 1]))) {
-      neg = c == '-' ? -1 : 1;
-      if (c == '-' || c == '+') jp++;
-      st = jp; v = 0; while (jp < je && isdigit(js[jp])) { v = v * 10 + js[jp] - '0'; jp++; }
-      if (jp < je && js[jp] == ':' && !(c == '+' || c == '-')) {
-        h = v; jp++; mi = dnum(2); if (mi < 0) return NAN;
-        if (dch(':')) { sec = dnum(2); if (sec < 0) return NAN; if (dch('.')) { i = 0; while (jp < je && isdigit(js[jp])) { if (i < 3) ms = ms * 10 + js[jp] - '0'; i++; jp++; } while (i < 3) { ms *= 10; i++; } } }
-        continue;
+    if (isdigit(c)) {
+      n = dnumber(); seen = 1;
+      if (jp < je && js[jp] == ':') {
+        jp++;
+        if (jp < je && js[jp] == ':') return 0;
+        if (timn > 3) return 0;
+        dtim[timn] = n; timn++;
+      } else if (jp < je && js[jp] == '.' && dtimefits(n)) {
+        jp++;
+        dtim[timn] = n; timn++;
+        if (!ddigits()) return 0;
+        while (timn < 3) { dtim[timn] = 0; timn++; }
+        dtim[3] = dmillis(); timn = 4;
+      } else {
+        if (jp < je && js[jp] == '.') jp++;
+        if (dzh >= 0 && dzm < 0 && n < 60) dzm = n;
+        else if (dtimefits(n)) {
+          dtim[timn] = n; timn++;
+          while (timn < 4) { dtim[timn] = 0; timn++; }
+          if (jp < je) { c = js[jp]; if (!dspace(c) && c != '+' && c != '-' && !((c == 'z' || c == 'Z') && !(jp + 1 < je && dletter(js[jp + 1])))) return 0; }
+        } else {
+          if (dayn > 2) return 0;
+          dday[dayn] = n; dayn++;
+          dch('-');
+        }
       }
-      if ((c == '+' || c == '-') && d >= 0 && y > -100000) { if (jp < je && js[jp] == ':') { jp++; i = dnum(2); v = v * 100 + i; } else if (jp - st <= 2) v *= 100; off = neg * (v / 100 * 60 + v % 100); continue; }
-      if (jp < je && js[jp] == '/' && mo < 0) { mo = v - 1; jp++; continue; }
-      if (d < 0 && jp - st <= 2) { d = v; if (jp < je && js[jp] == '/') jp++; continue; }
-      if (y == -100000) { y = c == '-' && jp - st >= 4 && mo >= 0 && st > 1 && js[st - 2] == ' ' ? 0 - v : v; if (jp - st <= 2) y += y < 50 ? 2000 : 1900; continue; }
-      return NAN;
-    }
-    jp++;
+    } else if (dletter(c)) {
+      k = jp; while (jp < je && dletter(js[jp])) jp++;
+      w = lowercase(flat(substr(srcdate, k, jp)));
+      n = w.slen >= 3 ? strfind("janfebmaraprmayjunjulaugsepoctnovdec", substr(w, 0, 3), 0) : -1;
+      if (timn && (streq(w, "am") || streq(w, "pm"))) dhalf = streq(w, "pm") ? 12 : 0;
+      else if (n >= 0 && n % 3 == 0) { dmonth = n / 3 + 1; dch('-'); }
+      else if (seen && dzoneword(w) > -10000) dsetzone(dzoneword(w));
+      else { if (seen) return 0; if (jp < je) if (isdigit(js[jp])) return 0; }
+    } else if ((c == '+' || c == '-') && ((dsign && !dzh && !dzm) || timn)) {
+      jp++; dsign = c == '-' ? -1 : 1; seen = 1;
+      k = ddigits(); n = k ? dnumber() : 0;
+      if (jp < je && js[jp] == ':') { dzh = n; dzm = -1; }
+      else if (k == 1 || k == 2) { dzh = n; dzm = 0; }
+      else if (k == 3 || k == 4) { dzh = n / 100; dzm = n % 100; }
+      else return 0;
+    } else if ((c == '+' || c == '-' || c == ')') && seen) return 0;
+    else if (c == '(') { k = 0; while (jp < je) { if (js[jp] == '(') k++; else if (js[jp] == ')') k -= 1; jp++; if (!k) break; } }
+    else jp++;
   }
-  if (mo < 0 || mo > 11 || y == -100000) return NAN;
-  if (d < 0) d = 1;
-  if (pm == 1 && h < 12) h += 12; if (pm == 0 && h == 12) h = 0;
-  if (h > 24 || mi > 59 || sec > 59 || d < 1 || d > 31) return NAN;
-  return timeclip(daysfromciv(y, mo, d) * DAY + h * 3600000 + mi * 60000 + sec * 1000 + ms - off * 60000);
+  return 1;
+}
+fn dtimefits(n) { return (timn == 1 && n < 60) || (timn == 2 && n < 60) || (timn == 3 && n < 1000); }
+var srcdate;
+fn parsedate(s) {
+  var y, mo, d, h, i;
+  s = srcdate = flat(s); js = s + 4; jp = 0; je = s.slen;
+  dayn = timn = dmonth = dsign = diso = 0; dhalf = dzh = dzm = -1;
+  i = dstandard();
+  if (i < 0) return NAN;
+  if (!i) if (!dloose()) return NAN;
+  if (!dayn) return NAN;
+  for (i = dayn; i < 3; i++) dday[i] = 1;
+  for (i = timn; i < 4; i++) dtim[i] = 0;
+  if (diso || (!dmonth && (dday[0] < 1 || dday[0] > 31))) { y = dday[0]; mo = dday[1]; d = dday[2]; }
+  else if (!dmonth) { mo = dday[0]; d = dday[1]; y = dday[2]; }
+  else {
+    mo = dmonth;
+    if (dday[0] < 1 || dday[0] > 31) { y = dday[0]; d = dday[1]; }
+    else { d = dday[0]; y = dday[1]; }
+  }
+  if (!diso) { if (y >= 0 && y < 50) y += 2000; else if (y >= 50 && y < 100) y += 1900; }
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return NAN;
+  if (diso) if (d > daysfromciv(y, mo, 1) - daysfromciv(y, mo - 1, 1)) return NAN;
+  h = dtim[0];
+  if (dhalf >= 0) { if (h > 12) return NAN; h = h % 12 + dhalf; }
+  if (h > 23 || dtim[1] > 59 || dtim[2] > 59 || dtim[3] > 999) if (h != 24 || dtim[1] || dtim[2] || dtim[3]) return NAN;
+  i = 0;
+  if (dsign) i = dsign * ((dzh < 0 ? 0 : dzh) * 60 + (dzm < 0 ? 0 : dzm));
+  return timeclip(daysfromciv(y, mo - 1, d) * DAY + h * 3600000 + dtim[1] * 60000 + dtim[2] * 1000 + dtim[3] - i * 60000);
 }
 // MakeTime / MakeDay from numbers in l (year, month, day, h, m, s, ms): NAN or an integer time
 fn maketime(l) {

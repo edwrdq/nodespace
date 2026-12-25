@@ -64,8 +64,8 @@ fn o_values(this, n, a) { return enumlist(a[0], 1); }
 fn o_entries(this, n, a) { return enumlist(a[0], 2); }
 fn setintegrity(o, frozen) {
   var ks, i, d, e;
-  if (ty(o) == T_TYPED && frozen) if (talen(o)) typeerr("Cannot freeze array buffer views with elements");
   if (!prevent(o)) typeerr("Cannot prevent extensions");
+  if (ty(o) == T_TYPED && frozen) if (talen(o)) typeerr("Cannot freeze array buffer views with elements");
   ks = ownkeys(o, 3);
   for (i = 0; i < ks.llen; i++) {
     d = newdesc(0, 0); d.dmask = 4;
@@ -275,6 +275,7 @@ fn fp_tostring(this, n, a) {
   if (!callable(this)) typeerr("Function.prototype.toString requires that 'this' be a Function");
   s = t == T_NATIVE ? this.d1 : "";
   if (ty0(s) != T_STR && ty0(s) != T_ROPE) s = "";
+  s = flat(s); if (s.slen > 4) if (s[s.slen + 3] == '&' || s[s.slen + 3] == '+' || s[s.slen + 3] == '`' || s[s.slen + 3] == 39) s = "";     // get $& and the like are not names
   return concat("function ", concat(s, "() { [native code] }"));
 }
 fn fp_hasinst(this, n, a) { return mkbool(ordinst(a[0], this)); }
@@ -285,6 +286,7 @@ fn initfunction() {
   p.d0 = &fp_empty; p.d1 = ""; p.d2 = 0;
   def(p, "call", &fp_call, 1); def(p, "apply", &fp_apply, 2); def(p, "bind", &fp_bind, 1); def(p, "toString", &fp_tostring, 0);
   f = mknative(&fp_hasinst, "[Symbol.hasInstance]", 1); addprop(p, SYM_HASINSTANCE, f, 0);
+  callerpair = mkpair(mknative(&fn_caller, "", 0), UNDEF); argspair = mkpair(mknative(&fn_args, "", 0), UNDEF);
   throwerfn = mknative(&throwtypeerror, "", 0); fnprops(throwerfn); throwerfn.oflags = 1; find(throwerfn, "length")[2] = 0; find(throwerfn, "name")[2] = 0;
   addprop(p, "caller", mkpair(throwerfn, throwerfn), F_ACC + F_C); addprop(p, "arguments", mkpair(throwerfn, throwerfn), F_ACC + F_C);
   // the constructors of the other kinds of functions are not global

@@ -449,12 +449,12 @@ fn u8_sethex(this, n, a) { needu8(this); if (this.d0.d4) typeerr("Cannot modify 
 
 // ---- DataView ----
 fn dv_ctor(this, n, a) {
-  var b = a[0], off, len, pr, o;
+  var b = a[0], off, len, pr, o, bl;
   if (NT == UNDEF) typeerr("Constructor DataView requires 'new'");
   if (ty0(b) != T_ABUF && ty0(b) != T_SABUF) typeerr("First argument to DataView constructor must be an ArrayBuffer");
   off = toindex(a[1]); if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
   if (off > b.d1) rangeerr("Start offset is outside the bounds of the buffer");
-  if (a[2] == UNDEF) len = b.d3 >= 0 ? -1 : b.d1 - off; else { len = toindex(a[2]); if (off + len > b.d1) rangeerr("Invalid DataView length"); }
+  if (a[2] == UNDEF) len = b.d3 >= 0 ? -1 : b.d1 - off; else { bl = b.d1; len = toindex(a[2]); if (off + len > bl) rangeerr("Invalid DataView length"); }
   pr = protofrom(NT, DataViewProto);
   if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
   if (off > b.d1 || (a[2] != UNDEF && off + len > b.d1)) rangeerr("Invalid DataView length");

@@ -109,28 +109,33 @@ fn sp2_search(this, n, a) { var f; needthis(this); f = symcall(a[0], SYM_SEARCH)
 fn needglobal(v) { var f; if (isregexp(v)) { f = get(v, "flags"); if (nullish(f)) typeerr("flags is undefined"); if (strfind(tostring(f), "g", 0) < 0) typeerr("A regular expression with the global flag is required"); } }
 fn sp2_matchall(this, n, a) { var f; needthis(this); if (!nullish(a[0])) if (isobj(a[0])) needglobal(a[0]); f = symcall(a[0], SYM_MATCHALL); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_MATCHALL, "g"); }
 // append a replacement template; caps: list of captures (0 or UNDEF when missing)
+// without a buffer the result is only measured
+var expcount;
+fn xput(b, s) { if (b) bufs(b, s); else expcount += s.slen; }
+fn xput1(b, c) { if (b) push(b, c); else expcount++; }
 fn expandrepl(b, t, s, pos, matched, caps, groups) {
   var i, c, d, k, e, m = caps ? caps.llen : 0, g;
   t = flat(t);
+  if (b) if (t.slen > 256 && s.slen > 65536) { expcount = b.llen; expandrepl(0, t, s, pos, matched, caps, UNDEF); if (expcount > 536870888) rangeerr("Invalid string length"); }
   for (i = 0; i < t.slen; i++) {
     c = t[i + 4];
-    if (c != '$' || i + 1 >= t.slen) { push(b, c); continue; }
+    if (c != '$' || i + 1 >= t.slen) { xput1(b, c); continue; }
     d = t[i + 5];
-    if (d == '$') { push(b, '$'); i++; }
-    else if (d == '&') { bufs(b, matched); i++; }
-    else if (d == '`') { bufs(b, substr(s, 0, pos)); i++; }
-    else if (d == 39) { bufs(b, substr(s, pos + matched.slen, s.slen)); i++; }
+    if (d == '$') { xput1(b, '$'); i++; }
+    else if (d == '&') { xput(b, matched); i++; }
+    else if (d == '`') { xput(b, substr(s, 0, pos)); i++; }
+    else if (d == 39) { xput(b, substr(s, pos + matched.slen, s.slen)); i++; }
     else if (isdigit(d)) {
       k = d - '0'; e = 1;
       if (i + 2 < t.slen) if (isdigit(t[i + 6])) if (k * 10 + t[i + 6] - '0' <= m) if (k * 10 + t[i + 6] - '0' > 0) { k = k * 10 + t[i + 6] - '0'; e = 2; }
-      if (k >= 1 && k <= m) { g = at(caps, k - 1); if (g != UNDEF) bufs(b, g); i += e; } else push(b, '$');
+      if (k >= 1 && k <= m) { g = at(caps, k - 1); if (g != UNDEF) xput(b, g); i += e; } else xput1(b, '$');
     }
     else if (d == '<' && groups != UNDEF) {
       e = strfind(t, ">", i + 2);
-      if (e < 0) push(b, '$');
-      else { g = get(groups, atomize(flat(substr(t, i + 2, e)))); if (g != UNDEF) bufs(b, tostring(g)); i = e; }
+      if (e < 0) xput1(b, '$');
+      else { g = get(groups, atomize(flat(substr(t, i + 2, e)))); if (g != UNDEF) xput(b, tostring(g)); i = e; }
     }
-    else push(b, '$');
+    else xput1(b, '$');
   }
 }
 fn replacecore(this, a, all) {

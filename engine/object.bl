@@ -19,7 +19,7 @@ var REALM0, ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, Bo
     AggregateErrorProto, IteratorProto, ArrayIteratorProto, GeneratorProto, AsyncGeneratorProto, PromiseProto, RegExpProto, GeneratorFunctionProto,
     AsyncFunctionProto, AsyncGeneratorFunctionProto, AsyncIteratorProto, globalobj, glex, ObjectCtor, FunctionCtor, ArrayCtor,
     PromiseCtor, RegExpCtor, SymbolCtor, MapCtor, SetCtor, ErrorCtor, StringCtor, objtostring,
-    evalfn, throwerfn, DateProto, StringIteratorProto, RegExpStringIteratorProto, IteratorHelperProto, WrapIteratorProto, ABufProto,
+    evalfn, throwerfn, callerpair, argspair, DateProto, StringIteratorProto, RegExpStringIteratorProto, IteratorHelperProto, WrapIteratorProto, ABufProto,
     SABufProto, TypedProto, TypedCtor, DataViewProto, ABufCtor, SABufCtor, AsyncFromSyncProto, RXEXEC,
     ModuleSourceProto, AbsModSource, arrtostring, arrvalues, arritnext, IteratorCtor, ShadowProto, SuppressedProto, DStackProto, ADStackProto, JSFROMASYNC, MapProto, SetProto,
     WeakMapProto, WeakSetProto, WeakRefProto, FinRegProto, MapIteratorProto, SetIteratorProto, TAP0, TAP1,
@@ -127,7 +127,7 @@ hot fn growelems(o, i) {
   // make room for index i; returns 0 if the array should become sparse
   var d = o.d0, c = acap(d), n, e;
   if (i < c) return 1;
-  if (i > c * 2 + 1024 && i > o.d1 + 1024) return 0;
+  if (i > o.d1 + 1024) if (i > c * 2 + 1024 || (i > 65536 && i - o.d1 > o.d1 / 2)) return 0;
   n = i + i / 2 + 8;
   e = alloc(T_VEC, even(n + 2));
   copychars(e + 2, d + 2, c);
@@ -173,7 +173,7 @@ fn getown(o, k) {
   }
   p = find(o, k);
   if (!p) return 0;
-  if (p[2] >= F_ACC) { d = newdesc(0, p[2] - F_ACC); d.dget = p[1].getter; d.dset = p[1].setter; return d; }
+  if (p[2] >= F_ACC) { if (p[1] == callerpair || p[1] == argspair) return newdesc(call0(p[1].getter, o), 0); d = newdesc(0, p[2] - F_ACC); d.dget = p[1].getter; d.dset = p[1].setter; return d; }
   return newdesc(p[1], p[2]);
 }
 // Is k an own property? Cheaper than getown.
@@ -829,11 +829,12 @@ fn trap(o, name) {
   return f;
 }
 fn proxyerr(name) { typeerr(concat("'", concat(name, "' on proxy: trap violated an invariant"))); }
+// the target and the handler are read before the trap: it may revoke the proxy
 fn proxyget(o, k, recv) {
-  var f = trap(o, "get"), r, d;
-  if (!f) return getfrom(o.d0, k, recv);
-  r = call3(f, o.d1, o.d0, keyval(k), recv);
-  d = getown(o.d0, k);
+  var tg = o.d0, hd = o.d1, f = trap(o, "get"), r, d;
+  if (!f) return getfrom(tg, k, recv);
+  r = call3(f, hd, tg, keyval(k), recv);
+  d = getown(tg, k);
   if (d) if (d.dflags < 4) {
     if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, r)) proxyerr("get"); }
     else if (isaccessor(d)) if (d.dget == UNDEF && r != UNDEF) proxyerr("get");
@@ -841,11 +842,11 @@ fn proxyget(o, k, recv) {
   return r;
 }
 fn proxyset(o, k, v, recv) {
-  var f = trap(o, "set"), r, d;
-  if (!f) return setprop(o.d0, k, v, recv);
-  r = call4(f, o.d1, o.d0, keyval(k), v, recv);
+  var tg = o.d0, hd = o.d1, f = trap(o, "set"), r, d;
+  if (!f) return setprop(tg, k, v, recv);
+  r = call4(f, hd, tg, keyval(k), v, recv);
   if (!truthy(r)) return 0;
-  d = getown(o.d0, k);
+  d = getown(tg, k);
   if (d) if (d.dflags < 4) {
     if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, v)) proxyerr("set"); }
     else if (isaccessor(d)) if (d.dset == UNDEF) proxyerr("set");
@@ -853,33 +854,33 @@ fn proxyset(o, k, v, recv) {
   return 1;
 }
 fn proxyhas(o, k) {
-  var f = trap(o, "has"), r, d;
-  if (!f) return hasprop(o.d0, k);
-  r = truthy(call2(f, o.d1, o.d0, keyval(k)));
-  if (!r) { d = getown(o.d0, k); if (d) { if (d.dflags < 4) proxyerr("has"); if (!isextensible(o.d0)) proxyerr("has"); } }
+  var tg = o.d0, hd = o.d1, f = trap(o, "has"), r, d;
+  if (!f) return hasprop(tg, k);
+  r = truthy(call2(f, hd, tg, keyval(k)));
+  if (!r) { d = getown(tg, k); if (d) { if (d.dflags < 4) proxyerr("has"); if (!isextensible(tg)) proxyerr("has"); } }
   return r;
 }
 fn proxydelete(o, k) {
-  var f = trap(o, "deleteProperty"), d;
-  if (!f) return delete(o.d0, k);
-  if (!truthy(call2(f, o.d1, o.d0, keyval(k)))) return 0;
-  d = getown(o.d0, k);
-  if (d) { if (d.dflags < 4) proxyerr("deleteProperty"); if (!isextensible(o.d0)) proxyerr("deleteProperty"); }
+  var tg = o.d0, hd = o.d1, f = trap(o, "deleteProperty"), d;
+  if (!f) return delete(tg, k);
+  if (!truthy(call2(f, hd, tg, keyval(k)))) return 0;
+  d = getown(tg, k);
+  if (d) { if (d.dflags < 4) proxyerr("deleteProperty"); if (!isextensible(tg)) proxyerr("deleteProperty"); }
   return 1;
 }
 fn proxygetown(o, k) {
-  var f = trap(o, "getOwnPropertyDescriptor"), r, d, e;
-  if (!f) return getown(o.d0, k);
-  r = call2(f, o.d1, o.d0, keyval(k));
+  var tg = o.d0, hd = o.d1, f = trap(o, "getOwnPropertyDescriptor"), r, d, e;
+  if (!f) return getown(tg, k);
+  r = call2(f, hd, tg, keyval(k));
   if (r != UNDEF && !isobj(r)) proxyerr("getOwnPropertyDescriptor");
-  d = getown(o.d0, k);
+  d = getown(tg, k);
   if (r == UNDEF) {
     if (!d) return 0;
     if (d.dflags < 4) proxyerr("getOwnPropertyDescriptor");
-    if (!isextensible(o.d0)) proxyerr("getOwnPropertyDescriptor");
+    if (!isextensible(tg)) proxyerr("getOwnPropertyDescriptor");
     return 0;
   }
-  e = isextensible(o.d0);
+  e = isextensible(tg);
   r = todesc(r);
   if (!isaccessor(r)) { if (!r.dval) r.dval = UNDEF; } else { if (!r.dget) r.dget = UNDEF; if (!r.dset) r.dset = UNDEF; }
   r.dmask = 7;
@@ -888,52 +889,52 @@ fn proxygetown(o, k) {
   return r;
 }
 fn proxydefine(o, k, d) {
-  var f = trap(o, "defineProperty"), t, nc;
-  if (!f) return defown(o.d0, k, d);
-  if (!truthy(call3(f, o.d1, o.d0, keyval(k), fromdesc(d)))) return 0;
-  t = getown(o.d0, k);
+  var tg = o.d0, hd = o.d1, f = trap(o, "defineProperty"), t, nc;
+  if (!f) return defown(tg, k, d);
+  if (!truthy(call3(f, hd, tg, keyval(k), fromdesc(d)))) return 0;
+  t = getown(tg, k);
   nc = d.dmask / 4 && d.dflags < 4;
-  if (!t) { if (!isextensible(o.d0) || nc) proxyerr("defineProperty"); }
+  if (!t) { if (!isextensible(tg) || nc) proxyerr("defineProperty"); }
   else {
-    if (!validdesc(isextensible(o.d0), d, t)) proxyerr("defineProperty");
+    if (!validdesc(isextensible(tg), d, t)) proxyerr("defineProperty");
     if (nc && t.dflags >= 4) proxyerr("defineProperty");
     if (!isaccessor(t) && t.dflags < 4 && t.dflags % 2) if (d.dmask % 2 && d.dflags % 2 == 0) proxyerr("defineProperty");
   }
   return 1;
 }
 fn proxygetproto(o) {
-  var f = trap(o, "getPrototypeOf"), r;
-  if (!f) return getproto(o.d0);
-  r = call1(f, o.d1, o.d0);
+  var tg = o.d0, hd = o.d1, f = trap(o, "getPrototypeOf"), r;
+  if (!f) return getproto(tg);
+  r = call1(f, hd, tg);
   if (!isobj(r) && r != NULL) proxyerr("getPrototypeOf");
-  if (!isextensible(o.d0)) if (getproto(o.d0) != r) proxyerr("getPrototypeOf");
+  if (!isextensible(tg)) if (getproto(tg) != r) proxyerr("getPrototypeOf");
   return r;
 }
 fn proxysetproto(o, p) {
-  var f = trap(o, "setPrototypeOf");
-  if (!f) return setproto(o.d0, p);
-  if (!truthy(call2(f, o.d1, o.d0, p))) return 0;
-  if (!isextensible(o.d0)) if (getproto(o.d0) != p) proxyerr("setPrototypeOf");
+  var tg = o.d0, hd = o.d1, f = trap(o, "setPrototypeOf");
+  if (!f) return setproto(tg, p);
+  if (!truthy(call2(f, hd, tg, p))) return 0;
+  if (!isextensible(tg)) if (getproto(tg) != p) proxyerr("setPrototypeOf");
   return 1;
 }
 fn proxyisext(o) {
-  var f = trap(o, "isExtensible"), r;
-  if (!f) return isextensible(o.d0);
-  r = truthy(call1(f, o.d1, o.d0));
-  if (r != isextensible(o.d0)) proxyerr("isExtensible");
+  var tg = o.d0, hd = o.d1, f = trap(o, "isExtensible"), r;
+  if (!f) return isextensible(tg);
+  r = truthy(call1(f, hd, tg));
+  if (r != isextensible(tg)) proxyerr("isExtensible");
   return r;
 }
 fn proxyprevent(o) {
-  var f = trap(o, "preventExtensions");
-  if (!f) return prevent(o.d0);
-  if (!truthy(call1(f, o.d1, o.d0))) return 0;
-  if (isextensible(o.d0)) proxyerr("preventExtensions");
+  var tg = o.d0, hd = o.d1, f = trap(o, "preventExtensions");
+  if (!f) return prevent(tg);
+  if (!truthy(call1(f, hd, tg))) return 0;
+  if (isextensible(tg)) proxyerr("preventExtensions");
   return 1;
 }
 fn proxyownkeys(o, which) {
-  var f = trap(o, "ownKeys"), r, n, i, k, l, seen, e, tk2, d, left;
-  if (!f) return ownkeys(o.d0, which);
-  r = call1(f, o.d1, o.d0);
+  var tg = o.d0, hd = o.d1, f = trap(o, "ownKeys"), r, n, i, k, l, seen, e, tk2, d, left;
+  if (!f) return ownkeys(tg, which);
+  r = call1(f, hd, tg);
   if (!isobj(r)) typeerr("CreateListFromArrayLike called on non-object");
   n = lengthof(r); l = list(); seen = newtable();
   for (i = 0; i < n; i++) {
@@ -944,11 +945,11 @@ fn proxyownkeys(o, which) {
     tput(seen, k, 1);
     push(l, k);
   }
-  e = isextensible(o.d0);
-  tk2 = ownkeys(o.d0, 3);
+  e = isextensible(tg);
+  tk2 = ownkeys(tg, 3);
   left = l.llen;
   for (i = 0; i < tk2.llen; i++) {
-    k = at(tk2, i); d = getown(o.d0, k);
+    k = at(tk2, i); d = getown(tg, k);
     if (find(seen, k)) left -= 1;
     else { if (!e) proxyerr("ownKeys"); if (d) if (d.dflags < 4) proxyerr("ownKeys"); }
   }

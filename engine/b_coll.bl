@@ -159,7 +159,7 @@ fn set_intersection(this, n, a) {
 fn set_difference(this, n, a) {
   var r, o, p, v, c;
   needty(this, T_SET, "Set.prototype.difference"); r = setrecord(a[0]); 
-  if (this.d2 <= r[3]) { o = copyset(this); c = curnew(this); while (1) { p = curnext(this, c); if (!p) return o; v = p[0]; if (sethas(r, v)) mapdel(o, v); } }
+  if (this.d2 <= r[3]) { o = copyset(this); n = copyset(this); c = curnew(n); while (1) { p = curnext(n, c); if (!p) return o; v = p[0]; if (sethas(r, v)) mapdel(o, v); } }
   p = setkeys(r); o = copyset(this); while (1) { v = iterstep(p); if (!v) break; mapdel(o, v); } sp = p;
   return o;
 }

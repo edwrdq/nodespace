@@ -82,7 +82,7 @@ fn needsnew(f) {
   throw e;
 }
 fn invoke(n) {
-  var base = sp - n - 2, f = base[0], i, l, t = ty0(f);
+  var base = sp - n - 2, f = base[0], i, l, t = ty0(f), r, h;
   if (t == T_FUNC) {
     if (f.d0.fkind == FK_CTOR || f.d0.fkind == FK_DERIVED) needsnew(f);
     i = realm;
@@ -99,10 +99,10 @@ fn invoke(n) {
     return invoke(n + l.llen);
   }
   if (t == T_PROXY) if (f.d2) {
-    l = trap(f, "apply");
-    if (!l) { base[0] = f.d0; return invoke(n); }
+    r = f.d0; h = f.d1; l = trap(f, "apply");
+    if (!l) { base[0] = r; return invoke(n); }
     i = arrfrom(base + 2, n);
-    t = call3(l, f.d1, f.d0, base[1], i);
+    t = call3(l, h, r, base[1], i);
     sp = base;
     return t;
   }
@@ -157,7 +157,7 @@ fn isctor(v) {
 fn protofrom(nt, dflt) { var p; if (nt == UNDEF) return dflt; p = get(nt, "prototype"); return isobj(p) ? p : inrealm(realmof(nt), dflt); }
 // the stack holds the constructor, a free cell and n arguments
 fn construct(n, nt) {
-  var base = sp - n - 2, f = base[0], t = ty0(f), l, r;
+  var base = sp - n - 2, f = base[0], t = ty0(f), l, r, h;
   if (!isctor(f)) typeerr(concat(describe(f), " is not a constructor"));
   if (t == T_FUNC) {
     base[1] = UNDEF;
@@ -175,9 +175,9 @@ fn construct(n, nt) {
     base[0] = f.d0;
     return construct(n + l.llen, nt == f ? f.d0 : nt);
   }
-  l = trap(f, "construct");
-  if (!l) { base[0] = f.d0; return construct(n, nt == f ? nt : nt); }
-  r = call3(l, f.d1, f.d0, arrfrom(base + 2, n), nt);
+  r = f.d0; h = f.d1; l = trap(f, "construct");
+  if (!l) { base[0] = r; return construct(n, nt); }
+  r = call3(l, h, r, arrfrom(base + 2, n), nt);
   sp = base;
   if (!isobj(r)) typeerr("proxy [[Construct]] must return an object");
   return r;
@@ -196,6 +196,22 @@ fn mkfunc(fd) {
   }
   return f;
 }
+// f.caller and f.arguments of sloppy functions: the latest call of f that is still running
+fn frameof(f) { var p = fp; while (p && p.ffunc != f) p = p.ffp; return p; }
+fn fn_caller(this, n, a) {
+  var p = frameof(this), k;
+  if (!p) return NULL;
+  for (p = p.ffp; p; p = p.ffp) { k = p.ffunc.d0; if (k.fkind == FK_SCRIPT || k.fstrict || k.fgen || k.fasync) return NULL; if (k.fkind != FK_EVAL) return p.ffunc; }
+  return NULL;
+}
+fn fn_args(this, n, a) {
+  var p = frameof(this), o = fp, r;
+  if (!p) return NULL;
+  fp = p; r = mkargs(0); fp = o;
+  r.props = 0; r.np = 0; r.phash = 0;
+  addprop(r, "length", mkint(p.fargc), 5); addprop(r, "callee", this, 5); addprop(r, SYM_ITERATOR, arrvalues, 5);
+  return r;
+}
 // create the name, length and prototype properties of a function on first use
 fn fnprops(o) {
   var fd, p;
@@ -206,7 +222,7 @@ fn fnprops(o) {
     fd = o.d0;
     addprop(o, "length", mkint(fd.flen), F_C);
     addprop(o, "name", fd.fname && fd.fname != 0 - 1 ? fd.fname : "", F_C);
-    if (fd.fkind == FK_NORMAL && !fd.farrow && !fd.fasync && !fd.fgen && !fd.fstrict) { addprop(o, "arguments", NULL, 0); addprop(o, "caller", NULL, 0); }
+    if (fd.fkind == FK_NORMAL && !fd.farrow && !fd.fasync && !fd.fgen && !fd.fstrict) { addprop(o, "arguments", argspair, F_ACC); addprop(o, "caller", callerpair, F_ACC); }
     if (fd.fgen || (fd.fkind == FK_NORMAL && !fd.farrow && !fd.fasync)) {
       p = newplain();
       if (fd.fgen) p.proto = fd.fasync ? AsyncGeneratorProto : GeneratorProto; else addprop(p, "constructor", o, 5);
@@ -414,15 +430,16 @@ fn declfn(name, f, config) {
   put(globalobj, name, f);
 }
 // does the with object (or eval variables object) o provide name?
+var evproto;      // an empty object: the prototype that marks the objects holding variables made by eval
 fn withval(o, name, strict) {
   // the binding may be gone by now
-  if (o.proto) if (!hasprop(o, name)) { if (strict) referr(concat(name, " is not defined")); return UNDEF; }
+  if (o.proto != evproto) if (!hasprop(o, name)) { if (strict) referr(concat(name, " is not defined")); return UNDEF; }
   return get(o, name);
 }
 fn withhas(o, name) {
   var u;
   if (!hasprop(o, name)) return 0;
-  if (!o.proto) return 1;
+  if (o.proto == evproto) return 1;
   u = get(o, SYM_UNSCOPABLES);
   if (isobj(u)) if (truthy(get(u, name))) return 0;
   return 1;
@@ -641,6 +658,7 @@ fn initfields(o, l, mpass) {
   for (i = 0; i < l.llen; i += 3) {
     k = at(l, i); f = at(l, i + 1); kind = at(l, i + 2);
     if (kind == PK_METHOD || kind == PK_GET) continue;
+    if (ty0(f) == T_LIST) { decfield(o, k, f); continue; }
     v = f == UNDEF ? UNDEF : call0(f, o);
     if (k == UNDEF) continue;           // static block
     if (f != UNDEF) if (f.d0.fhasuse == 5) if (ty0(v) == T_FUNC) if (isanonfn(v)) setfnname(v, k, 0);
@@ -936,7 +954,7 @@ hot fn run() {
             while (1) { r = iterstep(p); if (!r) break; arrpush(a, r); }
             sp = p; pc++;
           case OP_NEWOBJ: sp[0] = newplain(); sp++; pc++;
-          case OP_NEWNULL: sp[0] = newtable(); sp++; pc++;
+          case OP_NEWNULL: sp[0] = newtable(); sp[0].proto = evproto; sp++; pc++;
           case OP_DEFPROP: sp--; setown(sp[-1], pc[1], sp[0]); pc += 2;
           case OP_DEFELEM: k = tokey(sp[-2]); setown(sp[-3], k, sp[-1]); sp -= 2; pc++;
           case OP_DEFMETHOD: k = tokey(sp[-2]); sp[-1].d2 = sp[-3]; setown(sp[-3], k, sp[-1]); sp -= 2; pc += 2;
@@ -962,7 +980,17 @@ hot fn run() {
             a = sp[-4]; b = pc[1] ? a.d5 : a.d4; if (sp[-1] != UNDEF) sp[-1].d2 = pc[1] ? a : sp[-3];
             push(b, sp[-2] == UNDEF ? UNDEF : sp[-2]); push(b, sp[-1]); push(b, PK_FIELD);
             sp -= 2; pc += 2;
-          case OP_RUNSTATIC: sp--; a = sp[-1]; if (!find(a, "name")) addprop(a, "name", "", F_C); initfields(a, a.d5, 0); pc++;
+          case OP_DEFACCESSOR: a = sp[-4]; autoaccessor(pc[1] ? a : sp[-3], pc[1] ? a.d5 : a.d4, sp[-2], sp[-1]); sp -= 2; pc += 2;
+          case OP_DECOR:
+            // before an element is defined: remember what its decorators need
+            a = sp[-3]; b = list(); push(b, pc[1]); push(b, pc[2]); push(b, sp[-1]); push(b, fp[pc[3] + LOC]); push(b, pc[2] ? a.d5.llen : a.d4.llen);
+            if (!a.d6) a.d6 = list();
+            push(a.d6, b); pc += 4;
+          case OP_DECORCLASS: decorate(pc[1] > 0 ? fp[pc[1] - 1 + LOC] : 0); pc += 2;
+          case OP_RUNSTATIC:
+            sp--; a = sp[-1]; b = sp[0];
+            if (ty0(b) == T_LIST) { sp++; initfields(a, at(b, 0), 0); c = at(b, 1); for (r = 0; r < c.llen; r++) call0(at(c, r), a); sp--; pc++; continue; }
+            if (!find(a, "name")) addprop(a, "name", "", F_C); initfields(a, a.d5, 0); pc++;
           case OP_NEWPRIV: sp[0] = newsym(pc[1], 2); sp++; pc += 2;
           case OP_ITERINIT: sp--; iterinit(fp + pc[1] + LOC, sp[0]); pc += 2;
           case OP_ITERNEXT: a = iterstep(fp + pc[1] + LOC); if (a) { sp[0] = a; sp++; pc += 3; } else pc = pc[2];
@@ -994,6 +1022,7 @@ hot fn run() {
             pc++; saveframe(r);
             t = fp.fflag; sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
             if (t % 2) return r;
+            if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
             sp[0] = r; sp++; pc += 2;
           case OP_ASYNCSTART:
             a = newobj(T_GEN, 0, 16); a.d3 = newpromise();
@@ -1004,6 +1033,7 @@ hot fn run() {
             r = a.d3;
             asyncstep(a, 0, UNDEF);
             if (t % 2) return r;
+            if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
             sp[0] = r; sp++; pc += 2;
           case OP_YIELD, OP_AWAIT, OP_YIELDRAW:
             sp--; r = sp[0]; a = fp.fgenr; b = pc[0];
@@ -1025,7 +1055,7 @@ hot fn run() {
               if (truthy(get(a, "done"))) { a = get(a, "value"); sp[-2] = a; sp--; if (t == 2) pc = pc[2]; else pc = pc[1]; }
               else { if (pc[3]) a = get(a, "value"); sp[-2] = a; sp--; pc += 4; }
             }
-          case OP_WITHGET, OP_WITHCALL: sp--; a = sp[0]; if (withhas(a, pc[1])) { b = withval(a, pc[1], pc[2]); sp[0] = b; sp++; if (pc[0] == OP_WITHCALL) { sp[0] = a.proto ? a : UNDEF; sp++; } pc = pc[3]; } else pc += 4;
+          case OP_WITHGET, OP_WITHCALL: sp--; a = sp[0]; if (withhas(a, pc[1])) { b = withval(a, pc[1], pc[2]); sp[0] = b; sp++; if (pc[0] == OP_WITHCALL) { sp[0] = a.proto != evproto ? a : UNDEF; sp++; } pc = pc[3]; } else pc += 4;
           case OP_WITHVAL: a = withval(sp[-1], pc[1], pc[2]); sp[-1] = a; pc += 3;
           case OP_HASGLOB: fp[pc[2] + LOC] = find(glex, pc[1]) || hasprop(globalobj, pc[1]) ? TRUE : FALSE; pc += 3;
           case OP_CHKGLOB: if (fp[pc[2] + LOC] == FALSE) referr(concat(pc[1], " is not defined")); pc += 3;

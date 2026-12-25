@@ -84,7 +84,7 @@ fn next() {
   else {
     tk = TK_P; tv = c; d = src[cur + 1]; e = src[cur + 2]; n = 1;
     switch (c) {
-      case '{', '}', '(', ')', '[', ']', ';', ',', ':', '~': ;
+      case '{', '}', '(', ')', '[', ']', ';', ',', ':', '~', '@': ;
       case '.': if (d == '.' && e == '.') n = 3;
       case '?': if (d == '?') n = e == '=' ? 3 : 2; else if (d == '.' && !isdigit(e)) n = 2;
       case '=': if (d == '=') n = e == '=' ? 3 : 2; else if (d == '>') n = 2;

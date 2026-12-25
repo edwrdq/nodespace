@@ -30,7 +30,7 @@ fn delthrow(o, k) { if (!delete(o, k)) typeerr(concat("Cannot delete property '"
 fn densearr(o, n) {
   var p, e;
   if (ty(o) != T_ARRAY) return 0;
-  if (!o.d0 || o.oflags || o.d2 || o.d1 != n) return 0;
+  if (!o.d0 || o.oflags || o.d2 || o.d1 != n || protoindexed) return 0;
   if (n > acap(o.d0)) return 0;
   e = o.d0 + 2 + n;
   for (p = o.d0 + 2; p < e; p++) if (!p[0]) return 0;
@@ -239,19 +239,9 @@ fn ap_pop(this, n, a) {
   v = get(o, ikey(len - 1)); delthrow(o, ikey(len - 1)); put(o, "length", mknum(len - 1));
   return v;
 }
-fn holesetter() {
-  // could writing to a hole of an array run a setter or be refused by something it inherits from?
-  var p, i;
-  if (ArrayProto.d1 || ArrayProto.proto != ObjectProto) return 1;
-  if (ObjectProto.np == opnp) return 0;
-  p = ObjectProto.props; for (i = 0; i < ObjectProto.np; i++) if (isint(p[i * 3 + 2])) return 1;
-  opnp = ObjectProto.np;
-  return 0;
-}
-var opnp;
 fn ap_push(this, n, a) {
   var o = toobject(this), len, i;
-  if (ty(o) == T_ARRAY) if (o.d0 && !o.oflags && !o.d2 && o.d1 + n < 4294967295 && !holesetter()) {
+  if (ty(o) == T_ARRAY) if (o.d0 && !o.oflags && !o.d2 && o.d1 + n < 4294967295 && !protoindexed) {
     for (i = 0; i < n; i++) arrput(o, o.d1, a[i]);
     return mkint(o.d1);
   }

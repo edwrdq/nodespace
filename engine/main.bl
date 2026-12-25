@@ -61,13 +61,21 @@ fn uncaughttext(e) {
   }
   return inspect(e);
 }
+fn unhex(s) {
+  var b = list(), i, j, v;
+  for (i = 0; i + 4 <= s.slen; i += 4) { v = 0; for (j = 0; j < 4; j++) v = v * 16 + hexval(s[i + j + 4]); push(b, v); }
+  return bufstr(b);
+}
 fn main() {
   // The input is a sequence of parts, each started by a control character at the start of a line:
-  // 1 script, 2 module source, 3 main module, 4 binary module source in hexadecimal. The last three have a name line.
+  // 1 script, 2 module source, 3 main module, 4 binary module source in hexadecimal, 5 script as hexadecimal
+  // UTF-16 code units (for sources with a NUL character), 6 settings of the host: "cannot block" makes Atomics.wait
+  // throw in the main program, as in a browser window. 2, 3 and 4 have a name line.
   var c = 1, b, ok = 1, bol, kind, name;
   sp = __heap; fp = 0; pc = 0;
   initnum();
   realm = newrealm();
+  evproto = newtable(); mainblock = 1;
   initshared();
   initagents();
   initrealm();
@@ -77,14 +85,16 @@ fn main() {
     b = list();
     while (1) {
       c = readutf8();
-      if (c < 0 || (c >= 1 && c <= 4 && bol)) break;
+      if (c < 0 || (c >= 1 && c <= 6 && bol)) break;
       bol = c == 10;
-      if (bol && kind > 1 && !name) { name = bufstr(b); b = list(); continue; }
+      if (bol && kind > 1 && kind < 5 && !name) { name = bufstr(b); b = list(); continue; }
       pushcp(b, c);
     }
     if (c > 0 && b.llen) b.llen -= 1;     // the line end before a separator is not part of the text
     b = bufstr(b);
     if (kind == 1) ok = topscript(b);
+    else if (kind == 5) ok = topscript(unhex(b));
+    else if (kind == 6) { if (streq(b, "cannot block")) mainblock = 0; else { puts("unknown setting\n"); return 0; } }
     else { storemodule(name, b, kind == 4); if (kind == 3) ok = runmain(name); }
     if (!ok) return 0;
   }
