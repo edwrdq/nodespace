@@ -25,6 +25,6 @@ current function, the locals that are still needed are first copied to a shadow 
 If the program defines `fn gc`, temporaries are also moved to locals before any call that can reach it, so all
 live values can be found in `0..__vars_end` and on the shadow stack.
 - `break` inside a `switch` leaves the enclosing loop, not the switch.
-- **Tables:** `data name { 1, 2, 3 }` compiles to code that fills the array `name` at startup, three small numbers to a literal.
+- **Tables:** `data name { 1, 2, 3 }` defines a function: `name(p)` writes the numbers to `p` and returns the address after them. Numbers up to 20 bits are packed three to a literal.
 - **Weights:** `hot case X:` says that this case is common; the compiler puts it nearer the root of the dispatch tree.
 - **Addresses:** `&global` is the address of a global variable. Globals are neighbours in the order they are declared.

@@ -1,0 +1,8 @@
+// Named time zones.
+const NOTRANS = 1000000000000000;
+fn zonefind(s) { return 0; }
+fn zonename(i) { return "UTC"; }
+fn zoneprimary(i) { return i; }
+fn zoneoff(i, sec) { return 0; }
+fn zonenext(i, sec) { return NOTRANS; }
+fn zoneprev(i, sec) { return NOTRANS; }

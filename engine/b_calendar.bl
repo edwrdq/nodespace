@@ -1,0 +1,228 @@
+// Calendars. A date is its number of days since 1970-01-01 (ed). A calendar is described by where its months
+// start; everything else follows from that. A month code is number * 2 + leap.
+enum { C_ISO, C_GREG, C_JAPAN, C_ROC, C_BUDDH, C_COPTIC, C_ETHIOPIC, C_ETHIOAA, C_INDIAN, C_PERSIAN, C_HEBREW, C_ICIVIL, C_ITBLA, C_IUMAL, C_CHINESE, C_DANGI }
+fn calname(c) {
+  switch (c) {
+    case C_ISO: return "iso8601"; case C_GREG: return "gregory"; case C_JAPAN: return "japanese"; case C_ROC: return "roc"; case C_BUDDH: return "buddhist";
+    case C_COPTIC: return "coptic"; case C_ETHIOPIC: return "ethiopic"; case C_ETHIOAA: return "ethioaa"; case C_INDIAN: return "indian"; case C_PERSIAN: return "persian";
+    case C_HEBREW: return "hebrew"; case C_ICIVIL: return "islamic-civil"; case C_ITBLA: return "islamic-tbla"; case C_IUMAL: return "islamic-umalqura";
+    case C_CHINESE: return "chinese"; default: return "dangi";
+  }
+}
+fn calfind(s) {
+  // a calendar identifier in any case; -1 when unknown
+  var i;
+  s = lowercase(flat(s));
+  for (i = 0; i < 16; i++) if (streq(s, calname(i))) return i;
+  if (streq(s, "islamicc")) return C_ICIVIL;
+  if (streq(s, "ethiopic-amete-alem")) return C_ETHIOAA;
+  return -1;
+}
+fn yoff(c) { return c == C_ROC ? -1911 : c == C_BUDDH ? 543 : 0; }
+fn gleap(y) { return fmodi(y, 4) == 0 && (fmodi(y, 100) != 0 || fmodi(y, 400) == 0); }
+fn hebdays(y) {
+  // days before the start of Hebrew year y, by the mean new moon and the four postponements
+  var m = fdiv(235 * y - 234, 19), p = 12084 + 13753 * m, d = 29 * m + fdiv(p, 25920);
+  if (fmodi(3 * (d + 1), 7) < 3) d++;
+  return d;
+}
+fn hebnew(y) {
+  var a = hebdays(y - 1), b = hebdays(y), c = hebdays(y + 1);
+  return b + (c - b == 356 ? 2 : b - a == 382 ? 1 : 0) - 2092591;
+}
+fn hebleap(y) { return fmodi(7 * y + 1, 19) < 7; }
+fn hebmonth(y, m) {
+  // days before month m of a year
+  var n = hebnew(y + 1) - hebnew(y), l = hebleap(y), s = 0, i, k;
+  for (i = 1; i < m; i++) {
+    k = l && i > 5 ? i - 1 : i;           // 1 Tishri ... 5 Shevat, (6 Adar I), 6 Adar ... 12 Elul
+    if (l && i == 6) s += 30;
+    else if (k == 2) s += n % 10 == 5 ? 30 : 29;
+    else if (k == 3) s += n % 10 == 3 ? 29 : 30;
+    else s += k % 2 ? 30 : 29;
+  }
+  return s;
+}
+fn persleap(y) { return perstart(y + 1) - perstart(y) == 366; }
+fn perstart(y) {
+  var d = 226895 - 719163 + 365 * (y - 1) + fdiv(8 * y + 21, 33);
+  if (y > 1500 && y < 3000) if (perscorr(y)) d -= 1;
+  return d;
+}
+fn ymstart(c, y, m) {
+  var d;
+  if (c <= C_BUDDH) return daysfromciv(y - yoff(c), m - 1, 1);
+  switch (c) {
+    case C_COPTIC: return 103605 - 719163 + 365 * (y - 1) + fdiv(y, 4) + 30 * (m - 1);
+    case C_ETHIOPIC: return 2796 - 719163 + 365 * (y - 1) + fdiv(y, 4) + 30 * (m - 1);
+    case C_ETHIOAA: return ymstart(C_ETHIOPIC, y - 5500, m);
+    case C_INDIAN: d = gleap(y + 78); return daysfromciv(y + 78, 2, 22 - d) + (m > 1 ? 30 + d : 0) + (m > 7 ? 155 + 30 * (m - 7) : m > 1 ? 31 * (m - 2) : 0);
+    case C_PERSIAN: return perstart(y) + (m > 7 ? 186 + 30 * (m - 7) : 31 * (m - 1));
+    case C_HEBREW: return hebnew(y) + hebmonth(y, m);
+    case C_IUMAL: if (y >= 1300 && y <= 1600) return umalstart(y, m);
+    case C_CHINESE, C_DANGI: return lunistart(c, y, m);
+  }
+  return (c == C_ITBLA ? 227014 : 227015) - 719163 + (y - 1) * 354 + fdiv(3 + 11 * y, 30) + (59 * (m - 1) + 1) / 2;
+}
+fn miy(c, y) { switch (c) { case C_COPTIC, C_ETHIOPIC, C_ETHIOAA: return 13; case C_HEBREW: return 12 + hebleap(y); case C_CHINESE, C_DANGI: return lunileap(c, y) ? 13 : 12; default: return 12; } }
+fn dim(c, y, m) { return (m == miy(c, y) ? ymstart(c, y + 1, 1) : ymstart(c, y, m + 1)) - ymstart(c, y, m); }
+fn diy(c, y) { return ymstart(c, y + 1, 1) - ymstart(c, y, 1); }
+var cY, cM, cD;
+fn caldate(c, ed) {
+  // the year, month and day of a date in calendar c
+  var y, m, n;
+  if (c <= C_BUDDH) { civil(ed * DAY); cY = dt[0] + yoff(c); cM = dt[1] + 1; cD = dt[2]; return 0; }
+  y = ymstart(c, 1, 1);
+  y = 1 + fdiv((ed - y) * 1000, c >= C_ICIVIL && c <= C_IUMAL ? 354367 : 365243);
+  while (ymstart(c, y, 1) > ed) y -= 1;
+  while (ymstart(c, y + 1, 1) <= ed) y++;
+  n = miy(c, y); m = (ed - ymstart(c, y, 1)) / 31 + 1;
+  while (m < n && ymstart(c, y, m + 1) <= ed) m++;
+  cY = y; cM = m; cD = ed - ymstart(c, y, m) + 1;
+}
+// month codes
+fn leapafter(c, y) { return c == C_HEBREW ? hebleap(y) ? 5 : 0 : c >= C_CHINESE ? lunileap(c, y) : 0; }
+fn mcode(c, y, m) { var l = leapafter(c, y); return !l || m <= l ? m * 2 : m == l + 1 ? l * 2 + 1 : m * 2 - 2; }
+fn mord(c, y, k) {
+  // the month of year y with this code, or 0
+  var l = leapafter(c, y), n = k / 2;
+  if (k % 2) return l == n ? n + 1 : 0;
+  return l && n > l ? n + 1 : n;
+}
+fn codeok(c, k) { var n = k / 2; if (n < 1) return 0; if (k % 2) return c == C_HEBREW ? n == 5 : c >= C_CHINESE && n < 13; return n <= (c >= C_COPTIC && c <= C_ETHIOAA ? 13 : 12); }
+fn mordcon(c, y, k) {
+  // like mord, but a missing leap month becomes the nearest existing one
+  var m = mord(c, y, k);
+  if (m) return m;
+  return c == C_HEBREW ? 6 : mord(c, y, k - 1);
+}
+fn codestr(k) { var b = list(); push(b, 'M'); pad(b, k / 2, 2); if (k % 2) push(b, 'L'); return atomize(bufstr(b)); }
+
+// eras
+var erN, erY;
+fn eraof(c, y, ed) {
+  // sets the name (0 when there is none) and the year within the era
+  erY = y;
+  switch (c) {
+    case C_GREG: erN = y > 0 ? "ce" : "bce"; if (y <= 0) erY = 1 - y;
+    case C_JAPAN:
+      if (ed >= 18017) { erN = "reiwa"; erY = y - 2018; } else if (ed >= 6947) { erN = "heisei"; erY = y - 1988; } else if (ed >= -15713) { erN = "showa"; erY = y - 1925; }
+      else if (ed >= -20974) { erN = "taisho"; erY = y - 1911; } else if (ed >= -35428) { erN = "meiji"; erY = y - 1867; } else { erN = y > 0 ? "ce" : "bce"; if (y <= 0) erY = 1 - y; }
+    case C_ROC: erN = y > 0 ? "roc" : "broc"; if (y <= 0) erY = 1 - y;
+    case C_BUDDH: erN = "be"; case C_COPTIC, C_HEBREW: erN = "am";
+    case C_ETHIOPIC: erN = y > 0 ? "am" : "aa"; if (y <= 0) erY = y + 5500;
+    case C_ETHIOAA: erN = "aa"; case C_INDIAN: erN = "shaka"; case C_PERSIAN: erN = "ap";
+    case C_ICIVIL, C_ITBLA, C_IUMAL: erN = y > 0 ? "ah" : "bh"; if (y <= 0) erY = 1 - y;
+    default: erN = 0;
+  }
+}
+fn haseras(c) { return c != C_ISO && c < C_CHINESE; }
+fn eratoyear(c, e, y) {
+  switch (c) {
+    case C_GREG, C_JAPAN:
+      if (streq(e, "ce") || streq(e, "ad")) return y;
+      if (streq(e, "bce") || streq(e, "bc")) return 1 - y;
+      if (c == C_JAPAN) { if (streq(e, "reiwa")) return y + 2018; if (streq(e, "heisei")) return y + 1988; if (streq(e, "showa")) return y + 1925; if (streq(e, "taisho")) return y + 1911; if (streq(e, "meiji")) return y + 1867; }
+    case C_ROC: if (streq(e, "roc")) return y; if (streq(e, "broc")) return 1 - y;
+    case C_BUDDH: if (streq(e, "be")) return y;
+    case C_COPTIC, C_HEBREW: if (streq(e, "am")) return y;
+    case C_ETHIOPIC: if (streq(e, "am")) return y; if (streq(e, "aa")) return y - 5500;
+    case C_ETHIOAA: if (streq(e, "aa")) return y;
+    case C_INDIAN: if (streq(e, "shaka")) return y;
+    case C_PERSIAN: if (streq(e, "ap")) return y;
+    case C_ICIVIL, C_ITBLA, C_IUMAL: if (streq(e, "ah")) return y; if (streq(e, "bh")) return 1 - y;
+  }
+  rangeerr(concat("Invalid era: ", e));
+}
+
+// ---- date arithmetic ----
+var aY, aM;
+fn addmonths(c, y, m, k) {
+  // month m of year y plus k months
+  var n;
+  if (c < C_HEBREW || (c >= C_ICIVIL && c <= C_IUMAL)) { n = miy(c, y); m += k - 1; aY = y + fdiv(m, n); aM = fmodi(m, n) + 1; return 0; }
+  m += k;
+  while (m < 1) { y -= 1; m += miy(c, y); }
+  while (m > (n = miy(c, y))) { m -= n; y++; }
+  aY = y; aM = m;
+}
+fn inlimits(ed) { return ed >= -100000001 && ed <= 100000000; }
+fn needlimits(ed) { if (!inlimits(ed)) rangeerr("date is outside the supported range"); return ed; }
+// a date plus years, months, weeks and days; reject: do not adjust a day that does not exist
+fn caladd(c, ed, y, m, w, d, reject) {
+  var k, cd, n;
+  if (y || m) {
+    caldate(c, ed); cd = cD; k = mcode(c, cY, cM); y += cY;
+    if (iabs(y) > 1000000 || iabs(m) > 10000000) rangeerr("date is outside the supported range");
+    n = mord(c, y, k);
+    if (!n) { if (reject) rangeerr("this month does not exist in the resulting year"); n = mordcon(c, y, k); }
+    addmonths(c, y, n, m);
+    n = dim(c, aY, aM);
+    if (cd > n) { if (reject) rangeerr("this day does not exist in the resulting month"); cd = n; }
+    ed = ymstart(c, aY, aM) + cd - 1;
+  }
+  return needlimits(ed + 7 * w + d);
+}
+var uY, uM, uW, uD;
+fn beyond(sign, y, m, d, y2, m2, d2) { return y != y2 ? (y > y2) == (sign > 0) : m != m2 ? (m > m2) == (sign > 0) : d != d2 && (d > d2) == (sign > 0); }
+fn caluntil(c, a, b, largest) {
+  // from date a to date b in units 0 year, 1 month, 2 week, 3 day; the result goes to uY uM uW uD
+  var sign = b < a ? -1 : 1, y1, m1, d1, k1, y2, m2, d2, k2, k, y = 0, m = 0, n;
+  uY = uM = uW = 0; uD = b - a;
+  if (a == b) return 0;
+  if (largest < 2) {
+    caldate(c, a); y1 = cY; m1 = cM; d1 = cD; k1 = mcode(c, y1, m1);
+    caldate(c, b); y2 = cY; m2 = cM; d2 = cD; k2 = mcode(c, y2, m2);
+    if (largest == 0) {
+      k = y2 - y1; if (k) k -= sign;
+      while (!beyond(sign, y1 + k, k1, d1, y2, k2, d2) && !beyond(sign, y1 + k, mordcon(c, y1 + k, k1), d1, y2, m2, d2)) { y = k; k += sign; }
+      if (y) { y1 += y; m1 = mordcon(c, y1, k1); }
+    }
+    k = 0;
+    if (largest == 1) {
+      // most of the way at once
+      if (c < C_HEBREW || (c >= C_ICIVIL && c <= C_IUMAL)) k = (y2 - y1) * miy(c, y1) + m2 - m1;
+      else { n = y1; while (n < y2) { k += miy(c, n); n++; } while (n > y2) { n -= 1; k -= miy(c, n); } k += m2 - m1; }
+      if (k) k -= sign;
+    }
+    if (!k) k = sign;
+    while (1) { addmonths(c, y1, m1, k); if (beyond(sign, aY, aM, d1, y2, m2, d2)) break; m = k; k += sign; }
+    addmonths(c, y1, m1, m);
+    n = dim(c, aY, aM); if (d1 > n) d1 = n;
+    uD = b - (ymstart(c, aY, aM) + d1 - 1); uY = y; uM = m;
+  }
+  if (largest == 2) { uW = tdiv(uD, 7); uD -= uW * 7; }
+}
+fn tdiv(a, b) { return a < 0 ? 0 - (0 - a) / b : a / b; }
+var wkN, wkY;
+fn isoweek(ed) {
+  var wd = fmodi(ed + 3, 7), th = ed - wd + 3;       // the Thursday of this week decides
+  civil(th * DAY); wkY = dt[0]; wkN = (th - daysfromciv(wkY, 0, 1)) / 7 + 1;
+}
+array CHINA[404]; array KOREA[404]; array UMAL[304]; array PERSC[80];
+var calready;
+fn caltables() { calready = 1; d_china(CHINA); d_korea(KOREA); d_umal(UMAL); d_persc(PERSC); }
+fn perscorr(y) { var a = 0, b = PERSN - 1, m; if (!calready) caltables(); while (a <= b) { m = (a + b) / 2; if (PERSC[m] == y) return 1; if (PERSC[m] < y) a = m + 1; else b = m - 1; } return 0; }
+fn umalstart(y, m) {
+  if (!calready) caltables();
+  var v = UMAL[y - 1300], d = v / 4096 - 8 + 227015 - 719163 + (y - 1) * 354 + (3 + 11 * y) / 30, i;
+  for (i = 1; i < m; i++) { d += 29 + v % 2; v = v / 2; }
+  return d;
+}
+// Chinese and Korean years: a table for 1900 to 2100; elsewhere the pattern of 19 years repeats, on the mean new moon
+fn lunirow(c, y) { if (!calready) caltables(); return (c == C_CHINESE ? CHINA : KOREA) + (y - 1900) * 2; }
+fn luniyear(y) { return y < 1900 ? y + 19 * ((1900 - y + 18) / 19) : y > 2100 ? y - 19 * ((y - 2100 + 18) / 19) : y; }
+fn lunileap(c, y) { return lunirow(c, luniyear(y))[0] % 32; }
+fn lunitable(c, y, m) {
+  var r = lunirow(c, y), d = r[0] / 32 + daysfromciv(y, 0, 1), v = r[1], i;
+  for (i = 1; i < m; i++) { d += 29 + v % 2; v = v / 2; }
+  return d;
+}
+fn lunistart(c, y, m) {
+  var t = luniyear(y), n;
+  if (t == y) return lunitable(c, y, m);
+  if (y == 2101 && m == 1) return lunitable(c, 2100, 13 + (lunileap(c, 2100) > 0));
+  // number of the new moon since the one of 31 January 1900
+  n = fdiv((lunitable(c, t, m) + 25537) * 1000000 + 14765294, 29530589) + 235 * (y - t) / 19;
+  return fdiv(n * 29530588853 + 500000000, 1000000000) - 25537;
+}

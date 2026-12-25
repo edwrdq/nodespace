@@ -1,0 +1,1391 @@
+// Temporal. Times are nanoseconds held in one integer; dates are days since 1970-01-01.
+const NSD = 86400000000000;
+const NSMAX = 8640000000000000000000;
+enum { TK_DUR, TK_INST, TK_DATE, TK_TIME, TK_DT, TK_YM, TK_MD, TK_ZDT }
+// objects: d0 kind, d1 days or the vector of a duration, d2 nanoseconds of the day, d3 calendar, d4 time zone, d5 epoch nanoseconds
+fn tkind(v) { return ty0(v) == T_TEMPO ? v.d0 : -1; }
+fn tneed(v, k) { if (tkind(v) != k) typeerr("Temporal method called on an incompatible receiver"); return v; }
+macro tproto(k) = (&TEMP0)[k];
+fn tnew(k, nt) { var o = newobj(T_TEMPO, nt == UNDEF ? tproto(k) : protofrom(nt, tproto(k)), 14); o.d0 = k; return o; }
+
+// ---- units, modes and options ----
+enum { U_YEAR, U_MONTH, U_WEEK, U_DAY, U_HOUR, U_MIN, U_SEC, U_MS, U_US, U_NS, U_AUTO }
+fn unitlen(u) { switch (u) { case U_DAY: return NSD; case U_HOUR: return 3600000000000; case U_MIN: return 60000000000; case U_SEC: return 1000000000; case U_MS: return 1000000; case U_US: return 1000; default: return 1; } }
+fn segidx(s, l) {
+  // position of s in a list "a|b|c", or -1
+  var i = 0, j = 0, k = 0, n;
+  s = flat(s); l = flat(l); n = l.slen;
+  while (i <= n) {
+    for (j = i; j < n && l[j + 4] != '|'; j++);
+    if (j - i == s.slen) if (streq(substr(l, i, j), s)) return k;
+    k++; i = j + 1;
+  }
+  return -1;
+}
+fn getopts(v) { if (v == UNDEF) return 0; if (!isobj(v)) typeerr("options must be an object or undefined"); return v; }
+fn optidx(o, name, l, dflt) {
+  var v = o ? get(o, name) : UNDEF, i;
+  if (v == UNDEF) return dflt;
+  v = tostring(v); i = segidx(v, l);
+  if (i < 0) rangeerr(concat("Invalid value for option ", concat(name, concat(": ", v))));
+  return i;
+}
+fn unitof(s) {
+  var i = segidx(s, "year|month|week|day|hour|minute|second|millisecond|microsecond|nanosecond|auto");
+  if (i < 0) i = segidx(s, "years|months|weeks|days|hours|minutes|seconds|milliseconds|microseconds|nanoseconds");
+  if (i < 0) rangeerr(concat("Invalid unit: ", s));
+  return i;
+}
+fn unitopt(o, name) { var v = o ? get(o, name) : UNDEF; return v == UNDEF ? -1 : unitof(tostring(v)); }
+// what: 1 date units, 2 time units, 3 both; a unit outside it, or auto when not allowed, is an error
+fn unitcheck(u, what, auto) { if (u < 0) return u; if (u == U_AUTO) { if (!auto) rangeerr("'auto' is not allowed here"); return u; } if (u < U_HOUR ? what % 2 == 0 : what < 2) rangeerr("this unit is not allowed here"); return u; }
+enum { RM_CEIL, RM_FLOOR, RM_EXPAND, RM_TRUNC, RM_HCEIL, RM_HFLOOR, RM_HEXPAND, RM_HTRUNC, RM_HEVEN }
+fn modeopt(o, dflt) { return optidx(o, "roundingMode", "ceil|floor|expand|trunc|halfCeil|halfFloor|halfExpand|halfTrunc|halfEven", dflt); }
+fn negmode(m) { switch (m) { case RM_CEIL: return RM_FLOOR; case RM_FLOOR: return RM_CEIL; case RM_HCEIL: return RM_HFLOOR; case RM_HFLOOR: return RM_HCEIL; default: return m; } }
+// for a magnitude: 0 down, 1 up, 2 half down, 3 half up, 4 half even
+fn umode(m, neg) {
+  switch (m) { case RM_CEIL: return !neg; case RM_FLOOR: return neg; case RM_EXPAND: return 1; case RM_TRUNC: return 0; case RM_HCEIL: return 2 + !neg; case RM_HFLOOR: return 2 + neg; case RM_HEXPAND: return 3; case RM_HTRUNC: return 2; default: return 4; }
+}
+fn goesup(r, d, u, odd) { if (r == 0) return 0; if (u < 2) return u; if (2 * r != d) return 2 * r > d; return u == 3 || (u == 4 && odd); }
+fn rndto(n, d, mode) { var neg = n < 0, a = iabs(n), q = a / d; q = (q + goesup(a % d, d, umode(mode, neg), q % 2)) * d; return neg ? 0 - q : q; }   // to a multiple of d
+fn rndpos(n, d, mode) { var q = fdiv(n, d); return (q + goesup(n - q * d, d, umode(mode, 0), fmodi(q, 2))) * d; }                                         // as if positive
+fn intarg(v) { v = tonumber(v); if (!finite(v)) rangeerr("value must be a finite number"); return trunc(v); }
+fn posarg(v) { v = intarg(v); if (v < 1) rangeerr("value must be positive"); return v; }
+fn incopt(o) { var v = o ? get(o, "roundingIncrement") : UNDEF; if (v == UNDEF) return 1; v = intarg(v); if (v < 1 || v > 1000000000) rangeerr("roundingIncrement is out of range"); return v; }
+fn incmax(u) { switch (u) { case U_HOUR: return 24; case U_MIN, U_SEC: return 60; case U_MS, U_US, U_NS: return 1000; default: return 0; } }
+fn inccheck(inc, dividend, inclusive) { if (inc > (inclusive || dividend == 1 ? dividend : dividend - 1) || dividend % inc) rangeerr("roundingIncrement does not divide the next larger unit"); }
+fn overflowopt(v) { return optidx(getopts(v), "overflow", "constrain|reject", 0); }
+fn largeru(a, b) { return a < b ? a : b; }
+fn digitsopt(o) {
+  // -1 auto, otherwise 0 to 9
+  var v = o ? get(o, "fractionalSecondDigits") : UNDEF;
+  if (v == UNDEF) return -1;
+  if (!isnum(v)) { if (streq(tostring(v), "auto")) return -1; rangeerr("fractionalSecondDigits must be 'auto' or 0 to 9"); }
+  if (!finite(v)) rangeerr("fractionalSecondDigits must be 'auto' or 0 to 9");
+  v = intval(numfloor(v)); if (v < 0 || v > 9) rangeerr("fractionalSecondDigits must be 'auto' or 0 to 9");
+  return v;
+}
+// precision for printing: prDig is -1 auto, -2 minutes, else digits; prInc is the rounding increment in ns
+var prDig, prInc;
+fn precision(u, digits) {
+  if (u == U_MIN) { prDig = -2; prInc = 60000000000; return 0; }
+  if (u >= U_SEC) digits = (u - U_SEC) * 3;
+  prDig = digits; prInc = digits < 0 ? 1 : p10(9 - digits);
+}
+
+// ---- time zones ----
+fields 2 { zid, zfix, zidx }       // identifier, fixed offset in ns, index of a named zone or 0
+fn mkzone(id, fix, idx) { var z = alloc(T_VEC, 6); z.zid = id; z.zfix = fix; z.zidx = idx; return z; }
+fn offstr(ns) {
+  // +HH:MM, with seconds and a fraction when there are any
+  var b = list(), a = iabs(ns);
+  push(b, ns < 0 ? '-' : '+'); pad(b, a / 3600000000000, 2); push(b, ':'); pad(b, a / 60000000000 % 60, 2);
+  a = a % 60000000000;
+  if (a) { push(b, ':'); pad(b, a / 1000000000, 2); fraction(b, a % 1000000000, -1); }
+  return bufstr(b);
+}
+fn fraction(b, ns, digits) {
+  var s, i, n;
+  if (digits == 0 || (digits < 0 && ns == 0)) return 0;
+  s = flat(inttostr(1000000000 + ns, 10)); n = digits < 0 ? 9 : digits;
+  if (digits < 0) while (s[4 + n] == '0') n -= 1;
+  push(b, '.'); for (i = 1; i <= n; i++) push(b, s[4 + i]);
+}
+fn zoneof(s) {
+  // a time zone identifier or an offset; 0 when s is neither
+  var i, o;
+  s = flat(s);
+  if (!s.slen) return 0;
+  if (s[4] == '+' || s[4] == '-') {
+    js = s + 4; jp = 0; je = s.slen;
+    if (!isooffset() || jp < je || pOffsec) return 0;
+    return mkzone(offstr(pOff), pOff, 0);
+  }
+  if (streq(lowercase(s), "utc")) return mkzone("UTC", 0, 0);
+  i = zonefind(s);
+  return i ? mkzone(zonename(i), 0, i) : 0;
+}
+fn tozone(v) {
+  var z;
+  if (tkind(v) == TK_ZDT) return v.d4;
+  if (!isstr(v)) typeerr("time zone must be a string");
+  z = zoneof(v);
+  if (z) return z;
+  if (!isoparse(flat(v))) rangeerr(concat("Invalid time zone: ", v));
+  if (pTZ) { z = zoneof(pTZ); if (z) return z; }
+  else if (pZ) return mkzone("UTC", 0, 0);
+  else if (pHasoff && !pOffsec) return mkzone(offstr(pOff), pOff, 0);
+  rangeerr(concat("Invalid time zone: ", v));
+}
+fn tzoff(z, ns) { return z.zidx ? zoneoff(z.zidx, fdiv(ns, 1000000000)) * 1000000000 : z.zfix; }
+fn tzeq(a, b) { return streq(a.zid, b.zid) || (zprim(a) && zprim(a) == zprim(b)); }
+fn zprim(z) { return z.zidx ? zoneprimary(z.zidx) : streq(z.zid, "UTC") ? -1 : 0; }
+fn nscheck(ns) { if (ns > NSMAX || ns < 0 - NSMAX) rangeerr("instant is outside the supported range"); return ns; }
+var tz1, tz2;
+fn tzposs(z, utc) {
+  // the instants with this local time: returns how many (0 to 2), earliest first in tz1, tz2
+  var a, b, n = 0;
+  if (!z.zidx) { tz1 = nscheck(utc - z.zfix); return 1; }
+  a = tzoff(z, utc - NSD); b = tzoff(z, utc + NSD);
+  if (tzoff(z, utc - a) == a) { tz1 = utc - a; n = 1; }
+  if (b != a) if (tzoff(z, utc - b) == b) { if (n) tz2 = utc - b; else tz1 = utc - b; n++; }
+  if (n == 2) if (tz2 < tz1) { a = tz1; tz1 = tz2; tz2 = a; }
+  if (n) nscheck(tz1); if (n == 2) nscheck(tz2);
+  return n;
+}
+enum { DA_COMPAT, DA_EARLIER, DA_LATER, DA_REJECT }
+fn disambopt(o) { return optidx(o, "disambiguation", "compatible|earlier|later|reject", 0); }
+fn tzins(z, ed, ns, da) {
+  // the instant of a local time
+  var utc, n, a, b;
+  if (iabs(ed) > 100000001) rangeerr("date is outside the supported range");
+  utc = ed * NSD + ns; n = tzposs(z, utc);
+  if (n == 1) return tz1;
+  if (da == DA_REJECT) rangeerr("this local time does not exist or is ambiguous");
+  if (n == 2) return da == DA_LATER ? tz2 : tz1;
+  // skipped: move by the length of the gap
+  a = tzoff(z, utc - NSD); b = tzoff(z, utc + NSD);
+  return nscheck(da == DA_EARLIER ? utc - b : utc - a);
+}
+fn tzstart(z, ed) {
+  // the first instant of a day
+  var utc = ed * NSD, n, t;
+  if (iabs(ed) > 100000000) rangeerr("date is outside the supported range");
+  n = tzposs(z, utc);
+  if (n) return tz1;
+  t = zonenext(z.zidx, fdiv(utc - NSD - tzoff(z, utc - NSD), 1000000000));
+  return t * 1000000000;
+}
+var lED, lNS;
+fn local(z, ns) { ns += tzoff(z, ns); lED = fdiv(ns, NSD); lNS = ns - lED * NSD; }
+
+// ---- ISO 8601 strings ----
+var pED, pT, pZ, pHasoff, pOff, pOffsec, pTZ, pCAL, pDAY0;
+macro ic(k) = jp + k < je ? js[jp + k] : -1;
+fn isoyear() {
+  var y, s = 0;
+  if (ic(0) == '+' || ic(0) == '-') { s = js[jp] == '-' ? -1 : 1; jp++; y = dnum(6); if (y < 0 || (y == 0 && s < 0)) return -1000000; return y * s; }
+  y = dnum(4);
+  return y < 0 ? -1000000 : y;
+}
+fn mdok(y, m, d) { return m > 0 && m < 13 && d > 0 && d <= dim(C_ISO, y, m); }
+fn isotimepart() {
+  // HH, HH:MM, HHMM, HH:MM:SS.fff ...
+  var h = dnum(2), m = 0, s = 0, f = 0, ext;
+  if (h < 0 || h > 23) return 0;
+  ext = ic(0) == ':';
+  if (ext) jp++;
+  if (ext || isdigit(ic(0))) {
+    m = dnum(2); if (m < 0 || m > 59) return 0;
+    if (ext ? ic(0) == ':' : isdigit(ic(0))) {
+      if (ext) jp++;
+      s = dnum(2); if (s < 0 || s > 60) return 0; if (s == 60) s = 59;
+      f = isofrac(); if (f < 0) return 0;
+    }
+  }
+  pT = ((h * 60 + m) * 60 + s) * 1000000000 + f;
+  return 1;
+}
+fn isofrac() {
+  var f = 0, n = 0;
+  if (ic(0) != '.' && ic(0) != ',') return 0;
+  jp++;
+  while (isdigit(ic(0))) { f = f * 10 + js[jp] - '0'; n++; jp++; }
+  if (n < 1 || n > 9) return -1;
+  return f * p10(9 - n);
+}
+fn isooffset() {
+  // Z is handled by the caller
+  var sg, h, m = 0, s = 0, f = 0, ext;
+  pOffsec = 0;
+  if (ic(0) != '+' && ic(0) != '-') return 0;
+  sg = js[jp] == '-' ? -1 : 1; jp++;
+  h = dnum(2); if (h < 0 || h > 23) return 0;
+  ext = ic(0) == ':';
+  if (ext) jp++;
+  if (ext || isdigit(ic(0))) {
+    m = dnum(2); if (m < 0 || m > 59) return 0;
+    if (ext ? ic(0) == ':' : isdigit(ic(0))) { if (ext) jp++; s = dnum(2); if (s < 0 || s > 59) return 0; f = isofrac(); if (f < 0) return 0; pOffsec = 1; }
+  }
+  pOff = sg * (((h * 60 + m) * 60 + s) * 1000000000 + f); pHasoff = 1;
+  return 1;
+}
+fn isozone() {
+  if (ic(0) == 'Z' || ic(0) == 'z') { jp++; pZ = 1; return 1; }
+  if (ic(0) == '+' || ic(0) == '-') return isooffset();
+  return 1;
+}
+fn isoannot(s) {
+  // [zone] and [key=value] at the end of the string
+  var crit, st, eq, i, c, ncal = 0, ccal = 0, first = 1;
+  while (jp < je) {
+    if (js[jp] != '[') return 0;
+    jp++; crit = 0; if (ic(0) == '!') { crit = 1; jp++; }
+    st = jp; eq = -1;
+    while (jp < je && js[jp] != ']') { if (js[jp] == '=' && eq < 0) eq = jp; jp++; }
+    if (jp >= je || jp == st) return 0;
+    if (eq < 0) { if (!first || pTZ) return 0; pTZ = substr(s, st, jp); if (!zonesyntax(st, jp)) return 0; }
+    else {
+      for (i = st; i < eq; i++) { c = js[i]; if (!((c >= 'a' && c <= 'z') || c == '_' || (i > st && (isdigit(c) || c == '-')))) return 0; }
+      if (eq == st || eq + 1 == jp) return 0;
+      for (i = eq + 1; i < jp; i++) { c = js[i]; if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isdigit(c) || (c == '-' && i > eq + 1 && i < jp - 1 && js[i - 1] != '-'))) return 0; }
+      if (streq(substr(s, st, eq), "u-ca")) { ncal++; if (crit) ccal = 1; if (!pCAL) pCAL = substr(s, eq + 1, jp); if (ncal > 1 && ccal) return 0; }
+      else if (crit) return 0;
+    }
+    jp++; first = 0;
+  }
+  return 1;
+}
+fn zonesyntax(a, b) {
+  var i, c, n = 0, o = jp, e = je, h = pHasoff, v = pOff, x = pOffsec, r;
+  if (js[a] == '+' || js[a] == '-') { jp = a; je = b; r = isooffset() && jp == b && !pOffsec; jp = o; je = e; pHasoff = h; pOff = v; pOffsec = x; return r; }
+  for (i = a; i < b; i++) {
+    c = js[i];
+    if (c == '/') { if (!n) return 0; n = 0; continue; }
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || (n && (isdigit(c) || c == '-' || c == '+')))) return 0;
+    n++;
+  }
+  return n > 0;
+}
+fn isoinit(s) { js = s + 4; jp = 0; je = s.slen; pED = pT = -1; pZ = pHasoff = pOff = pOffsec = pTZ = pCAL = 0; }
+fn isoparse(s) {
+  // a date with optional time, offset and annotations
+  var y, m, d, c;
+  isoinit(s);
+  y = isoyear(); if (y == -1000000) return 0;
+  if (ic(0) == '-') { jp++; m = dnum(2); if (ic(0) != '-') return 0; jp++; } else m = dnum(2);
+  d = dnum(2);
+  if (m < 0 || d < 0) return 0;
+  if (!mdok(y, m, d)) return 0;
+  c = ic(0);
+  if (c == 'T' || c == 't' || c == ' ') { jp++; if (!isotimepart()) return 0; if (!isozone()) return 0; }
+  if (!isoannot(s)) return 0;
+  pED = daysfromciv(y, m - 1, d);
+  return 1;
+}
+fn isotime(s) {
+  // a time on its own; without T it must not read as a month and day or a year and month
+  var t = 0, e, m, y;
+  isoinit(s);
+  if (ic(0) == 'T' || ic(0) == 't') { jp++; t = 1; }
+  if (!isotimepart()) return 0;
+  if (!isooffsetopt()) return 0;
+  e = jp;
+  if (!isoannot(s)) return 0;
+  if (!t) {
+    je = e;
+    jp = 0; m = dnum(2); if (ic(0) == '-') jp++; y = dnum(2); if (m >= 0 && y >= 0 && jp == je) if (mdok(1972, m, y)) return 0;
+    jp = 0; y = isoyear(); if (y != -1000000) { if (ic(0) == '-') jp++; m = dnum(2); if (m > 0 && m < 13 && jp == je) return 0; }
+  }
+  return 1;
+}
+fn isooffsetopt() { if (ic(0) == 'Z' || ic(0) == 'z') { jp++; pZ = 1; return 1; } return ic(0) == '+' || ic(0) == '-' ? isooffset() : 1; }
+fn isoym(s) {
+  var y, m;
+  isoinit(s);
+  y = isoyear(); if (y == -1000000) return 0;
+  if (ic(0) == '-') jp++;
+  m = dnum(2); if (m < 1 || m > 12) return 0;
+  if (!isoannot(s)) return 0;
+  pED = daysfromciv(y, m - 1, 1);
+  return 1;
+}
+fn isomd(s) {
+  var m, d;
+  isoinit(s);
+  if (ic(0) == '-') { if (ic(1) != '-') return 0; jp = 2; }
+  m = dnum(2); if (ic(0) == '-') jp++;
+  d = dnum(2); if (m < 0 || d < 0) return 0;
+  if (!mdok(1972, m, d)) return 0;
+  if (!isoannot(s)) return 0;
+  pED = daysfromciv(1972, m - 1, d);
+  return 1;
+}
+fn badstr(s) { rangeerr(concat("Cannot parse: ", s)); }
+fn needstr(v) { if (!isstr(v)) typeerr("expected a string or an object"); return flat(v); }
+fn strcal() { var c; if (!pCAL) return C_ISO; c = calfind(pCAL); if (c < 0) rangeerr(concat("Unknown calendar: ", pCAL)); return c; }
+fn tocal(v) {
+  var c, k = tkind(v);
+  if (k >= TK_DATE && k != TK_TIME) return v.d3;
+  if (!isstr(v)) typeerr("calendar must be a string");
+  v = flat(v); c = calfind(v);
+  if (c >= 0) return c;
+  if (isoparse(v) || isotime(v) || isoym(v) || isomd(v)) return strcal();
+  rangeerr(concat("Unknown calendar: ", v));
+}
+fn calid(v) { var c; if (v == UNDEF) return C_ISO; if (!isstr(v)) typeerr("calendar must be a string"); c = calfind(v); if (c < 0) rangeerr(concat("Unknown calendar: ", v)); return c; }
+fn bagcal(o) { var v, k = tkind(o); if (k >= TK_DATE && k != TK_TIME) return o.d3; v = get(o, "calendar"); return v == UNDEF ? C_ISO : tocal(v); }
+
+// ---- fields of property bags ----
+// slots in the order in which they are read
+enum { F_DAY, F_ERA, F_EY, F_HOUR, F_US, F_MS, F_MIN, F_MONTH, F_MC, F_NS, F_OFF, F_SEC, F_TZ, F_YEAR, F_COUNT }
+const FB_DATE = 8577;         // day, month, monthCode, year
+const FB_YM = 8576;
+const FB_TIME = 2680;         // hour, microsecond, millisecond, minute, nanosecond, second
+const FB_OFF = 1024;
+const FB_TZ = 4096;
+fn fname_(i) { switch (i) { case F_DAY: return "day"; case F_ERA: return "era"; case F_EY: return "eraYear"; case F_HOUR: return "hour"; case F_US: return "microsecond"; case F_MS: return "millisecond"; case F_MIN: return "minute"; case F_MONTH: return "month"; case F_MC: return "monthCode"; case F_NS: return "nanosecond"; case F_OFF: return "offset"; case F_SEC: return "second"; case F_TZ: return "timeZone"; default: return "year"; } }
+macro fhas(f, i) = f[2 + i];
+macro fval(f, i) = f[18 + i];
+fn parsecode(v) {
+  var s = toprimitive(v, 2), n;
+  if (!isstr(s)) typeerr("monthCode must be a string");
+  s = flat(s); js = s + 4; jp = 1; je = s.slen;
+  if (je < 3 || je > 4 || js[0] != 'M') rangeerr(concat("Invalid monthCode: ", s));
+  n = dnum(2); if (n < 0) rangeerr(concat("Invalid monthCode: ", s));
+  if (je == 4) { if (js[3] != 'L') rangeerr(concat("Invalid monthCode: ", s)); return n * 2 + 1; }
+  if (n == 0) rangeerr("Invalid monthCode: M00");
+  return n * 2;
+}
+// partial: at least one field must be there; need: bit set of required fields
+fn readfields(o, c, mask, need, partial) {
+  var f = alloc(T_VEC, 34), i, v, any = 0, m = mask;
+  if (haseras(c) && mask / 8192 % 2) m += 6;
+  for (i = 0; i < F_COUNT; i++) {
+    if (m % 2) {
+      v = get(o, fname_(i));
+      if (v != UNDEF) {
+        any = 1; f[2 + i] = 1;
+        switch (i) {
+          case F_DAY, F_MONTH: v = posarg(v);
+          case F_ERA: v = flat(tostring(v));
+          case F_MC: v = parsecode(v);
+          case F_OFF: v = toprimitive(v, 2); if (!isstr(v)) typeerr("offset must be a string"); v = flat(v); isoinit(v); if (!isooffset() || jp < je) rangeerr(concat("Invalid offset: ", v)); f[2 + i] = 1 + pOffsec; v = pOff;
+          case F_TZ: v = tozone(v);
+          default: v = intarg(v);
+        }
+        f[18 + i] = v;
+      } else if (need % 2) typeerr(concat("missing field: ", fname_(i)));
+    }
+    m = m / 2; need = need / 2;
+  }
+  if (partial && !any) typeerr("the object has none of the expected fields");
+  return f;
+}
+fn needday(f) { if (!f[2 + F_DAY]) typeerr("missing field: day"); }
+var rY, rM, rD, rMC;
+fn resolveym(c, f, monthday) {
+  // year and month from the fields: rY, rM (as an ordinal), rMC; type errors come first
+  var y = 0, e = haseras(c), has = f[2 + F_YEAR], k;
+  if (e) if (f[2 + F_ERA] != f[2 + F_EY]) typeerr("era and eraYear must be given together");
+  if (!has && !(e && f[2 + F_ERA])) { if (!monthday) typeerr("missing field: year"); }
+  if (!f[2 + F_MONTH] && !f[2 + F_MC]) typeerr("missing field: month or monthCode");
+  if (monthday && f[2 + F_MONTH] && !f[2 + F_MC] && c != C_ISO && !has && !(e && f[2 + F_ERA])) typeerr("year is needed to interpret month");
+  if (has) y = f[18 + F_YEAR];
+  if (e) if (f[2 + F_ERA]) {
+    k = eratoyear(c, f[18 + F_ERA], f[18 + F_EY]);
+    if (has && k != y) rangeerr("year does not agree with era and eraYear");
+    y = k; has = 1;
+  }
+  if (iabs(y) > 400000) { if (!monthday || c != C_ISO) rangeerr("year is outside the supported range"); }
+  rY = y;
+  return has;
+}
+fn resolvemonth(c, f, reject) {
+  // rM from month and monthCode in year rY
+  var k, m;
+  if (f[2 + F_MC]) {
+    k = f[18 + F_MC];
+    if (!codeok(c, k)) rangeerr("monthCode does not exist in this calendar");
+    m = mord(c, rY, k);
+    if (!m) { if (reject) rangeerr("monthCode does not exist in this year"); m = mordcon(c, rY, k); if (f[2 + F_MONTH]) if (f[18 + F_MONTH] != m) rangeerr("month and monthCode do not agree"); }
+    if (f[2 + F_MONTH]) if (f[18 + F_MONTH] != m) rangeerr("month and monthCode do not agree");
+  } else { m = f[18 + F_MONTH]; k = miy(c, rY); if (m > k) { if (reject) rangeerr("month is out of range"); m = k; } }
+  rM = m;
+}
+fn datefrom(c, f, reject) {
+  var n, d;
+  needdayfirst(c, f);
+  resolvemonth(c, f, reject);
+  d = f[18 + F_DAY]; n = dim(c, rY, rM);
+  if (d > n) { if (reject) rangeerr("day is out of range"); d = n; }
+  return needlimits(ymstart(c, rY, rM) + d - 1);
+}
+fn needdayfirst(c, f) { if (!f[2 + F_DAY]) { typeerr("missing field: day"); } resolveym(c, f, 0); }
+fn ymcheck(ed) { if (ed < -100000018 || ed > 100000017) rangeerr("month is outside the supported range"); return ed; }
+fn ymfrom(c, f, reject) {
+  resolveym(c, f, 0); resolvemonth(c, f, reject);
+  return ymcheck(ymstart(c, rY, rM));
+}
+fn mdfrom(c, f, reject) {
+  var has, d, n, y, k, ed;
+  needday(f);
+  has = resolveym(c, f, 1); d = f[18 + F_DAY];
+  if (c == C_ISO) {
+    if (!has) rY = 1972;
+    resolvemonth(c, f, reject);
+    n = dim(c, rY, rM); if (d > n) { if (reject) rangeerr("day is out of range"); d = n; }
+    return daysfromciv(1972, rM - 1, d);
+  }
+  if (has) {
+    resolvemonth(c, f, reject);
+    n = dim(c, rY, rM); if (d > n) { if (reject) rangeerr("day is out of range"); d = n; }
+    needlimits(ymstart(c, rY, rM) + d - 1);
+    k = mcode(c, rY, rM);
+  } else { k = f[18 + F_MC]; if (!codeok(c, k)) rangeerr("monthCode does not exist in this calendar"); }
+  return mdref(c, k, d, reject, has);
+}
+fn mdref(c, k, d, reject, sure) {
+  // the latest date up to 1972-12-31 with this month code and day
+  var y, m, n = 0, i, most = 0, ed;
+  caldate(c, 1095); y = cY;
+  for (i = 0; i < 100; i++) {
+    m = mord(c, y - i, k);
+    if (m) { n = dim(c, y - i, m); if (n > most) most = n; if (d <= n) { ed = ymstart(c, y - i, m) + d - 1; if (ed <= 1095) return ed; } }
+  }
+  if (c >= C_CHINESE) {
+    for (i = 1; i < 80; i++) { m = mord(c, y + i, k); if (m) { n = dim(c, y + i, m); if (n > most) most = n; if (d <= n) return ymstart(c, y + i, m) + d - 1; } }
+    if (k % 2) { if (reject) rangeerr("this month and day do not exist"); if (!most) return mdref(c, k - 1, d, reject, sure); if (d > 30) return mdref(c, k, 30, reject, sure); return mdref(c, k - 1, d, reject, sure); }
+  }
+  if (reject) rangeerr("this month and day do not exist");
+  return mdref(c, k, most, 0, 1);
+}
+fn timefrom(f, reject) { return mktime_(f[18 + F_HOUR], f[18 + F_MIN], f[18 + F_SEC], f[18 + F_MS], f[18 + F_US], f[18 + F_NS], reject); }
+fn clamp(v, hi, reject) { if (v < 0 || v > hi) { if (reject) rangeerr("time value is out of range"); return v < 0 ? 0 : hi; } return v; }
+fn mktime_(h, m, s, ms, us, ns, reject) { return ((((clamp(h, 23, reject) * 60 + clamp(m, 59, reject)) * 60 + clamp(s, 59, reject)) * 1000 + clamp(ms, 999, reject)) * 1000 + clamp(us, 999, reject)) * 1000 + clamp(ns, 999, reject); }
+fn dtcheck(ed, ns) { var t = ed * NSD + ns; if (t <= 0 - NSMAX - NSD || t >= NSMAX + NSD) rangeerr("date and time are outside the supported range"); }
+
+// ---- making objects ----
+fn mkdate(ed, c, nt) { var o; needlimits(ed); o = tnew(TK_DATE, nt); o.d1 = ed; o.d3 = c; return o; }
+fn mktime(ns, nt) { var o = tnew(TK_TIME, nt); o.d2 = ns; return o; }
+fn mkdt(ed, ns, c, nt) { var o; dtcheck(ed, ns); o = tnew(TK_DT, nt); o.d1 = ed; o.d2 = ns; o.d3 = c; return o; }
+fn mkym(ed, c, nt) { var o; ymcheck(ed); o = tnew(TK_YM, nt); o.d1 = ed; o.d3 = c; return o; }
+fn mkmd(ed, c, nt) { var o; needlimits(ed); o = tnew(TK_MD, nt); o.d1 = ed; o.d3 = c; return o; }
+fn mkinst(ns, nt) { var o; nscheck(ns); o = tnew(TK_INST, nt); o.d5 = ns; return o; }
+fn mkzdt(ns, z, c, nt) { var o; nscheck(ns); o = tnew(TK_ZDT, nt); o.d5 = ns; o.d4 = z; o.d3 = c; return o; }
+fn f53(x) { return x < MAXSAFE && x > 0 - MAXSAFE ? x : trunc(mknum(x)); }
+fn mkdur(v, nt) {
+  // v[2..11]: years, months, weeks, days, hours, minutes, seconds, ms, us, ns
+  var i, s = 0, t, o;
+  for (i = 2; i < 12; i++) { if (v[i]) { t = v[i] < 0 ? -1 : 1; if (s && s != t) rangeerr("a duration cannot mix signs"); s = t; } }
+  for (i = 2; i < 5; i++) if (iabs(v[i]) >= 4294967296) rangeerr("duration is out of range");
+  if (iabs(durns(v) + v[5] * NSD) >= 9007199254740992000000000) rangeerr("duration is out of range");
+  o = tnew(TK_DUR, nt); o.d1 = v;
+  return o;
+}
+fn durns(v) { return ((((v[6] * 60 + v[7]) * 60 + v[8]) * 1000 + v[9]) * 1000 + v[10]) * 1000 + v[11]; }
+fn dursign(v) { var i; for (i = 2; i < 12; i++) if (v[i]) return v[i] < 0 ? -1 : 1; return 0; }
+fn durlargest(v) { var i; for (i = 0; i < 9; i++) if (v[i + 2]) return i; return U_NS; }
+fn newvec() { return alloc(T_VEC, 12); }
+// internal durations: years, months, weeks, days, time in ns
+fields 2 { iyr, imo, iwk, idy, itm }
+fn idur(y, m, w, d, t) { var v = alloc(T_VEC, 8); v.iyr = y; v.imo = m; v.iwk = w; v.idy = d; v.itm = t; return v; }
+fn toint_(v) { return idur(v[2], v[3], v[4], v[5], durns(v)); }
+fn to24(v) { return idur(v[2], v[3], v[4], 0, durns(v) + v[5] * NSD); }
+fn datesign(i) { return i.iyr ? i.iyr : i.imo ? i.imo : i.iwk ? i.iwk : i.idy; }
+fn fromint(i, largest, neg) {
+  // a duration object, its time part balanced up to the largest unit
+  var v = newvec(), t = iabs(i.itm), s = i.itm < 0 ? -1 : 1, u, k, d = i.idy;
+  if (largest <= U_DAY) { d += s * (t / NSD); t = t % NSD; u = U_HOUR; } else u = largest;
+  v[2] = i.iyr; v[3] = i.imo; v[4] = i.iwk; v[5] = d;
+  for (; u <= U_NS; u++) { k = unitlen(u); v[u + 2] = f53(s * (t / k)); t = t % k; }
+  if (neg) for (k = 2; k < 12; k++) v[k] = 0 - v[k];
+  return mkdur(v, UNDEF);
+}
+
+// ---- conversions ----
+fn todate(v, opts) {
+  var k = tkind(v), c, f, r, ed;
+  if (isobj(v)) {
+    if (k == TK_DATE || k == TK_DT) { overflowopt(opts); return mkdate(v.d1, v.d3, UNDEF); }
+    if (k == TK_ZDT) { overflowopt(opts); local(v.d4, v.d5); return mkdate(lED, v.d3, UNDEF); }
+    c = bagcal(v); f = readfields(v, c, FB_DATE, 0, 0);
+    r = overflowopt(opts); return mkdate(datefrom(c, f, r), c, UNDEF);
+  }
+  v = needstr(v);
+  if (!isoparse(v) || pZ) badstr(v);
+  ed = pED; c = strcal(); overflowopt(opts);
+  return mkdate(ed, c, UNDEF);
+}
+fn totime(v, opts) {
+  var k = tkind(v), f, r, t;
+  if (isobj(v)) {
+    if (k == TK_TIME || k == TK_DT) { t = v.d2; overflowopt(opts); return mktime(t, UNDEF); }
+    if (k == TK_ZDT) { local(v.d4, v.d5); t = lNS; overflowopt(opts); return mktime(t, UNDEF); }
+    f = readfields(v, C_ISO, FB_TIME, 0, 1); r = overflowopt(opts);
+    return mktime(timefrom(f, r), UNDEF);
+  }
+  v = needstr(v);
+  if (!isotime(v)) { if (!isoparse(v) || pT < 0) badstr(v); }
+  if (pZ) badstr(v);
+  t = pT; overflowopt(opts);
+  return mktime(t, UNDEF);
+}
+fn todt(v, opts) {
+  var k = tkind(v), c, f, r, ed, t;
+  if (isobj(v)) {
+    if (k == TK_DT || k == TK_DATE) { overflowopt(opts); return mkdt(v.d1, v.d2, v.d3, UNDEF); }
+    if (k == TK_ZDT) { overflowopt(opts); local(v.d4, v.d5); return mkdt(lED, lNS, v.d3, UNDEF); }
+    c = bagcal(v); f = readfields(v, c, FB_DATE + FB_TIME, 0, 0); r = overflowopt(opts);
+    ed = datefrom(c, f, r); return mkdt(ed, timefrom(f, r), c, UNDEF);
+  }
+  v = needstr(v);
+  if (!isoparse(v) || pZ) badstr(v);
+  ed = pED; t = pT < 0 ? 0 : pT; c = strcal(); overflowopt(opts);
+  return mkdt(ed, t, c, UNDEF);
+}
+fn toym(v, opts) {
+  var c, f, r, ed, full;
+  if (isobj(v)) {
+    if (tkind(v) == TK_YM) { overflowopt(opts); return mkym(v.d1, v.d3, UNDEF); }
+    c = bagcal(v); f = readfields(v, c, FB_YM, 0, 0); r = overflowopt(opts);
+    return mkym(ymfrom(c, f, r), c, UNDEF);
+  }
+  v = needstr(v); full = 0;
+  if (!isoym(v)) { if (!isoparse(v) || pZ) badstr(v); full = 1; }
+  ed = pED; c = strcal(); if (!full && c != C_ISO) badstr(v);
+  overflowopt(opts);
+  if (c == C_ISO) { civil(ed * DAY); return mkym(ymcheck(ed - dt[2] + 1), c, UNDEF); }
+  needlimits(ed); caldate(c, ed);
+  return mkym(ed - cD + 1, c, UNDEF);
+}
+fn tomd(v, opts) {
+  var c, f, r, ed, full;
+  if (isobj(v)) {
+    if (tkind(v) == TK_MD) { overflowopt(opts); return mkmd(v.d1, v.d3, UNDEF); }
+    c = bagcal(v); f = readfields(v, c, FB_DATE, 0, 0); r = overflowopt(opts);
+    return mkmd(mdfrom(c, f, r), c, UNDEF);
+  }
+  v = needstr(v); full = 0;
+  if (!isomd(v)) { if (!isoparse(v) || pZ) badstr(v); full = 1; }
+  ed = pED; c = strcal(); if (!full && c != C_ISO) badstr(v);
+  overflowopt(opts);
+  if (c == C_ISO) { civil(ed * DAY); return mkmd(daysfromciv(1972, dt[1], dt[2]), c, UNDEF); }
+  needlimits(ed); caldate(c, ed);
+  return mkmd(mdref(c, mcode(c, cY, cM), cD, 0, 1), c, UNDEF);
+}
+fn toinst(v) {
+  var k = tkind(v), t;
+  if (isobj(v)) { if (k == TK_INST || k == TK_ZDT) return mkinst(v.d5, UNDEF); v = toprimitive(v, 2); }
+  if (!isstr(v)) typeerr("expected a string or a Temporal.Instant");
+  v = flat(v);
+  if (!isoparse(v) || pT < 0 || (!pZ && !pHasoff)) badstr(v);
+  t = pED * NSD + pT - (pZ ? 0 : pOff);
+  return mkinst(t, UNDEF);
+}
+enum { OB_OPTION, OB_EXACT, OB_WALL }
+enum { OF_PREFER, OF_USE, OF_IGNORE, OF_REJECT }
+fn offsetopt(o, dflt) { return optidx(o, "offset", "prefer|use|ignore|reject", dflt); }
+// the instant for a local time with an offset; t < 0 means the start of the day; minutes: the offset was given without seconds
+fn interpret(ed, t, ob, off, z, da, oo, minutes) {
+  var utc, n, i, c, o;
+  if (t < 0) return tzstart(z, ed);
+  if (ob == OB_WALL || (ob == OB_OPTION && oo == OF_IGNORE)) return tzins(z, ed, t, da);
+  if (ob == OB_EXACT || oo == OF_USE) { utc = ed * NSD + t - off; if (iabs(fdiv(utc, NSD)) > 100000000) rangeerr("date is outside the supported range"); return nscheck(utc); }
+  if (iabs(ed) > 100000000) rangeerr("date is outside the supported range");
+  utc = ed * NSD + t; n = tzposs(z, utc);
+  for (i = 0; i < n; i++) {
+    c = i ? tz2 : tz1; o = utc - c;
+    if (o == off) return c;
+    if (minutes) if (rndto(o, 60000000000, RM_HEXPAND) == off) return c;
+  }
+  if (oo == OF_REJECT) rangeerr("the offset does not agree with the time zone");
+  return tzins(z, ed, t, da);
+}
+fn tozdt(v, opts) {
+  var c, f, r, ed, t, z, da, oo, ob, off = 0, mins = 0, o;
+  if (isobj(v)) {
+    if (tkind(v) == TK_ZDT) { o = getopts(opts); disambopt(o); offsetopt(o, OF_REJECT); optidx(o, "overflow", "constrain|reject", 0); return mkzdt(v.d5, v.d4, v.d3, UNDEF); }
+    c = bagcal(v); f = readfields(v, c, FB_DATE + FB_TIME + FB_OFF + FB_TZ, FB_TZ, 0);
+    z = f[18 + F_TZ]; ob = f[2 + F_OFF] ? OB_OPTION : OB_WALL; off = f[18 + F_OFF];
+    o = getopts(opts); da = disambopt(o); oo = offsetopt(o, OF_REJECT); r = optidx(o, "overflow", "constrain|reject", 0);
+    ed = datefrom(c, f, r); t = timefrom(f, r);
+  } else {
+    v = needstr(v);
+    if (!isoparse(v) || !pTZ) badstr(v);
+    ed = pED; t = pT; ob = pZ ? OB_EXACT : pHasoff ? OB_OPTION : OB_WALL; off = pOff; mins = !pOffsec; r = pTZ; c = strcal();
+    z = zoneof(r); if (!z) rangeerr(concat("Invalid time zone: ", r));
+    o = getopts(opts); da = disambopt(o); oo = offsetopt(o, OF_REJECT); optidx(o, "overflow", "constrain|reject", 0);
+  }
+  return mkzdt(interpret(ed, t, ob, off, z, da, oo, mins), z, c, UNDEF);
+}
+// durations
+fn dfname(i) { switch (i) { case 0: return "years"; case 1: return "months"; case 2: return "weeks"; case 3: return "days"; case 4: return "hours"; case 5: return "minutes"; case 6: return "seconds"; case 7: return "milliseconds"; case 8: return "microseconds"; default: return "nanoseconds"; } }
+fn dorder(i) { switch (i) { case 0: return 3; case 1: return 4; case 2: return 8; case 3: return 7; case 4: return 5; case 5: return 1; case 6: return 9; case 7: return 6; case 8: return 2; default: return 0; } }   // alphabetical
+fn integralarg(v) { v = tonumber(v); if (!isintegral(v)) rangeerr("a duration field must be an integer"); return trunc(v); }
+fn durbag(o, v) {
+  // read duration fields over those in v
+  var i, k, x, any = 0;
+  for (i = 0; i < 10; i++) { k = dorder(i); x = get(o, dfname(k)); if (x != UNDEF) { any = 1; v[k + 2] = integralarg(x); } }
+  if (!any) typeerr("the object has no duration fields");
+  return v;
+}
+fn todur(v) {
+  if (tkind(v) == TK_DUR) return v;
+  if (isobj(v)) return mkdur(durbag(v, newvec()), UNDEF);
+  if (!isstr(v)) typeerr("expected a string or an object");
+  return mkdur(durparse(flat(v)), UNDEF);
+}
+fn durparse(s) {
+  var v = newvec(), sg = 1, n, u, last = -1, time = 0, c, f, fr = 0, any = 0, st;
+  isoinit(s);
+  if (ic(0) == '-' || ic(0) == '+') { if (js[jp] == '-') sg = -1; jp++; }
+  if (ic(0) != 'P' && ic(0) != 'p') badstr(s);
+  jp++;
+  while (jp < je) {
+    if (!time && (ic(0) == 'T' || ic(0) == 't')) { time = 1; any = 0; jp++; if (jp >= je) badstr(s); continue; }
+    st = jp; n = 0; while (isdigit(ic(0))) { n = n * 10 + js[jp] - '0'; jp++; }
+    if (jp == st || fr) badstr(s);
+    f = 0; c = ic(0);
+    if (c == '.' || c == ',') { f = isofrac(); fr = 1; if (f < 0 || !time) badstr(s); }
+    c = ic(0); if (c >= 'a') c -= 32; jp++;
+    u = time ? c == 'H' ? U_HOUR : c == 'M' ? U_MIN : c == 'S' ? U_SEC : -1 : c == 'Y' ? U_YEAR : c == 'M' ? U_MONTH : c == 'W' ? U_WEEK : c == 'D' ? U_DAY : -1;
+    if (u <= last) badstr(s);
+    last = u; any = 1; v[u + 2] = sg * f53(n);
+    if (f) { f = f * (unitlen(u) / 1000000000); for (u = u + 1; u <= U_NS; u++) { v[u + 2] = sg * (f / unitlen(u)); f = f % unitlen(u); } }
+  }
+  if (!any) badstr(s);
+  return v;
+}
+
+// ---- differences and rounding ----
+fn diffdt(e1, t1, e2, t2, c, largest) {
+  // between two local date-times
+  var t = t2 - t1, ts = t < 0 ? -1 : t > 0, ds = e1 < e2 ? -1 : e1 > e2;
+  if (ts && ts == ds) { e2 += ts; t -= ts * NSD; }
+  caluntil(c, e1, e2, largest < U_DAY ? largest : U_DAY);
+  if (largest > U_DAY) return idur(0, 0, 0, 0, t + uD * NSD);
+  return idur(uY, uM, uW, uD, t);
+}
+fn epochof(ed, t, z) { return z ? tzins(z, ed, t, 0) : ed * NSD + t; }
+fn addi(c, ed, i) { return caladd(c, ed, i.iyr, i.imo, i.iwk, i.idy, 0); }
+var nuDur, nuNs, nuExp, nuNum, nuDen;
+fn nudgewin(sign, i, org, ed, t, z, c, inc, u, shift) {
+  // the two durations around the target: returns [r1, r2, start, end, startduration, endduration]
+  var r1, r2, a, b, v = alloc(T_VEC, 8), w, s, e;
+  if (u == U_WEEK) { w = caladd(c, ed, i.iyr, i.imo, 0, 0, 0); caluntil(c, w, needlimits(w + i.idy), 2); w = i.iwk + uW; }
+  r1 = u == U_YEAR ? i.iyr : u == U_MONTH ? i.imo : u == U_WEEK ? w : i.idy;
+  r1 = rndto(r1, inc, RM_TRUNC); if (shift) r1 += inc * sign;
+  r2 = r1 + inc * sign;
+  switch (u) {
+    case U_YEAR: a = idur(r1, 0, 0, 0, 0); b = idur(r2, 0, 0, 0, 0);
+    case U_MONTH: a = idur(i.iyr, r1, 0, 0, 0); b = idur(i.iyr, r2, 0, 0, 0);
+    case U_WEEK: a = idur(i.iyr, i.imo, r1, 0, 0); b = idur(i.iyr, i.imo, r2, 0, 0);
+    default: a = idur(i.iyr, i.imo, i.iwk, r1, 0); b = idur(i.iyr, i.imo, i.iwk, r2, 0);
+  }
+  if (datesign(a) == 0) s = org; else s = epochof(addi(c, ed, a), t, z);
+  e = epochof(addi(c, ed, b), t, z);
+  v[2] = r1; v[3] = r2; v[4] = s; v[5] = e; v[6] = a; v[7] = b;
+  return v;
+}
+fn nudgecal(sign, i, org, dest, ed, t, z, c, inc, u, mode) {
+  var w = nudgewin(sign, i, org, ed, t, z, c, inc, u, 0), s, e, um, up, p, q, exp = 0;
+  if (sign > 0 ? dest < w[4] || dest > w[5] : dest > w[4] || dest < w[5]) { w = nudgewin(sign, i, org, ed, t, z, c, inc, u, 1); exp = 1; }
+  s = w[4]; e = w[5];
+  if (s == e) rangeerr("cannot round: the unit has no length here");
+  p = iabs(dest - s); q = iabs(e - s);
+  nuNum = w[2] * q + p * inc * sign; nuDen = q;
+  um = umode(mode, sign < 0);
+  up = p == q || goesup(p, q, um, iabs(w[2]) / inc % 2);
+  nuExp = up || exp; nuDur = up ? w[7] : w[6]; nuNs = up ? e : s;
+}
+fn nudgezoned(sign, i, ed, t, z, c, inc, u, mode) {
+  var st = addi(c, ed, i), s = tzins(z, st, t, 0), e = tzins(z, st + sign, t, 0), span = e - s, len = unitlen(u) * inc, r = rndto(i.itm, len, mode), over = r - span, dd = 0;
+  if (over == 0 || (over > 0) == (sign > 0)) { dd = sign; r = rndto(over, len, mode); nuNs = e + r; } else nuNs = s + r;
+  nuExp = dd != 0; nuDur = idur(i.iyr, i.imo, i.iwk, i.idy + dd, r);
+}
+fn nudgetime(i, dest, largest, inc, u, mode) {
+  var t = i.itm + i.idy * NSD, r = rndto(t, unitlen(u) * inc, mode), wd = tdiv(t, NSD), rd = tdiv(r, NSD), dd = rd - wd;
+  nuExp = dd && (dd > 0) == (t > 0); nuNs = r - t + dest;
+  nuDur = largest <= U_DAY ? idur(i.iyr, i.imo, i.iwk, rd, r - rd * NSD) : idur(i.iyr, i.imo, i.iwk, 0, r);
+}
+fn roundrel(i, org, dest, ed, t, z, c, largest, inc, u, mode) {
+  var k = datesign(i), sign, d, b, e, over;
+  if (!k) k = i.itm;
+  sign = k < 0 ? -1 : 1;
+  if (u < U_DAY || (z && u == U_DAY)) nudgecal(sign, i, org, dest, ed, t, z, c, inc, u, mode);
+  else if (z) nudgezoned(sign, i, ed, t, z, c, inc, u, mode);
+  else nudgetime(i, dest, largest, inc, u, mode);
+  d = nuDur;
+  if (!nuExp || u == U_WEEK) return d;
+  // a unit was completed: see whether it completes larger ones
+  for (k = largeru(u, U_DAY) - 1; k >= largest; k -= 1) {
+    if (k == U_WEEK && largest != U_WEEK) continue;
+    b = k == U_YEAR ? idur(d.iyr + sign, 0, 0, 0, 0) : k == U_MONTH ? idur(d.iyr, d.imo + sign, 0, 0, 0) : idur(d.iyr, d.imo, d.iwk + sign, 0, 0);
+    e = epochof(addi(c, ed, b), t, z); over = nuNs - e;
+    if (over == 0 || (over > 0) == (sign > 0)) d = b; else break;
+  }
+  return d;
+}
+fn diffdtround(e1, t1, e2, t2, c, largest, inc, u, mode) {
+  var i;
+  if (e1 == e2 && t1 == t2) return idur(0, 0, 0, 0, 0);
+  dtcheck(e1, t1); dtcheck(e2, t2);
+  i = diffdt(e1, t1, e2, t2, c, largest);
+  if (u == U_NS && inc == 1) return i;
+  return roundrel(i, e1 * NSD + t1, e2 * NSD + t2, e1, t1, 0, c, largest, inc, u, mode);
+}
+fn diffzdt(n1, n2, z, c, largest) {
+  var e1, t1, e2, t2, sign, max, k = 0, t, m, x;
+  if (n1 == n2) return idur(0, 0, 0, 0, 0);
+  local(z, n1); e1 = lED; t1 = lNS; local(z, n2); e2 = lED; t2 = lNS;
+  if (e1 == e2) return idur(0, 0, 0, 0, n2 - n1);
+  sign = n2 < n1 ? -1 : 1; max = sign > 0 ? 2 : 1;
+  if (t2 != t1 && (t2 - t1 > 0) != (sign > 0)) k++;
+  while (1) {
+    m = e2 - k * sign; x = tzins(z, m, t1, 0); t = n2 - x;
+    if (t == 0 || (t > 0) == (sign > 0) || k >= max) break;
+    k++;
+  }
+  caluntil(c, e1, m, largest < U_DAY ? largest : U_DAY);
+  return idur(uY, uM, uW, uD, t);
+}
+fn diffzdtround(n1, n2, z, c, largest, inc, u, mode) {
+  var i;
+  if (largest > U_DAY) return idur(0, 0, 0, 0, rndto(n2 - n1, unitlen(u) * inc, mode));
+  i = diffzdt(n1, n2, z, c, largest);
+  if (u == U_NS && inc == 1) return i;
+  local(z, n1);
+  return roundrel(i, n1, n2, lED, lNS, z, c, largest, inc, u, mode);
+}
+fn addzdt(ns, z, c, i, reject) {
+  var ed;
+  if (datesign(i) == 0) return nscheck(ns + i.itm);
+  local(z, ns); ed = lED; var t = lNS;
+  ed = caladd(c, ed, i.iyr, i.imo, i.iwk, i.idy, reject);
+  dtcheck(ed, t);
+  return nscheck(tzins(z, ed, t, 0) + i.itm);
+}
+// settings of since and until: seLarge, seSmall, seInc, seMode
+var seLarge, seSmall, seInc, seMode;
+fn diffsettings(since, opts, what, nodayweek, dsmall, dlarge) {
+  var o = getopts(opts), l, inc, m, s, d;
+  l = unitopt(o, "largestUnit"); inc = incopt(o); m = modeopt(o, RM_TRUNC); s = unitopt(o, "smallestUnit");
+  unitcheck(l, what, 1); if (l < 0) l = U_AUTO;
+  if (nodayweek && (l == U_WEEK || l == U_DAY)) rangeerr("this unit is not allowed here");
+  if (since) m = negmode(m);
+  unitcheck(s, what, 0); if (s < 0) s = dsmall;
+  if (nodayweek && (s == U_WEEK || s == U_DAY)) rangeerr("this unit is not allowed here");
+  d = largeru(dlarge, s); if (l == U_AUTO) l = d;
+  if (l > s) rangeerr("largestUnit must not be smaller than smallestUnit");
+  if (incmax(s)) inccheck(inc, incmax(s), 0);
+  seLarge = l; seSmall = s; seInc = inc; seMode = m;
+}
+
+// ---- relativeTo ----
+var reDate, reZdt, reCal, reZone;       // a date or 0; or epoch ns with reZone
+fn relativeto(o) {
+  var v = o ? get(o, "relativeTo") : UNDEF, k = tkind(v), c, f, ed, t, z, off = 0, ob, mins = 0, r;
+  reZone = 0; reDate = 0; reCal = -1;
+  if (v == UNDEF) return 0;
+  if (isobj(v)) {
+    if (k == TK_ZDT) { reZone = v.d4; reZdt = v.d5; reCal = v.d3; return 2; }
+    if (k == TK_DATE || k == TK_DT) { reDate = v.d1; reCal = v.d3; return 1; }
+    c = bagcal(v); f = readfields(v, c, FB_DATE + FB_TIME + FB_OFF + FB_TZ, 0, 0);
+    ed = datefrom(c, f, 0); t = timefrom(f, 0); z = f[18 + F_TZ]; ob = f[2 + F_OFF] ? OB_OPTION : OB_WALL; off = f[18 + F_OFF];
+  } else {
+    v = needstr(v);
+    if (!isoparse(v)) badstr(v);
+    ed = pED; t = pT; ob = pZ ? OB_EXACT : pHasoff ? OB_OPTION : OB_WALL; off = pOff; mins = !pOffsec; r = pTZ; c = strcal(); z = 0;
+    if (r) { z = zoneof(r); if (!z) rangeerr(concat("Invalid time zone: ", r)); } else if (ob == OB_EXACT) badstr(v);
+  }
+  if (!z) { needlimits(ed); reDate = ed; reCal = c; reZone = 0; return 1; }
+  t = interpret(ed, t, ob, off, z, 0, OF_REJECT, mins);
+  reZone = z; reZdt = t; reCal = c;
+  return 2;
+}
+
+// ---- strings ----
+fn putyear(b, y) { if (y < 0 || y > 9999) { push(b, y < 0 ? '-' : '+'); pad(b, iabs(y), 6); } else pad(b, y, 4); }
+fn putdate(b, ed) { civil(ed * DAY); putyear(b, dt[0]); push(b, '-'); pad(b, dt[1] + 1, 2); push(b, '-'); pad(b, dt[2], 2); }
+fn puttime(b, t, digits) {
+  pad(b, t / 3600000000000, 2); push(b, ':'); pad(b, t / 60000000000 % 60, 2);
+  if (digits == -2) return 0;
+  push(b, ':'); pad(b, t / 1000000000 % 60, 2); fraction(b, t % 1000000000, digits);
+}
+fn putcal(b, c, show) {
+  // show: 0 auto, 1 always, 2 never, 3 critical
+  if (show == 2 || (show == 0 && c == C_ISO)) return 0;
+  bufs(b, show == 3 ? "[!u-ca=" : "[u-ca="); bufs(b, calname(c)); push(b, ']');
+}
+fn calopt(o) { return optidx(o, "calendarName", "auto|always|never|critical", 0); }
+fn datestring(o, show) { var b = list(); putdate(b, o.d1); putcal(b, o.d3, show); return bufstr(b); }
+fn dtstring(ed, t, c, digits, show) { var b = list(); putdate(b, ed); push(b, 'T'); puttime(b, t, digits); putcal(b, c, show); return bufstr(b); }
+fn ymstring(o, show) {
+  var b = list();
+  if (show == 1 || show == 3 || o.d3 != C_ISO) return datestring(o, show);
+  civil(o.d1 * DAY); putyear(b, dt[0]); push(b, '-'); pad(b, dt[1] + 1, 2); putcal(b, o.d3, show);
+  return bufstr(b);
+}
+fn mdstring(o, show) {
+  var b = list();
+  if (show == 1 || show == 3 || o.d3 != C_ISO) return datestring(o, show);
+  civil(o.d1 * DAY); pad(b, dt[1] + 1, 2); push(b, '-'); pad(b, dt[2], 2); putcal(b, o.d3, show);
+  return bufstr(b);
+}
+fn offshort(ns) { return offstr(rndto(ns, 60000000000, RM_HEXPAND)); }
+fn inststring(ns, z, digits) {
+  var b = list(), off = z ? tzoff(z, ns) : 0, t = ns + off, ed = fdiv(t, NSD);
+  putdate(b, ed); push(b, 'T'); puttime(b, t - ed * NSD, digits);
+  if (z) bufs(b, offshort(off)); else push(b, 'Z');
+  return bufstr(b);
+}
+fn zdtstring(o, ns, digits, showcal, showtz, showoff) {
+  var b = list(), off = tzoff(o.d4, ns), t = ns + off, ed = fdiv(t, NSD);
+  putdate(b, ed); push(b, 'T'); puttime(b, t - ed * NSD, digits);
+  if (!showoff) bufs(b, offshort(off));
+  if (showtz != 1) { push(b, '['); if (showtz == 2) push(b, '!'); bufs(b, o.d4.zid); push(b, ']'); }
+  putcal(b, o.d3, showcal);
+  return bufstr(b);
+}
+fn durstring(v, digits) {
+  var b = list(), t, s, i, sg = dursign(v), any = 0;
+  if (sg < 0) push(b, '-');
+  push(b, 'P');
+  for (i = 0; i < 4; i++) if (v[i + 2]) { bufs(b, inttostr(iabs(v[i + 2]), 10)); push(b, "YMWD"[i + 4]); any = 1; }
+  t = iabs(((v[8] * 1000 + v[9]) * 1000 + v[10]) * 1000 + v[11]);
+  s = t != 0 || digits != -1 || (!any && !v[6] && !v[7]);
+  if (v[6] || v[7] || s) {
+    push(b, 'T');
+    if (v[6]) { bufs(b, inttostr(iabs(v[6]), 10)); push(b, 'H'); }
+    if (v[7]) { bufs(b, inttostr(iabs(v[7]), 10)); push(b, 'M'); }
+    if (s) { bufs(b, inttostr(t / 1000000000, 10)); fraction(b, t % 1000000000, digits); push(b, 'S'); }
+  }
+  return bufstr(b);
+}
+fn tstring(o) {
+  switch (o.d0) {
+    case TK_DUR: return durstring(o.d1, -1); case TK_INST: return inststring(o.d5, 0, -1); case TK_DATE: return datestring(o, 0);
+    case TK_TIME: return timestring(o.d2, -1); case TK_DT: return dtstring(o.d1, o.d2, o.d3, -1, 0); case TK_YM: return ymstring(o, 0);
+    case TK_MD: return mdstring(o, 0); default: return zdtstring(o, o.d5, -1, 0, 0, 0);
+  }
+}
+fn timestring(t, digits) { var b = list(); puttime(b, t, digits); return bufstr(b); }
+
+// ---- shared methods; CALLEE.d4 is the kind, CALLEE.d5 the variant ----
+fn t_valueof(this, n, a) { typeerr("Temporal objects have no primitive value; use compare or equals"); }
+fn t_tojson(this, n, a) { return tstring(tneed(this, CALLEE.d4)); }
+fn unknown_calendar(a, b) { if (a.d3 != b.d3) rangeerr("the calendars differ"); }
+enum { G_CAL, G_ERA, G_ERAY, G_YEAR, G_MONTH, G_MCODE, G_DAY, G_DOW, G_DOY, G_WOY, G_YOW, G_DIW, G_DIM, G_DIY, G_MIY, G_LEAP, G_HOUR, G_MIN, G_SEC, G_MS, G_US, G_NS, G_TZ, G_EMS, G_ENS, G_HID, G_OFFNS, G_OFF }
+fn t_get(this, n, a) {
+  var c, ed, t, g = CALLEE.d5, x, y;
+  tneed(this, CALLEE.d4);
+  c = this.d3;
+  if (g == G_CAL) return calname(c);
+  if (this.d0 == TK_ZDT) {
+    switch (g) {
+      case G_TZ: return this.d4.zid; case G_EMS: return mknum(fdiv(this.d5, 1000000)); case G_ENS: return mkbig(this.d5);
+      case G_OFFNS: return mknum(tzoff(this.d4, this.d5)); case G_OFF: return offstr(tzoff(this.d4, this.d5));
+      case G_HID: local(this.d4, this.d5); ed = lED; x = tzstart(this.d4, ed); y = tzstart(this.d4, ed + 1); return mkratio(y - x, 3600000000000, 0);
+    }
+    local(this.d4, this.d5); ed = lED; t = lNS;
+  } else { ed = this.d1; t = this.d2; }
+  switch (g) {
+    case G_HOUR: return mkint(t / 3600000000000); case G_MIN: return mkint(t / 60000000000 % 60); case G_SEC: return mkint(t / 1000000000 % 60);
+    case G_MS: return mkint(t / 1000000 % 1000); case G_US: return mkint(t / 1000 % 1000); case G_NS: return mkint(t % 1000);
+    case G_DOW: return mkint(fmodi(ed + 3, 7) + 1); case G_DIW: return 15;
+    case G_WOY: if (c != C_ISO) return UNDEF; isoweek(ed); return mkint(wkN);
+    case G_YOW: if (c != C_ISO) return UNDEF; isoweek(ed); return mkint(wkY);
+  }
+  caldate(c, ed);
+  switch (g) {
+    case G_ERA: eraof(c, cY, ed); return erN ? erN : UNDEF; case G_ERAY: eraof(c, cY, ed); return erN ? mkint(erY) : UNDEF;
+    case G_YEAR: return mkint(cY); case G_MONTH: return mkint(cM); case G_MCODE: return codestr(mcode(c, cY, cM)); case G_DAY: return mkint(cD);
+    case G_DOY: return mkint(ed - ymstart(c, cY, 1) + 1); case G_DIM: return mkint(dim(c, cY, cM)); case G_DIY: return mkint(diy(c, cY)); case G_MIY: return mkint(miy(c, cY));
+    default: return mkbool(c >= C_CHINESE || c == C_HEBREW ? leapafter(c, cY) > 0 : diy(c, cY) == (c >= C_ICIVIL ? 355 : 366));
+  }
+}
+fn t_noctor() { if (NT == UNDEF) typeerr("Temporal constructors need 'new'"); }
+fn argint(n, a, i, dflt) { return i < n ? a[i] == UNDEF && dflt != -1 ? dflt : intarg(a[i]) : dflt == -1 ? intarg(UNDEF) : dflt; }
+fn checkymd(y, m, d) { if (iabs(y) > 400000 || m < 1 || m > 12 || d < 1) rangeerr("invalid date"); if (d > dim(C_ISO, y, m)) rangeerr("invalid date"); return daysfromciv(y, m - 1, d); }
+fn sametemp(a, b) { return a.d1 == b.d1 && a.d2 == b.d2 && a.d3 == b.d3; }
+fn cmpint(a, b) { return a < b ? -1 : a == b ? 1 : 3; }
+
+// ---- PlainDate ----
+fn t_dctor(this, n, a) {
+  var nt = NT, y, m, d, c;
+  t_noctor(); y = argint(n, a, 0, -1); m = argint(n, a, 1, -1); d = argint(n, a, 2, -1); c = calid(n > 3 ? a[3] : UNDEF);
+  return mkdate(checkymd(y, m, d), c, nt);
+}
+fn t_dfrom(this, n, a) { return todate(a[0], a[1]); }
+fn t_dcmp(this, n, a) { var x = todate(a[0], UNDEF), y = todate(a[1], UNDEF); return cmpint(x.d1, y.d1); }
+fn t_dequals(this, n, a) { tneed(this, TK_DATE); return mkbool(sametemp(this, todate(a[0], UNDEF))); }
+fn withbag(v) {
+  // what with() accepts: a plain object without calendar or timeZone
+  if (!isobj(v)) typeerr("expected an object");
+  if (tkind(v) >= TK_DATE) typeerr("a Temporal object cannot be used here");
+  if (get(v, "calendar") != UNDEF) typeerr("calendar is not allowed here");
+  if (get(v, "timeZone") != UNDEF) typeerr("timeZone is not allowed here");
+}
+fn merge(c, ed, f, t, day) {
+  // fill the fields missing in f from an existing date (and time, if t >= 0)
+  var e = f[2 + F_ERA] || f[2 + F_EY], md = f[2 + F_MONTH] || f[2 + F_MC], y = f[2 + F_YEAR];
+  caldate(c, ed);
+  if (day) { if (!f[2 + F_DAY]) { f[2 + F_DAY] = 1; f[18 + F_DAY] = cD; } }
+  if (c == C_JAPAN && (md || f[2 + F_DAY] && day) && !y && !e) { f[2 + F_YEAR] = 1; f[18 + F_YEAR] = cY; y = 1; }
+  if (!y && !e) { f[2 + F_YEAR] = 1; f[18 + F_YEAR] = cY; }
+  if (!md) { f[2 + F_MC] = 1; f[18 + F_MC] = mcode(c, cY, cM); }
+  if (t >= 0) {
+    if (!f[2 + F_HOUR]) f[18 + F_HOUR] = t / 3600000000000; if (!f[2 + F_MIN]) f[18 + F_MIN] = t / 60000000000 % 60; if (!f[2 + F_SEC]) f[18 + F_SEC] = t / 1000000000 % 60;
+    if (!f[2 + F_MS]) f[18 + F_MS] = t / 1000000 % 1000; if (!f[2 + F_US]) f[18 + F_US] = t / 1000 % 1000; if (!f[2 + F_NS]) f[18 + F_NS] = t % 1000;
+  }
+}
+fn t_dwith(this, n, a) {
+  var f, r, c;
+  tneed(this, TK_DATE); withbag(a[0]); c = this.d3;
+  f = readfields(a[0], c, FB_DATE, 0, 1); merge(c, this.d1, f, -1, 1);
+  r = overflowopt(a[1]);
+  return mkdate(datefrom(c, f, r), c, UNDEF);
+}
+fn negvec(v) { var w = newvec(), i; for (i = 2; i < 12; i++) w[i] = 0 - v[i]; return w; }
+fn t_dadd(this, n, a) {
+  var sub = CALLEE.d5, v, r, d;
+  tneed(this, TK_DATE); v = todur(a[0]).d1; if (sub) v = negvec(v);
+  r = overflowopt(a[1]); d = v[5] + tdiv(durns(v), NSD);
+  return mkdate(caladd(this.d3, this.d1, v[2], v[3], v[4], d, r), this.d3, UNDEF);
+}
+fn t_duntil(this, n, a) {
+  var since = CALLEE.d5, o, i;
+  tneed(this, TK_DATE); o = todate(a[0], UNDEF); unknown_calendar(this, o);
+  diffsettings(since, a[1], 1, 0, U_DAY, U_DAY);
+  if (this.d1 == o.d1) return fromint(idur(0, 0, 0, 0, 0), U_DAY, 0);
+  caluntil(this.d3, this.d1, o.d1, seLarge); i = idur(uY, uM, uW, uD, 0);
+  if (seSmall != U_DAY || seInc != 1) i = roundrel(i, this.d1 * NSD, o.d1 * NSD, this.d1, 0, 0, this.d3, seLarge, seInc, seSmall, seMode);
+  return fromint(i, U_DAY, since);
+}
+fn t_dtostring(this, n, a) { tneed(this, TK_DATE); return datestring(this, calopt(getopts(a[0]))); }
+fn t_withcal(this, n, a) {
+  var k = CALLEE.d4, c;
+  tneed(this, k); c = tocal(a[0]);
+  return k == TK_DATE ? mkdate(this.d1, c, UNDEF) : k == TK_DT ? mkdt(this.d1, this.d2, c, UNDEF) : mkzdt(this.d5, this.d4, c, UNDEF);
+}
+fn t_dtodt(this, n, a) { var t; tneed(this, TK_DATE); t = a[0] == UNDEF ? 0 : totime(a[0], UNDEF).d2; return mkdt(this.d1, t, this.d3, UNDEF); }
+fn t_dtoym(this, n, a) { tneed(this, CALLEE.d4); caldate(this.d3, this.d1); return mkym(ymstart(this.d3, cY, cM), this.d3, UNDEF); }
+fn t_dtomd(this, n, a) { tneed(this, CALLEE.d4); caldate(this.d3, this.d1); return mkmd(mdref(this.d3, mcode(this.d3, cY, cM), cD, 0, 1), this.d3, UNDEF); }
+fn t_dtozdt(this, n, a) {
+  var z, t = UNDEF, v = a[0], x;
+  tneed(this, TK_DATE);
+  if (isobj(v)) { if (tkind(v) == TK_ZDT) z = tozone(v); else { x = get(v, "timeZone"); if (x == UNDEF) z = tozone(v); else { z = tozone(x); t = get(v, "plainTime"); } } } else z = tozone(v);
+  if (t == UNDEF) return mkzdt(tzstart(z, this.d1), z, this.d3, UNDEF);
+  t = totime(t, UNDEF).d2; dtcheck(this.d1, t);
+  return mkzdt(tzins(z, this.d1, t, 0), z, this.d3, UNDEF);
+}
+
+// ---- PlainTime ----
+fn t_tctor(this, n, a) {
+  var nt = NT, i, v = newvec();
+  t_noctor(); for (i = 0; i < 6; i++) v[i + 2] = argint(n, a, i, 0);
+  return mktime(mktime_(v[2], v[3], v[4], v[5], v[6], v[7], 1), nt);
+}
+fn t_tfrom(this, n, a) { return totime(a[0], a[1]); }
+fn t_tcmp(this, n, a) { var x = totime(a[0], UNDEF), y = totime(a[1], UNDEF); return cmpint(x.d2, y.d2); }
+fn t_tequals(this, n, a) { tneed(this, TK_TIME); return mkbool(this.d2 == totime(a[0], UNDEF).d2); }
+fn t_tadd(this, n, a) { var sub = CALLEE.d5, t; tneed(this, TK_TIME); t = durns(todur(a[0]).d1); return mktime(fmodi(this.d2 + (sub ? 0 - t : t), NSD), UNDEF); }
+fn t_twith(this, n, a) {
+  var f, r;
+  tneed(this, TK_TIME); withbag(a[0]);
+  f = readfields(a[0], C_ISO, FB_TIME, 0, 1); merge(C_ISO, 0, f, this.d2, 0); r = overflowopt(a[1]);
+  return mktime(timefrom(f, r), UNDEF);
+}
+fn t_tuntil(this, n, a) {
+  var since = CALLEE.d5, o;
+  tneed(this, TK_TIME); o = totime(a[0], UNDEF);
+  diffsettings(since, a[1], 2, 0, U_NS, U_HOUR);
+  return fromint(idur(0, 0, 0, 0, rndto(o.d2 - this.d2, unitlen(seSmall) * seInc, seMode)), seLarge, since);
+}
+// the options of round(): a unit name or an object
+fn roundopts(v, what) {
+  var o;
+  if (v == UNDEF) typeerr("round needs a smallestUnit");
+  if (isstr(v)) { seSmall = unitcheck(unitof(v), what, 0); seInc = 1; seMode = RM_HEXPAND; return 0; }
+  o = getopts(v); seInc = incopt(o); seMode = modeopt(o, RM_HEXPAND); seSmall = unitopt(o, "smallestUnit");
+  if (seSmall < 0) rangeerr("smallestUnit is required");
+  unitcheck(seSmall, what, 0);
+}
+fn t_tround(this, n, a) { tneed(this, TK_TIME); roundopts(a[0], 2); inccheck(seInc, incmax(seSmall), 0); return mktime(fmodi(rndto(this.d2, unitlen(seSmall) * seInc, seMode), NSD), UNDEF); }
+fn secprec(o, digits, u) { if (u >= 0) { unitcheck(u, 2, 0); if (u == U_HOUR) rangeerr("smallestUnit must not be hour here"); } precision(u, digits); }
+fn t_ttostring(this, n, a) {
+  var o, d, m, u;
+  tneed(this, TK_TIME); o = getopts(a[0]); d = digitsopt(o); m = modeopt(o, RM_TRUNC); u = unitopt(o, "smallestUnit"); secprec(o, d, u);
+  return timestring(fmodi(rndto(this.d2, prInc, m), NSD), prDig);
+}
+
+// ---- PlainDateTime ----
+fn t_dtctor(this, n, a) {
+  var nt = NT, i, v = alloc(T_VEC, 14), c, ed;
+  t_noctor(); for (i = 0; i < 9; i++) v[i + 2] = argint(n, a, i, i < 3 ? -1 : 0);
+  c = calid(n > 9 ? a[9] : UNDEF);
+  ed = checkymd(v[2], v[3], v[4]);
+  return mkdt(ed, mktime_(v[5], v[6], v[7], v[8], v[9], v[10], 1), c, nt);
+}
+fn t_dtfrom(this, n, a) { return todt(a[0], a[1]); }
+fn t_dtcmp(this, n, a) { var x = todt(a[0], UNDEF), y = todt(a[1], UNDEF); return cmpint(x.d1 * NSD + x.d2, y.d1 * NSD + y.d2); }
+fn t_dtequals(this, n, a) { tneed(this, TK_DT); return mkbool(sametemp(this, todt(a[0], UNDEF))); }
+fn t_dtwith(this, n, a) {
+  var f, r, c, ed;
+  tneed(this, TK_DT); withbag(a[0]); c = this.d3;
+  f = readfields(a[0], c, FB_DATE + FB_TIME, 0, 1); merge(c, this.d1, f, this.d2, 1); r = overflowopt(a[1]);
+  ed = datefrom(c, f, r);
+  return mkdt(ed, timefrom(f, r), c, UNDEF);
+}
+fn t_dtadd(this, n, a) {
+  var sub = CALLEE.d5, v, r, t, k;
+  tneed(this, TK_DT); v = todur(a[0]).d1; if (sub) v = negvec(v); r = overflowopt(a[1]);
+  t = this.d2 + durns(v); k = fdiv(t, NSD);
+  return mkdt(caladd(this.d3, this.d1, v[2], v[3], v[4], v[5] + k, r), t - k * NSD, this.d3, UNDEF);
+}
+fn t_dtuntil(this, n, a) {
+  var since = CALLEE.d5, o;
+  tneed(this, TK_DT); o = todt(a[0], UNDEF); unknown_calendar(this, o);
+  diffsettings(since, a[1], 3, 0, U_NS, U_DAY);
+  if (sametemp(this, o)) return fromint(idur(0, 0, 0, 0, 0), U_DAY, 0);
+  return fromint(diffdtround(this.d1, this.d2, o.d1, o.d2, this.d3, seLarge, seInc, seSmall, seMode), seLarge, since);
+}
+fn dayround(u, inc) { if (u == U_DAY) inccheck(inc, 1, 1); else inccheck(inc, incmax(u), 0); }
+fn t_dtround(this, n, a) {
+  var t, k;
+  tneed(this, TK_DT); roundopts(a[0], 3); if (seSmall < U_DAY) rangeerr("this unit is not allowed here"); dayround(seSmall, seInc);
+  t = rndto(this.d2, unitlen(seSmall) * seInc, seMode); k = t / NSD;
+  return mkdt(this.d1 + k, t - k * NSD, this.d3, UNDEF);
+}
+fn t_dttostring(this, n, a) {
+  var o, d, m, u, c, t, k;
+  tneed(this, TK_DT); o = getopts(a[0]); c = calopt(o); d = digitsopt(o); m = modeopt(o, RM_TRUNC); u = unitopt(o, "smallestUnit"); secprec(o, d, u);
+  t = rndto(this.d2, prInc, m); k = t / NSD; dtcheck(this.d1 + k, t - k * NSD);
+  return dtstring(this.d1 + k, t - k * NSD, this.d3, prDig, c);
+}
+fn t_withtime(this, n, a) {
+  var t;
+  tneed(this, CALLEE.d4);
+  if (this.d0 == TK_DT) { t = a[0] == UNDEF ? 0 : totime(a[0], UNDEF).d2; return mkdt(this.d1, t, this.d3, UNDEF); }
+  if (a[0] == UNDEF) { local(this.d4, this.d5); return mkzdt(tzstart(this.d4, lED), this.d4, this.d3, UNDEF); }
+  t = totime(a[0], UNDEF).d2; local(this.d4, this.d5);
+  return mkzdt(tzins(this.d4, lED, t, 0), this.d4, this.d3, UNDEF);
+}
+fn t_dttozdt(this, n, a) { var z, da; tneed(this, TK_DT); z = tozone(a[0]); da = disambopt(getopts(a[1])); return mkzdt(tzins(z, this.d1, this.d2, da), z, this.d3, UNDEF); }
+fn t_todate(this, n, a) { tneed(this, CALLEE.d4); if (this.d0 == TK_ZDT) { local(this.d4, this.d5); return mkdate(lED, this.d3, UNDEF); } return mkdate(this.d1, this.d3, UNDEF); }
+fn t_totime(this, n, a) { tneed(this, CALLEE.d4); if (this.d0 == TK_ZDT) { local(this.d4, this.d5); return mktime(lNS, UNDEF); } return mktime(this.d2, UNDEF); }
+
+// ---- PlainYearMonth ----
+fn t_ymctor(this, n, a) {
+  var nt = NT, y, m, d, c;
+  t_noctor(); y = argint(n, a, 0, -1); m = argint(n, a, 1, -1); c = calid(n > 2 ? a[2] : UNDEF); d = argint(n, a, 3, 1);
+  return mkym(checkymd(y, m, d), c, nt);
+}
+fn t_ymfrom(this, n, a) { return toym(a[0], a[1]); }
+fn t_ymcmp(this, n, a) { var x = toym(a[0], UNDEF), y = toym(a[1], UNDEF); return cmpint(x.d1, y.d1); }
+fn t_ymequals(this, n, a) { tneed(this, TK_YM); return mkbool(sametemp(this, toym(a[0], UNDEF))); }
+fn t_ymwith(this, n, a) {
+  var f, r, c;
+  tneed(this, TK_YM); withbag(a[0]); c = this.d3;
+  f = readfields(a[0], c, FB_YM, 0, 1); merge(c, this.d1, f, -1, 0); r = overflowopt(a[1]);
+  return mkym(ymfrom(c, f, r), c, UNDEF);
+}
+fn t_ymadd(this, n, a) {
+  var sub = CALLEE.d5, v, r, c, ed;
+  tneed(this, TK_YM); v = todur(a[0]).d1; if (sub) v = negvec(v); r = overflowopt(a[1]); c = this.d3;
+  if (v[4] || v[5] || durns(v)) rangeerr("only years and months can be added to a month");
+  caldate(c, this.d1); ed = needlimits(this.d1 - cD + 1);
+  ed = caladd(c, ed, v[2], v[3], 0, 0, r); caldate(c, ed);
+  return mkym(ed - cD + 1, c, UNDEF);
+}
+fn t_ymuntil(this, n, a) {
+  var since = CALLEE.d5, o, i, x, y, c;
+  tneed(this, TK_YM); o = toym(a[0], UNDEF); unknown_calendar(this, o); c = this.d3;
+  diffsettings(since, a[1], 1, 1, U_MONTH, U_YEAR);
+  if (this.d1 == o.d1) return fromint(idur(0, 0, 0, 0, 0), U_DAY, 0);
+  caldate(c, this.d1); x = needlimits(this.d1 - cD + 1); caldate(c, o.d1); y = needlimits(o.d1 - cD + 1);
+  caluntil(c, x, y, seLarge); i = idur(uY, uM, 0, 0, 0);
+  if (seSmall != U_MONTH || seInc != 1) i = roundrel(i, x * NSD, y * NSD, x, 0, 0, c, seLarge, seInc, seSmall, seMode);
+  return fromint(i, U_DAY, since);
+}
+fn t_ymtostring(this, n, a) { tneed(this, TK_YM); return ymstring(this, calopt(getopts(a[0]))); }
+fn t_ymtodate(this, n, a) {
+  var f, c;
+  tneed(this, TK_YM); if (!isobj(a[0])) typeerr("expected an object"); c = this.d3;
+  f = readfields(a[0], c, 1, 1, 0); merge(c, this.d1, f, -1, 0);
+  return mkdate(datefrom(c, f, 0), c, UNDEF);
+}
+
+// ---- PlainMonthDay ----
+fn t_mdctor(this, n, a) {
+  var nt = NT, y, m, d, c;
+  t_noctor(); m = argint(n, a, 0, -1); d = argint(n, a, 1, -1); c = calid(n > 2 ? a[2] : UNDEF); y = argint(n, a, 3, 1972);
+  return mkmd(checkymd(y, m, d), c, nt);
+}
+fn t_mdfrom(this, n, a) { return tomd(a[0], a[1]); }
+fn t_mdequals(this, n, a) { tneed(this, TK_MD); return mkbool(sametemp(this, tomd(a[0], UNDEF))); }
+fn t_mdwith(this, n, a) {
+  var f, r, c, k, d;
+  tneed(this, TK_MD); withbag(a[0]); c = this.d3;
+  f = readfields(a[0], c, FB_DATE, 0, 1);
+  caldate(c, this.d1); k = mcode(c, cY, cM); d = cD;
+  if (!f[2 + F_DAY]) { f[2 + F_DAY] = 1; f[18 + F_DAY] = d; }
+  if (!f[2 + F_MONTH] && !f[2 + F_MC]) { f[2 + F_MC] = 1; f[18 + F_MC] = k; }
+  r = overflowopt(a[1]);
+  return mkmd(mdfrom(c, f, r), c, UNDEF);
+}
+fn t_mdtostring(this, n, a) { tneed(this, TK_MD); return mdstring(this, calopt(getopts(a[0]))); }
+fn t_mdtodate(this, n, a) {
+  var f, c, o = a[0];
+  tneed(this, TK_MD); if (!isobj(o)) typeerr("expected an object"); c = this.d3;
+  f = readfields(o, c, 8192, 0, 0);
+  caldate(c, this.d1); f[2 + F_MC] = 1; f[18 + F_MC] = mcode(c, cY, cM); f[2 + F_DAY] = 1; f[18 + F_DAY] = cD;
+  return mkdate(datefrom(c, f, 0), c, UNDEF);
+}
+
+// ---- Instant ----
+fn t_ictor(this, n, a) { var nt = NT; t_noctor(); return mkinst(tobigint(a[0]).bigv, nt); }
+fn t_ifrom(this, n, a) { return toinst(a[0]); }
+fn t_ims(this, n, a) { var v = tonumber(a[0]); if (!isintegral(v)) rangeerr("epoch milliseconds must be an integer"); return mkinst(trunc(v) * 1000000, UNDEF); }
+fn t_ins(this, n, a) { return mkinst(tobigint(a[0]).bigv, UNDEF); }
+fn t_icmp(this, n, a) { var x = toinst(a[0]), y = toinst(a[1]); return cmpint(x.d5, y.d5); }
+fn t_iequals(this, n, a) { tneed(this, TK_INST); return mkbool(this.d5 == toinst(a[0]).d5); }
+fn t_iget(this, n, a) { tneed(this, TK_INST); return CALLEE.d5 ? mkbig(this.d5) : mknum(fdiv(this.d5, 1000000)); }
+fn t_iadd(this, n, a) {
+  var sub = CALLEE.d5, v, t;
+  tneed(this, TK_INST); v = todur(a[0]).d1; if (v[2] || v[3] || v[4] || v[5]) rangeerr("only hours and smaller units can be added to an instant");
+  t = durns(v); return mkinst(this.d5 + (sub ? 0 - t : t), UNDEF);
+}
+fn t_iuntil(this, n, a) {
+  var since = CALLEE.d5, o;
+  tneed(this, TK_INST); o = toinst(a[0]); diffsettings(since, a[1], 2, 0, U_NS, U_SEC);
+  return fromint(idur(0, 0, 0, 0, rndto(o.d5 - this.d5, unitlen(seSmall) * seInc, seMode)), seLarge, since);
+}
+fn t_iround(this, n, a) {
+  tneed(this, TK_INST); roundopts(a[0], 2); inccheck(seInc, NSD / unitlen(seSmall), 1);
+  return mkinst(rndpos(this.d5, unitlen(seSmall) * seInc, seMode), UNDEF);
+}
+fn t_itostring(this, n, a) {
+  var o, d, m, u, z;
+  tneed(this, TK_INST); o = getopts(a[0]); d = digitsopt(o); m = modeopt(o, RM_TRUNC); u = unitopt(o, "smallestUnit"); z = o ? get(o, "timeZone") : UNDEF;
+  secprec(o, d, u); z = z == UNDEF ? 0 : tozone(z);
+  u = prDig; return inststring(nscheck(rndpos(this.d5, prInc, m)), z, u);
+}
+fn t_itozdt(this, n, a) { tneed(this, TK_INST); return mkzdt(this.d5, tozone(a[0]), C_ISO, UNDEF); }
+
+// ---- ZonedDateTime ----
+fn ctorzone(v) { var z; if (!isstr(v)) typeerr("time zone must be a string"); z = zoneof(v); if (!z) rangeerr(concat("Invalid time zone: ", v)); return z; }
+fn t_zctor(this, n, a) { var nt = NT, t, z; t_noctor(); t = nscheck(tobigint(a[0]).bigv); z = ctorzone(a[1]); return mkzdt(t, z, calid(a[2]), nt); }
+fn t_zfrom(this, n, a) { return tozdt(a[0], a[1]); }
+fn t_zcmp(this, n, a) { var x = tozdt(a[0], UNDEF), y = tozdt(a[1], UNDEF); return cmpint(x.d5, y.d5); }
+fn t_zequals(this, n, a) { var o; tneed(this, TK_ZDT); o = tozdt(a[0], UNDEF); return mkbool(this.d5 == o.d5 && this.d3 == o.d3 && tzeq(this.d4, o.d4)); }
+fn t_zwith(this, n, a) {
+  var f, r, c, ed, o, da, oo, off, z;
+  tneed(this, TK_ZDT); withbag(a[0]); c = this.d3; z = this.d4;
+  f = readfields(a[0], c, FB_DATE + FB_TIME + FB_OFF, 0, 1);
+  local(z, this.d5); merge(c, lED, f, lNS, 1);
+  off = f[2 + F_OFF] ? f[18 + F_OFF] : tzoff(z, this.d5);
+  o = getopts(a[1]); da = disambopt(o); oo = offsetopt(o, OF_PREFER); r = optidx(o, "overflow", "constrain|reject", 0);
+  ed = datefrom(c, f, r);
+  return mkzdt(interpret(ed, timefrom(f, r), OB_OPTION, off, z, da, oo, 0), z, c, UNDEF);
+}
+fn t_zadd(this, n, a) {
+  var sub = CALLEE.d5, v, r;
+  tneed(this, TK_ZDT); v = todur(a[0]).d1; if (sub) v = negvec(v); r = overflowopt(a[1]);
+  return mkzdt(addzdt(this.d5, this.d4, this.d3, toint_(v), r), this.d4, this.d3, UNDEF);
+}
+fn t_zuntil(this, n, a) {
+  var since = CALLEE.d5, o;
+  tneed(this, TK_ZDT); o = tozdt(a[0], UNDEF); unknown_calendar(this, o);
+  diffsettings(since, a[1], 3, 0, U_NS, U_HOUR);
+  if (seLarge > U_DAY) return fromint(idur(0, 0, 0, 0, rndto(o.d5 - this.d5, unitlen(seSmall) * seInc, seMode)), seLarge, since);
+  if (!tzeq(this.d4, o.d4)) rangeerr("the time zones differ");
+  if (this.d5 == o.d5) return fromint(idur(0, 0, 0, 0, 0), U_DAY, 0);
+  return fromint(diffzdtround(this.d5, o.d5, this.d4, this.d3, seLarge, seInc, seSmall, seMode), U_HOUR, since);
+}
+fn t_zround(this, n, a) {
+  var s, e, z = this.d4, t, k;
+  tneed(this, TK_ZDT); z = this.d4; roundopts(a[0], 3); if (seSmall < U_DAY) rangeerr("this unit is not allowed here"); dayround(seSmall, seInc);
+  if (seSmall == U_NS && seInc == 1) return mkzdt(this.d5, z, this.d3, UNDEF);
+  local(z, this.d5);
+  if (seSmall == U_DAY) {
+    s = tzstart(z, lED); e = tzstart(z, lED + 1);
+    return mkzdt(s + rndto(this.d5 - s, e - s, seMode), z, this.d3, UNDEF);
+  }
+  t = rndto(lNS, unitlen(seSmall) * seInc, seMode); k = t / NSD; s = tzoff(z, this.d5);
+  return mkzdt(interpret(lED + k, t - k * NSD, OB_OPTION, s, z, 0, OF_PREFER, 0), z, this.d3, UNDEF);
+}
+fn t_ztostring(this, n, a) {
+  var o, d, m, u, c, so, st;
+  tneed(this, TK_ZDT); o = getopts(a[0]); c = calopt(o); d = digitsopt(o); so = optidx(o, "offset", "auto|never", 0); m = modeopt(o, RM_TRUNC); u = unitopt(o, "smallestUnit");
+  st = optidx(o, "timeZoneName", "auto|never|critical", 0); secprec(o, d, u);
+  u = prDig; return zdtstring(this, nscheck(rndpos(this.d5, prInc, m)), u, c, st, so);
+}
+fn t_zstart(this, n, a) { tneed(this, TK_ZDT); local(this.d4, this.d5); return mkzdt(tzstart(this.d4, lED), this.d4, this.d3, UNDEF); }
+fn t_zwithtz(this, n, a) { tneed(this, TK_ZDT); return mkzdt(this.d5, tozone(a[0]), this.d3, UNDEF); }
+fn t_ztoinst(this, n, a) { tneed(this, TK_ZDT); return mkinst(this.d5, UNDEF); }
+fn t_ztodt(this, n, a) { tneed(this, TK_ZDT); local(this.d4, this.d5); return mkdt(lED, lNS, this.d3, UNDEF); }
+fn t_ztrans(this, n, a) {
+  var v = a[0], d, o, t, s;
+  tneed(this, TK_ZDT);
+  if (v == UNDEF) typeerr("a direction is required");
+  if (isstr(v)) d = segidx(v, "next|previous"); else { o = getopts(v); d = optidx(o, "direction", "next|previous", -1); }
+  if (d < 0) rangeerr("direction must be 'next' or 'previous'");
+  if (!this.d4.zidx) return NULL;
+  s = fdiv(this.d5, 1000000000);
+  t = d ? zoneprev(this.d4.zidx, s * 1000000000 == this.d5 ? s : s + 1) : zonenext(this.d4.zidx, s);
+  if (t == NOTRANS) return NULL;
+  t = t * 1000000000; if (iabs(t) > NSMAX) return NULL;
+  return mkzdt(t, this.d4, this.d3, UNDEF);
+}
+
+// ---- Duration ----
+fn t_durctor(this, n, a) { var nt = NT, v = newvec(), i; t_noctor(); for (i = 0; i < 10; i++) v[i + 2] = i < n ? a[i] == UNDEF ? 0 : integralarg(a[i]) : 0; return mkdur(v, nt); }
+fn t_durfrom(this, n, a) { var d = todur(a[0]); return d == a[0] ? mkdur(d.d1, UNDEF) : d; }
+fn t_durget(this, n, a) { var k = CALLEE.d5; tneed(this, TK_DUR); if (k == 10) return mkint(dursign(this.d1)); if (k == 11) return mkbool(dursign(this.d1) == 0); return mknum(this.d1[k + 2]); }
+fn t_durneg(this, n, a) { tneed(this, TK_DUR); return mkdur(CALLEE.d5 && dursign(this.d1) >= 0 ? this.d1 : negvec(this.d1), UNDEF); }
+fn t_durwith(this, n, a) { var v, i; tneed(this, TK_DUR); if (!isobj(a[0])) typeerr("expected an object"); v = newvec(); for (i = 2; i < 12; i++) v[i] = this.d1[i]; return mkdur(durbag(a[0], v), UNDEF); }
+fn t_duradd(this, n, a) {
+  var sub = CALLEE.d5, v, w, l, t;
+  tneed(this, TK_DUR); v = this.d1; w = todur(a[0]).d1; if (sub) w = negvec(w);
+  l = largeru(durlargest(v), durlargest(w)); if (l < U_DAY) rangeerr("adding years, months or weeks needs a starting point");
+  t = to24(v).itm + to24(w).itm;
+  if (iabs(t) >= 9007199254740992000000000) rangeerr("duration is out of range");
+  return fromint(idur(0, 0, 0, 0, t), l, 0);
+}
+fn t_durcmp(this, n, a) {
+  var x = todur(a[0]).d1, y = todur(a[1]).d1, r = relativeto(getopts(a[2])), i, same = 1, l1, l2, p, q;
+  for (i = 2; i < 12; i++) if (x[i] != y[i]) same = 0;
+  if (same) return 1;
+  l1 = durlargest(x); l2 = durlargest(y);
+  if (r == 2 && (l1 <= U_DAY || l2 <= U_DAY)) { p = addzdt(reZdt, reZone, reCal, toint_(x), 0); q = addzdt(reZdt, reZone, reCal, toint_(y), 0); return cmpint(p, q); }
+  if (l1 < U_DAY || l2 < U_DAY) {
+    if (r != 1) rangeerr("comparing years, months or weeks needs relativeTo");
+    p = caladd(reCal, reDate, x[2], x[3], x[4], 0, 0) - reDate + x[5]; q = caladd(reCal, reDate, y[2], y[3], y[4], 0, 0) - reDate + y[5];
+  } else { p = x[5]; q = y[5]; }
+  return cmpint(p * NSD + durns(x), q * NSD + durns(y));
+}
+fn t_durround(this, n, a) {
+  var v, o, l = -1, s, r = 0, inc = 1, m = RM_HEXPAND, el, i, t, ed, x;
+  tneed(this, TK_DUR); v = this.d1;
+  if (a[0] == UNDEF) typeerr("round needs options");
+  if (isstr(a[0])) { s = unitcheck(unitof(a[0]), 3, 0); }
+  else { o = getopts(a[0]); l = unitopt(o, "largestUnit"); r = relativeto(o); ed = reDate; x = reZdt; var c = reCal, z = reZone; inc = incopt(o); m = modeopt(o, RM_HEXPAND); s = unitopt(o, "smallestUnit"); unitcheck(s, 3, 0); }
+  if (l < 0 && s < 0) rangeerr("smallestUnit or largestUnit is required");
+  if (s < 0) s = U_NS;
+  el = durlargest(v); if (l < 0 || l == U_AUTO) l = largeru(el, s);
+  if (l > s) rangeerr("largestUnit must not be smaller than smallestUnit");
+  if (incmax(s)) inccheck(inc, incmax(s), 0);
+  if (inc > 1 && s <= U_DAY && l != s) rangeerr("roundingIncrement cannot be used with these units");
+  if (r == 2) {
+    t = addzdt(x, z, c, toint_(v), 0);
+    i = diffzdtround(x, t, z, c, l, inc, s, m);
+    return fromint(i, l <= U_DAY ? U_HOUR : l, 0);
+  }
+  if (r == 1) {
+    i = to24(v); t = i.itm; r = fdiv(t, NSD);
+    r = caladd(c, ed, v[2], v[3], v[4], r, 0); t = t - fdiv(t, NSD) * NSD;
+    return fromint(diffdtround(ed, 0, r, t, c, l, inc, s, m), l, 0);
+  }
+  if (el < U_DAY || l < U_DAY) rangeerr("rounding years, months or weeks needs relativeTo");
+  t = to24(v).itm;
+  if (s == U_DAY) i = idur(0, 0, 0, rndto(t, NSD * inc, m) / NSD, 0); else i = idur(0, 0, 0, 0, rndto(t, unitlen(s) * inc, m));
+  if (s == U_DAY) i.idy = tdiv(rndto(t, NSD * inc, m), NSD);
+  if (iabs(i.itm + i.idy * NSD) >= 9007199254740992000000000) rangeerr("duration is out of range");
+  return fromint(i, l, 0);
+}
+fn totaltime(t, u) { return ratio(t, unitlen(u)); }
+fn ratio(n, d) { return n % d == 0 ? mknum(tdiv(n, d)) : n < 0 ? numneg(mkratio(0 - n, d, 0)) : mkratio(n, d, 0); }
+fn t_durtotal(this, n, a) {
+  var v, o, r = 0, u, i, t, ed, x, c, z, e, k;
+  tneed(this, TK_DUR); v = this.d1;
+  if (a[0] == UNDEF) typeerr("total needs a unit");
+  if (isstr(a[0])) u = unitcheck(unitof(a[0]), 3, 0);
+  else { o = getopts(a[0]); r = relativeto(o); ed = reDate; x = reZdt; c = reCal; z = reZone; u = unitopt(o, "unit"); if (u < 0) rangeerr("unit is required"); unitcheck(u, 3, 0); }
+  if (r == 2) {
+    t = addzdt(x, z, c, toint_(v), 0);
+    if (u > U_DAY) return totaltime(t - x, u);
+    i = diffzdt(x, t, z, c, u); local(z, x); e = lED; k = lNS;
+    if (t == x) return 1;
+    nudgecal(t < x ? -1 : 1, i, x, t, e, k, z, c, 1, u, RM_TRUNC);
+    return ratio(nuNum, nuDen);
+  }
+  if (r == 1) {
+    i = to24(v); t = i.itm; e = caladd(c, ed, v[2], v[3], v[4], fdiv(t, NSD), 0); t = t - fdiv(t, NSD) * NSD;
+    if (e == ed && t == 0) return 1;
+    dtcheck(ed, 0); dtcheck(e, t);
+    i = diffdt(ed, 0, e, t, c, u);
+    if (u >= U_DAY) return totaltime(i.itm + i.idy * NSD, u);
+    nudgecal(e < ed ? -1 : 1, i, ed * NSD, e * NSD + t, ed, 0, 0, c, 1, u, RM_TRUNC);
+    return ratio(nuNum, nuDen);
+  }
+  if (durlargest(v) < U_DAY || u < U_DAY) rangeerr("a total of years, months or weeks needs relativeTo");
+  return totaltime(to24(v).itm, u);
+}
+fn t_durtostring(this, n, a) {
+  var o, d, m, u, v, i, l;
+  tneed(this, TK_DUR); v = this.d1; o = getopts(a[0]); d = digitsopt(o); m = modeopt(o, RM_TRUNC); u = unitopt(o, "smallestUnit");
+  if (u >= 0) { unitcheck(u, 2, 0); if (u == U_HOUR || u == U_MIN) rangeerr("smallestUnit must be second or smaller here"); }
+  precision(u, d); u = prDig;
+  if (prInc == 1) return durstring(v, u);
+  l = durlargest(v); i = toint_(v); i.itm = rndto(i.itm, prInc, m);
+  return durstring(fromint(i, largeru(l, U_SEC), 0).d1, u);
+}
+
+// ---- Temporal.Now ----
+fn nowns() { nowcalls++; if (nowcalls % 8 == 0) now++; return (EPOCH + now) * 1000000; }
+fn t_nowtz(this, n, a) { return "UTC"; }
+fn t_now(this, n, a) {
+  var k = CALLEE.d5, z, t;
+  if (k == TK_INST) return mkinst(nowns(), UNDEF);
+  z = a[0] == UNDEF ? mkzone("UTC", 0, 0) : tozone(a[0]); t = nowns();
+  if (k == TK_ZDT) return mkzdt(t, z, C_ISO, UNDEF);
+  local(z, t);
+  return k == TK_DATE ? mkdate(lED, C_ISO, UNDEF) : k == TK_TIME ? mktime(lNS, UNDEF) : mkdt(lED, lNS, C_ISO, UNDEF);
+}
+fn dp_toinst(this, n, a) { var v = thisdate(this); if (v == NAN) rangeerr("Invalid time value"); return mkinst(intval(v) * 1000000, UNDEF); }
+
+fn tdef(o, name, id, n, kind, v) { var f = def(o, name, id, n); f.d4 = kind; f.d5 = v; return f; }
+fn tgetter(p, name, id, kind, v) { var f; defget(p, name, id); f = find(p, name)[1].getter; f.d4 = kind; f.d5 = v; }
+fn tclass(o, name, id, n, kind) {
+  var p = newplain(), c;
+  (&TEMP0)[kind] = p;
+  c = mknative(id, name, n); c.d3 = 1; addprop(c, "prototype", p, 0); addprop(p, "constructor", c, 5); addprop(o, name, c, 5);
+  tag(p, flat(concat("Temporal.", name)));
+  tdef(p, "toJSON", &t_tojson, 0, kind, 0); tdef(p, "toLocaleString", &t_tojson, 0, kind, 0); def(p, "valueOf", &t_valueof, 0);
+  return c;
+}
+fn dategets(p, k, day, week) {
+  tgetter(p, "calendarId", &t_get, k, G_CAL); tgetter(p, "monthCode", &t_get, k, G_MCODE);
+  if (day) tgetter(p, "day", &t_get, k, G_DAY);
+  if (k == TK_MD) return 0;
+  tgetter(p, "era", &t_get, k, G_ERA); tgetter(p, "eraYear", &t_get, k, G_ERAY); tgetter(p, "year", &t_get, k, G_YEAR); tgetter(p, "month", &t_get, k, G_MONTH);
+  tgetter(p, "daysInMonth", &t_get, k, G_DIM); tgetter(p, "daysInYear", &t_get, k, G_DIY); tgetter(p, "monthsInYear", &t_get, k, G_MIY); tgetter(p, "inLeapYear", &t_get, k, G_LEAP);
+  if (!week) return 0;
+  tgetter(p, "dayOfWeek", &t_get, k, G_DOW); tgetter(p, "dayOfYear", &t_get, k, G_DOY); tgetter(p, "weekOfYear", &t_get, k, G_WOY); tgetter(p, "yearOfWeek", &t_get, k, G_YOW); tgetter(p, "daysInWeek", &t_get, k, G_DIW);
+}
+fn timegets(p, k) { tgetter(p, "hour", &t_get, k, G_HOUR); tgetter(p, "minute", &t_get, k, G_MIN); tgetter(p, "second", &t_get, k, G_SEC); tgetter(p, "millisecond", &t_get, k, G_MS); tgetter(p, "microsecond", &t_get, k, G_US); tgetter(p, "nanosecond", &t_get, k, G_NS); }
+fn initsharedtemporal(p, k, add, until, round, str) {
+  if (add) { tdef(p, "add", add, 1, k, 0); tdef(p, "subtract", add, 1, k, 1); }
+  if (until) { tdef(p, "until", until, 1, k, 0); tdef(p, "since", until, 1, k, 1); }
+  if (round) def(p, "round", round, 1);
+  def(p, "toString", str, 0);
+}
+fn inittemporal() {
+  var o = newplain(), c, p, i, w;
+  addprop(globalobj, "Temporal", o, 5); tag(o, "Temporal");
+  c = tclass(o, "Instant", &t_ictor, 1, TK_INST); p = tproto(TK_INST);
+  def(c, "from", &t_ifrom, 1); def(c, "fromEpochMilliseconds", &t_ims, 1); def(c, "fromEpochNanoseconds", &t_ins, 1); def(c, "compare", &t_icmp, 2);
+  tgetter(p, "epochMilliseconds", &t_iget, TK_INST, 0); tgetter(p, "epochNanoseconds", &t_iget, TK_INST, 1);
+  initsharedtemporal(p, TK_INST, &t_iadd, &t_iuntil, &t_iround, &t_itostring); def(p, "equals", &t_iequals, 1); def(p, "toZonedDateTimeISO", &t_itozdt, 1);
+  c = tclass(o, "PlainDateTime", &t_dtctor, 3, TK_DT); p = tproto(TK_DT);
+  def(c, "from", &t_dtfrom, 1); def(c, "compare", &t_dtcmp, 2); dategets(p, TK_DT, 1, 1); timegets(p, TK_DT);
+  initsharedtemporal(p, TK_DT, &t_dtadd, &t_dtuntil, &t_dtround, &t_dttostring); def(p, "equals", &t_dtequals, 1); def(p, "with", &t_dtwith, 1); tdef(p, "withPlainTime", &t_withtime, 0, TK_DT, 0);
+  tdef(p, "withCalendar", &t_withcal, 1, TK_DT, 0); def(p, "toZonedDateTime", &t_dttozdt, 1); tdef(p, "toPlainDate", &t_todate, 0, TK_DT, 0); tdef(p, "toPlainTime", &t_totime, 0, TK_DT, 0);
+  c = tclass(o, "PlainDate", &t_dctor, 3, TK_DATE); p = tproto(TK_DATE);
+  def(c, "from", &t_dfrom, 1); def(c, "compare", &t_dcmp, 2); dategets(p, TK_DATE, 1, 1);
+  initsharedtemporal(p, TK_DATE, &t_dadd, &t_duntil, 0, &t_dtostring); def(p, "equals", &t_dequals, 1); def(p, "with", &t_dwith, 1); tdef(p, "withCalendar", &t_withcal, 1, TK_DATE, 0);
+  def(p, "toPlainDateTime", &t_dtodt, 0); tdef(p, "toPlainYearMonth", &t_dtoym, 0, TK_DATE, 0); tdef(p, "toPlainMonthDay", &t_dtomd, 0, TK_DATE, 0); def(p, "toZonedDateTime", &t_dtozdt, 1);
+  c = tclass(o, "PlainTime", &t_tctor, 0, TK_TIME); p = tproto(TK_TIME);
+  def(c, "from", &t_tfrom, 1); def(c, "compare", &t_tcmp, 2); timegets(p, TK_TIME);
+  initsharedtemporal(p, TK_TIME, &t_tadd, &t_tuntil, &t_tround, &t_ttostring); def(p, "equals", &t_tequals, 1); def(p, "with", &t_twith, 1);
+  c = tclass(o, "PlainYearMonth", &t_ymctor, 2, TK_YM); p = tproto(TK_YM);
+  def(c, "from", &t_ymfrom, 1); def(c, "compare", &t_ymcmp, 2); dategets(p, TK_YM, 0, 0);
+  initsharedtemporal(p, TK_YM, &t_ymadd, &t_ymuntil, 0, &t_ymtostring); def(p, "equals", &t_ymequals, 1); def(p, "with", &t_ymwith, 1); def(p, "toPlainDate", &t_ymtodate, 1);
+  c = tclass(o, "PlainMonthDay", &t_mdctor, 2, TK_MD); p = tproto(TK_MD);
+  def(c, "from", &t_mdfrom, 1); dategets(p, TK_MD, 1, 0); initsharedtemporal(p, TK_MD, 0, 0, 0, &t_mdtostring); def(p, "equals", &t_mdequals, 1); def(p, "with", &t_mdwith, 1); def(p, "toPlainDate", &t_mdtodate, 1);
+  c = tclass(o, "ZonedDateTime", &t_zctor, 2, TK_ZDT); p = tproto(TK_ZDT);
+  def(c, "from", &t_zfrom, 1); def(c, "compare", &t_zcmp, 2); dategets(p, TK_ZDT, 1, 1); timegets(p, TK_ZDT);
+  tgetter(p, "timeZoneId", &t_get, TK_ZDT, G_TZ); tgetter(p, "epochMilliseconds", &t_get, TK_ZDT, G_EMS); tgetter(p, "epochNanoseconds", &t_get, TK_ZDT, G_ENS); tgetter(p, "hoursInDay", &t_get, TK_ZDT, G_HID); tgetter(p, "offsetNanoseconds", &t_get, TK_ZDT, G_OFFNS); tgetter(p, "offset", &t_get, TK_ZDT, G_OFF);
+  initsharedtemporal(p, TK_ZDT, &t_zadd, &t_zuntil, &t_zround, &t_ztostring); def(p, "equals", &t_zequals, 1); def(p, "with", &t_zwith, 1); tdef(p, "withPlainTime", &t_withtime, 0, TK_ZDT, 0); tdef(p, "withCalendar", &t_withcal, 1, TK_ZDT, 0);
+  def(p, "withTimeZone", &t_zwithtz, 1); def(p, "startOfDay", &t_zstart, 0); def(p, "getTimeZoneTransition", &t_ztrans, 1); def(p, "toInstant", &t_ztoinst, 0); tdef(p, "toPlainDate", &t_todate, 0, TK_ZDT, 0); tdef(p, "toPlainTime", &t_totime, 0, TK_ZDT, 0); def(p, "toPlainDateTime", &t_ztodt, 0);
+  c = tclass(o, "Duration", &t_durctor, 0, TK_DUR); p = tproto(TK_DUR);
+  def(c, "from", &t_durfrom, 1); def(c, "compare", &t_durcmp, 2);
+  for (i = 0; i < 10; i++) tgetter(p, dfname(i), &t_durget, TK_DUR, i);
+  tgetter(p, "sign", &t_durget, TK_DUR, 10); tgetter(p, "blank", &t_durget, TK_DUR, 11);
+  initsharedtemporal(p, TK_DUR, &t_duradd, 0, &t_durround, &t_durtostring); def(p, "with", &t_durwith, 1); tdef(p, "negated", &t_durneg, 0, TK_DUR, 0); tdef(p, "abs", &t_durneg, 0, TK_DUR, 1); def(p, "total", &t_durtotal, 1);
+  w = newplain(); addprop(o, "Now", w, 5); tag(w, "Temporal.Now");
+  def(w, "timeZoneId", &t_nowtz, 0); tdef(w, "instant", &t_now, 0, 0, TK_INST); tdef(w, "plainDateTimeISO", &t_now, 0, 0, TK_DT); tdef(w, "plainDateISO", &t_now, 0, 0, TK_DATE); tdef(w, "plainTimeISO", &t_now, 0, 0, TK_TIME); tdef(w, "zonedDateTimeISO", &t_now, 0, 0, TK_ZDT);
+  def(DateProto, "toTemporalInstant", &dp_toinst, 0);
+}

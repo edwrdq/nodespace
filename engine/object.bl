@@ -25,7 +25,7 @@ var REALM0, ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, Bo
     WeakMapProto, WeakSetProto, WeakRefProto, FinRegProto, MapIteratorProto, SetIteratorProto, TAP0, TAP1,
     TAP2, TAP3, TAP4, TAP5, TAP6, TAP7, TAP8, TAP9,
     TAP10, TAP11, TAC0, TAC1, TAC2, TAC3, TAC4, TAC5,
-    TAC6, TAC7, TAC8, TAC9, TAC10, TAC11, REALM1;
+    TAC6, TAC7, TAC8, TAC9, TAC10, TAC11, TEMP0, TEMP1, TEMP2, TEMP3, TEMP4, TEMP5, TEMP6, TEMP7, REALM1;
 macro taproto(k) = (&TAP0)[k];
 macro tactor(k) = (&TAC0)[k];
 var realm;
