@@ -117,7 +117,7 @@ fn tavalid(o, i) { return i >= 0 && i < talen(o); }
 fn taget(o, i) { var k = o.d3; return readval(o.d0.d0 + 2 + o.d1 + i * tasize(k), k, 1); }
 fn taput(o, i, v) { v = convval(o.d3, v); if (tavalid(o, i)) if (!o.d0.d4) writeval(o.d0.d0 + 2 + o.d1 + i * tasize(o.d3), o.d3, v, 1); }
 fn talengthtracking(o) { return o.d2 < 0 || (o.d0.d3 >= 0 && ty(o.d0) == T_ABUF); }
-fn tacheck(o) { if (ty0(o) != T_TYPED) typeerr("this is not a typed array"); if (taoob(o)) typeerr("Cannot perform the operation on a detached or out of bounds ArrayBuffer"); return o; }
+fn tacheck(o) { if (ty0(o) != T_TYPED) typeerr("this is not a typed array."); if (taoob(o)) typeerr("Cannot perform the operation on a detached or out of bounds ArrayBuffer"); return o; }
 fn tacheckw(o) { tacheck(o); if (o.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); return o; }
 
 // ---- ArrayBuffer ----
@@ -131,7 +131,7 @@ fn abufctor(a, t, dflt) {
   var n, m = -1, o;
   if (NT == UNDEF) typeerr("Constructor ArrayBuffer requires 'new'");
   o = NT;
-  n = toindex(a[0]);
+  n = toindexm(a[0], "Invalid array buffer length");
   if (isobj(a[1])) { m = get(a[1], "maxByteLength"); m = m == UNDEF ? -1 : toindex(m); }
   if (m >= 0 && n > m) rangeerr("Invalid array buffer max length");
   o = protofrom(o, dflt);
@@ -140,7 +140,7 @@ fn abufctor(a, t, dflt) {
 fn ab_ctor(this, n, a) { return abufctor(a, T_ABUF, ABufProto); }
 fn sab_ctor(this, n, a) { return abufctor(a, T_SABUF, SABufProto); }
 fn ab_isview(this, n, a) { return mkbool(ty0(a[0]) == T_TYPED || ty0(a[0]) == T_DATAVIEW); }
-fn ab_need(v) { return needty(v, T_ABUF, "ArrayBuffer.prototype method"); }
+fn ab_need(v) { if (ty0(v) != T_ABUF) badthis(v); return v; }
 fn ab_live(b) { if (b.d2) typeerr("Cannot perform the operation on a detached ArrayBuffer"); return b; }
 fn ab_len(this, n, a) { ab_need(this); return mkint(this.d2 ? 0 : this.d1); }
 fn ab_max(this, n, a) { ab_need(this); return mkint(this.d2 ? 0 : this.d3 >= 0 ? this.d3 : this.d1); }
@@ -185,7 +185,7 @@ fn transfer(this, a, mode) {
 fn ab_transfer(this, n, a) { return transfer(this, a, 0); }
 fn ab_transferfixed(this, n, a) { return transfer(this, a, 1); }
 fn ab_transferimm(this, n, a) { return transfer(this, a, 2); }
-fn sab_need(v) { return needty(v, T_SABUF, "SharedArrayBuffer.prototype method"); }
+fn sab_need(v) { if (ty0(v) != T_SABUF) badthis(v); return v; }
 fn sab_len(this, n, a) { sab_need(this); return mkint(this.d1); }
 fn sab_max(this, n, a) { sab_need(this); return mkint(this.d3 >= 0 ? this.d3 : this.d1); }
 fn sab_growable(this, n, a) { sab_need(this); return mkbool(this.d3 >= 0); }
@@ -199,17 +199,17 @@ fn ta_abstract(this, n, a) { typeerr("Abstract class TypedArray not directly con
 fn ta_ctor(this, n, a) {
   var k = CALLEE.d4, pr, v = a[0], o, l, i, off, len, b, sz = tasize(k), f;
   if (NT == UNDEF) typeerr(concat("Constructor ", concat(taname(k), " requires 'new'")));
-  if (!isobj(v)) { len = toindex(v); pr = protofrom(NT, taproto(k)); return newtyped(k, pr, len); }
+  if (!isobj(v)) { len = toindexm(v, concat("Invalid typed array length: ", describe(v))); pr = protofrom(NT, taproto(k)); return newtyped(k, pr, len); }
   pr = protofrom(NT, taproto(k));
   if (ty(v) == T_ABUF || ty(v) == T_SABUF) {
     off = toindex(a[1]);
-    if (off % sz) rangeerr("start offset of typed array should be a multiple of the element size");
+    if (off % sz) rangeerr(cat3(cat3("start offset of ", taname(k), " should be a multiple of "), inttostr(sz, 10), ""));
     len = a[2] == UNDEF ? -1 : toindex(a[2]);
     if (ty(v) == T_ABUF) ab_live(v);
     if (len < 0) {
-      if (v.d3 >= 0) { if (off > v.d1) rangeerr("Start offset is outside the bounds of the buffer"); return mktyped(k, pr, v, off, -1); }
-      if (v.d1 % sz) rangeerr("byte length of typed array should be a multiple of the element size");
-      if (off > v.d1) rangeerr("Start offset is outside the bounds of the buffer");
+      if (v.d3 >= 0) { if (off > v.d1) rangeerr(cat3("Start offset ", inttostr(off, 10), " is outside the bounds of the buffer")); return mktyped(k, pr, v, off, -1); }
+      if (v.d1 % sz) rangeerr(cat3(cat3("byte length of ", taname(k), " should be a multiple of "), inttostr(sz, 10), ""));
+      if (off > v.d1) rangeerr(cat3("Start offset ", inttostr(off, 10), " is outside the bounds of the buffer"));
       return mktyped(k, pr, v, off, (v.d1 - off) / sz);
     }
     if (off + len * sz > v.d1) rangeerr("Invalid typed array length");
@@ -258,10 +258,10 @@ fn ta_from(this, n, a) {
   for (i = 0; i < len; i++) { v = get(p, ikey(i)); if (f != UNDEF) v = call2(f, a[2], v, mkint(i)); put(o, ikey(i), v); }
   return o;
 }
-fn ta_buffer(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return this.d0; }
-fn ta_bytelen(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return mkint(talen(this) * tasize(this.d3)); }
-fn ta_byteoff(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return mkint(taoob(this) ? 0 : this.d1); }
-fn ta_length(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return mkint(talen(this)); }
+fn ta_buffer(this, n, a) { if (ty0(this) != T_TYPED) badthis(this); return this.d0; }
+fn ta_bytelen(this, n, a) { if (ty0(this) != T_TYPED) badthis(this); return mkint(talen(this) * tasize(this.d3)); }
+fn ta_byteoff(this, n, a) { if (ty0(this) != T_TYPED) badthis(this); return mkint(taoob(this) ? 0 : this.d1); }
+fn ta_length(this, n, a) { if (ty0(this) != T_TYPED) badthis(this); return mkint(talen(this)); }
 fn ta_tag(this, n, a) { return ty0(this) == T_TYPED ? taname(this.d3) : UNDEF; }
 fn ta_at(this, n, a) { var len, i; tacheck(this); len = talen(this); i = toint(a[0]); if (i < 0) i += len; return i < 0 || i >= len ? UNDEF : get(this, mkint(i)); }
 fn ta_copywithin(this, n, a) {
@@ -322,7 +322,7 @@ fn tareduce(o, n, a, right) {
 fn ta_reverse(this, n, a) { var i, j, x, len; tacheckw(this); len = talen(this); for (i = 0; i < len / 2; i++) { j = len - 1 - i; x = taget(this, i); taput(this, i, taget(this, j)); taput(this, j, x); } return this; }
 fn ta_set(this, n, a) {
   var off, s, len, i, tl, l;
-  if (ty0(this) != T_TYPED) typeerr("this is not a typed array");
+  if (ty0(this) != T_TYPED) typeerr("this is not a typed array.");
   if (this.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer");
   off = toint(a[1]); if (off < 0) rangeerr("offset is out of bounds");
   s = a[0];
@@ -361,7 +361,7 @@ fn ta_sort(this, n, a) {
 }
 fn ta_subarray(this, n, a) {
   var len, i, e, c, k, o;
-  if (ty0(this) != T_TYPED) typeerr("this is not a typed array");
+  if (ty0(this) != T_TYPED) typeerr("this is not a typed array.");
   len = talen(this); i = relindex(a[0], len, 0); e = relindex(a[1], len, len); k = e > i ? e - i : 0;
   c = speciesctor(this, tactor(this.d3));
   sp[0] = c; sp[1] = UNDEF; sp[2] = this.d0; sp[3] = mkint(this.d1 + i * tasize(this.d3)); sp[4] = mkint(k); sp += 5;
@@ -474,7 +474,7 @@ fn dv_ctor(this, n, a) {
   if (NT == UNDEF) typeerr("Constructor DataView requires 'new'");
   if (ty0(b) != T_ABUF && ty0(b) != T_SABUF) typeerr("First argument to DataView constructor must be an ArrayBuffer");
   off = toindex(a[1]); if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
-  if (off > b.d1) rangeerr("Start offset is outside the bounds of the buffer");
+  if (off > b.d1) rangeerr(cat3("Start offset ", inttostr(off, 10), " is outside the bounds of the buffer"));
   if (a[2] == UNDEF) len = b.d3 >= 0 ? -1 : b.d1 - off; else { bl = b.d1; len = toindex(a[2]); if (off + len > bl) rangeerr("Invalid DataView length"); }
   pr = protofrom(NT, DataViewProto);
   if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
@@ -482,7 +482,7 @@ fn dv_ctor(this, n, a) {
   o = newobj(T_DATAVIEW, pr, 12); o.d0 = b; o.d1 = off; o.d2 = len;
   return o;
 }
-fn dv_need(v) { if (ty0(v) != T_DATAVIEW) typeerr("this is not a DataView"); return v; }
+fn dv_need(v) { if (ty0(v) != T_DATAVIEW) badthis(v); return v; }
 fn dv_live(v) { if (taoob(v)) typeerr("DataView is detached or out of bounds"); return v.d2 >= 0 ? v.d2 : v.d0.d1 - v.d1; }
 fn dv_buffer(this, n, a) { return dv_need(this).d0; }
 fn dv_bytelen(this, n, a) { dv_need(this); return taoob(this) ? 1 : mkint(dv_live(this)); }
@@ -497,7 +497,7 @@ fn concat2(a, b) { return atomize(flat(concat(a, b))); }
 // ---- Atomics ----
 fn atcheck(o, wait) {
   var k;
-  if (ty0(o) != T_TYPED) typeerr("[object Object] is not an integer typed array.");
+  if (ty0(o) != T_TYPED) typeerr(concat(describe(o), " is not an integer typed array."));
   k = o.d3;
   if (wait ? k != TA_I32 && k != TA_BI : k == TA_U8C || k >= TA_F16) typeerr("[object Array] is not an integer typed array.");
   tacheck(o);

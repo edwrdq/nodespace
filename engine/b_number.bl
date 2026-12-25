@@ -6,7 +6,7 @@ fn n_ctor(this, n, a) {
   o = newobj(T_NUMO, protofrom(nt, NumberProto), 8); o.d0 = v;
   return o;
 }
-fn thisnum(v) { if (isint(v)) return v; if (ty(v) == T_FLOAT) return v; if (ty(v) == T_NUMO) return v.d0; typeerr("Number.prototype method requires that 'this' be a Number"); }
+fn thisnum(v) { if (isint(v)) return v; if (ty(v) == T_FLOAT) return v; if (ty(v) == T_NUMO) return v.d0; wrongthis("Number"); }
 macro isnum(v) = isint(v) || ty(v) == T_FLOAT;
 macro finite(v) = isint(v) || (ty(v) == T_FLOAT && v != NAN && v != INF && v != NINF);
 fn n_isfinite(this, n, a) { return mkbool(finite(a[0])); }
@@ -135,12 +135,12 @@ fn bi_ctor(this, n, a) {
   if (isnum(v)) { if (!isintegral(v)) rangeerr(cat3("The number ", tostring(v), " cannot be converted to a BigInt because it is not an integer")); return mkbig(trunc(v)); }
   return tobigint(v);
 }
-fn thisbig(v) { if (ty0(v) == T_BIGINT) return v; if (ty0(v) == T_BIGO) return v.d0; typeerr("not a BigInt"); }
+fn thisbig(v) { if (ty0(v) == T_BIGINT) return v; if (ty0(v) == T_BIGO) return v.d0; wrongthis("BigInt"); }
 fn bi_valueof(this, n, a) { return thisbig(this); }
 fn bi_tostring(this, n, a) { var v = thisbig(this), r = a[0] == UNDEF ? 10 : toint(a[0]); if (r < 2 || r > 36) rangeerr("toString() radix must be between 2 and 36"); return inttostr(v.bigv, r); }
-fn bi_asuint(this, n, a) { var k = toindex(a[0]), v = tobigint(a[1]).bigv; if (k == 0) return mkbig(0); if (v >= 0 && bitlen(v) <= k) return mkbig(v); if (k > 100000000) rangeerr("Maximum BigInt size exceeded"); return mkbig(fmodi(v, p2(k))); }
+fn bi_asuint(this, n, a) { var k = toindexm(a[0], "Invalid value: not (convertible to) a safe integer"), v = tobigint(a[1]).bigv; if (k == 0) return mkbig(0); if (v >= 0 && bitlen(v) <= k) return mkbig(v); if (k > 100000000) rangeerr("Maximum BigInt size exceeded"); return mkbig(fmodi(v, p2(k))); }
 fn bi_asint(this, n, a) {
-  var k = toindex(a[0]), v = tobigint(a[1]).bigv, m;
+  var k = toindexm(a[0], "Invalid value: not (convertible to) a safe integer"), v = tobigint(a[1]).bigv, m;
   if (k == 0) return mkbig(0);
   if (bitlen(iabs(v)) < k) return mkbig(v);
   if (k > 100000000) rangeerr("Maximum BigInt size exceeded");

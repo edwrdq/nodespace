@@ -1,7 +1,7 @@
 // String.
 
 
-fn thisstr(v) { if (nullish(v)) typeerr("String.prototype method called on null or undefined"); return tostring(v); }
+fn thisstr(v) { if (nullish(v)) nothis(); return tostring(v); }
 fn st_ctor(this, n, a) {
   var s, o, nt = NT;
   if (n == 0) s = "";
@@ -14,7 +14,7 @@ fn st_ctor(this, n, a) {
 fn st_fromcc(this, n, a) { var s, i; if (n == 1) return charstr(touint32(tonumber(a[0])) % 65536); s = newstr(n); for (i = 0; i < n; i++) s[i + 4] = touint32(tonumber(a[i])) % 65536; return s; }
 fn st_fromcp(this, n, a) {
   var b = list(), i, v;
-  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (!isintegral(v)) rangeerr(concat("Invalid code point ", tostring(a[i]))); v = trunc(v); if (v < 0 || v > 0x10FFFF) rangeerr(concat("Invalid code point ", tostring(a[i]))); pushcp(b, v); }
+  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (!isintegral(v)) rangeerr(concat("Invalid code point ", tostring(v))); v = trunc(v); if (v < 0 || v > 0x10FFFF) rangeerr(concat("Invalid code point ", tostring(a[i]))); pushcp(b, v); }
   return bufstr(b);
 }
 fn st_raw(this, n, a) {
@@ -22,7 +22,7 @@ fn st_raw(this, n, a) {
   for (i = 0; i < len; i++) { bufs(b, tostring(get(r, ikey(i)))); if (i + 1 < len) if (i + 1 < n) bufs(b, tostring(a[i + 1])); }
   return bufstr(b);
 }
-fn thisstrv(v) { if (isstr(v)) return v; if (ty0(v) == T_STRO) return v.d0; typeerr("String.prototype.valueOf requires that 'this' be a String"); }
+fn thisstrv(v) { if (isstr(v)) return v; if (ty0(v) == T_STRO) return v.d0; wrongthis("String"); }
 fn sp2_valueof(this, n, a) { return thisstrv(this); }
 fn sp2_at(this, n, a) { var s = thisstr(this), i = toint(a[0]); if (i < 0) i += s.slen; return i < 0 || i >= s.slen ? UNDEF : charstr(flat(s)[i + 4]); }
 fn sp2_charat(this, n, a) { var s = thisstr(this), i = toint(a[0]); return i < 0 || i >= s.slen ? "" : charstr(flat(s)[i + 4]); }
@@ -99,7 +99,7 @@ fn sp2_normalize(this, n, a) {
 }
 // methods that hand over to a symbol method of their argument
 fn symcall(v, sym) { var f; if (nullish(v) || !isobj(v)) return 0; f = get(v, sym); if (nullish(f)) return 0; callcheck(f); return f; }
-fn needthis(this) { if (nullish(this)) typeerr("String.prototype method called on null or undefined"); }
+fn needthis(this) { if (nullish(this)) nothis(); }
 fn viaregexp(this, v, sym, flags) {
   var s = tostring(this), r = newregexp(v == UNDEF ? "" : tostring(v), flags, RegExpProto);
   return call1(get(r, sym), r, s);

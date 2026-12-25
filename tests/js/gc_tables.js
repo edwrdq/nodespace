@@ -2,7 +2,8 @@
 const early = [/\p{Lu}/u.test('É'), /(\w)(\w)/.exec('ab')[2], new Intl.Segmenter('en').segment('e\u0301x')[Symbol.iterator]().next().value.segment.length];
 new Function('é1', 'return \\u6262');
 let keep = 0;
-for (let i = 0; i < 900000; i++) keep += [i, { i }, 'x' + i].length;
+for (let i = 0; i < 10000; i++) keep += new Array(1000).fill(i).length;
+for (let i = 0; i < 100000; i++) keep += [i, { i }, 'x' + i].length;
 const a = [];
 for (let i = 0; i < 2000; i++) a.push({ v: [i, i + 1, i + 2, i + 3, i + 4, i + 5] });
 let bad = 0;

@@ -24,7 +24,8 @@ fn civil(t) {
   dt[3] = r / 3600000; dt[4] = r / 60000 % 60; dt[5] = r / 1000 % 60; dt[6] = r % 1000;
 }
 fn timeclip(t) { return t > 8640000000000000 || t < -8640000000000000 ? NAN : mkint(t); }
-fn thisdate(v) { if (ty0(v) != T_DATE) typeerr("this is not a Date object."); return v.d0; }
+fn baddate(v) { var n = flat(CALLEE.d1); if (n == "valueOf" || (n != "getYear" && n[4] == 'g')) typeerr("this is not a Date object."); badthis(v); }
+fn thisdate(v) { if (ty0(v) != T_DATE) baddate(v); return v.d0; }
 fn pad(b, n, w) { var s = flat(inttostr(n, 10)), i; for (i = s.slen; i < w; i++) push(b, '0'); bufs(b, s); }
 fn name3(t, i) { return substr(t, i * 3, i * 3 + 3); }
 fn dayname(i) { return name3("SunMonTueWedThuFriSat", i); }
@@ -267,7 +268,7 @@ fn dp_setyear(this, n, a) {
 }
 fn dp_toprim(this, n, a) {
   var h = a[0], i, f, r;
-  needobj(this, "Date.prototype[Symbol.toPrimitive]");
+  if (!isobj(this)) typeerr(concat("Method Date.prototype [ @@toPrimitive ] called on incompatible receiver ", describe(this)));
   if (!isstr(h)) typeerr("Invalid hint");
   h = streq(h, "number") ? 1 : streq(h, "string") || streq(h, "default") ? 2 : 0;
   if (!h) typeerr("Invalid hint");

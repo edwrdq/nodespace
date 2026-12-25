@@ -470,7 +470,7 @@ hot fn setprop(o, k, v, recv) {
 fn lendesc(v) { var d = newdesc(v, 0); d.dmask = 0; return d; }
 hot fn put(o, k, v) {
   // o[k] = v, throwing on failure
-  if (!setprop(isobj(o) ? o : protoof(o), k, v, o)) typeerr(concat("Cannot assign to read only property '", concat(keystr(k), concat("' of object '", concat(objtag(o), "'")))));
+  if (!setprop(isobj(o) ? o : protoof(o), k, v, o)) cantset(o, k);
 }
 fn objtag(o) { if (isobj(o)) return concat(ty(o) == T_ARRAY ? "[object Array]" : "#<Object>", ""); return tostring(o); }
 fn delete(o, k) {
@@ -591,7 +591,7 @@ fn toprimitive(v, hint) {
   if (ty(v) < T_OBJ) return v;
   f = get(v, SYM_TOPRIMITIVE);
   if (f != UNDEF && f != NULL) {
-    if (!callable(f)) typeerr("Symbol.toPrimitive is not a function");
+    if (!callable(f)) notcallable(f);
     r = call1(f, v, hint == 0 ? "default" : hint == 1 ? "number" : "string");
     if (isobj(r)) typeerr("Cannot convert object to primitive value");
     return r;
@@ -680,7 +680,8 @@ fn toint(v) {
   return v > P2[60] ? P2[60] : v < 0 - P2[60] ? 0 - P2[60] : v;
 }
 fn tolength(v) { var n = toint(v); return n < 0 ? 0 : n > MAXSAFE - 1 ? MAXSAFE - 1 : n; }
-fn toindex(v) { if (v == UNDEF) return 0; var n = toint(v); if (n < 0 || n > MAXSAFE - 1) rangeerr("Invalid index"); return n; }
+fn toindexm(v, msg) { if (v == UNDEF) return 0; var n = toint(v); if (n < 0 || n > MAXSAFE - 1) rangeerr(msg); return n; }
+fn toindex(v) { return toindexm(v, "Invalid index"); }
 // relative index as used by slice, at, fill...: clamps to 0..len
 fn relindex(v, len, dflt) { if (v == UNDEF) return dflt; var n = toint(v); if (n < 0) { n += len; return n < 0 ? 0 : n; } return n > len ? len : n; }
 fn lengthof(o) { if (ty(o) == T_ARRAY) return o.d1; return tolength(get(o, "length")); }
@@ -761,8 +762,8 @@ fn tobigint(v) {
   switch (isint(v) ? T_FLOAT : ty(v)) {
     case T_BIGINT: return v;
     case T_BOOL: return mkbig(v == TRUE);
-    case T_STR, T_ROPE: o = v; v = strtobig(v); if (!v) synerr(cat3("Cannot convert ", o, " to a BigInt")); return v;
-    default: typeerr(cat3("Cannot convert ", describe(v), " to a BigInt"));
+    case T_STR, T_ROPE: o = v; v = strtobig(v); if (!v) synerr(cat3("Cannot convert ", cut1000(o), " to a BigInt")); return v;
+    default: typeerr(cat3("Cannot convert ", cut1000(describe(v)), " to a BigInt"));
   }
 }
 // a < b: 1, 0, or 2 when undefined; operands are already primitive
@@ -811,7 +812,7 @@ fn ordinst(v, f) {
   if (ty(f) == T_BOUND) return instanceof(v, f.d0);
   if (!isobj(v)) return 0;
   p = get(f, "prototype");
-  if (!isobj(p)) typeerr("Function has non-object prototype in instanceof check");
+  if (!isobj(p)) typeerr(cat3("Function has non-object prototype '", describe(p), "' in instanceof check"));
   while (1) { v = getproto(v); if (v == NULL) return 0; if (v == p) return 1; }
 }
 fn isarray(v) {
@@ -826,7 +827,7 @@ fn trap(o, name) {
   if (!o.d1) typeerr(concat("Cannot perform '", concat(name, "' on a proxy that has been revoked")));
   var f = get(o.d1, name);
   if (f == NULL || f == UNDEF) return 0;
-  if (!callable(f)) typeerr(concat(name, " trap is not a function"));
+  if (!callable(f)) typeerr(cat3(cat3(valsite2(f), " returned for property '", name), "' of object '", concat(describe(o.d1), "' is not a function")));
   return f;
 }
 fn proxyerr(name) { typeerr(concat("'", concat(name, "' on proxy: trap violated an invariant"))); }
@@ -837,8 +838,8 @@ fn proxyget(o, k, recv) {
   r = call3(f, hd, tg, keyval(k), recv);
   d = getown(tg, k);
   if (d) if (d.dflags < 4) {
-    if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, r)) proxyerr("get"); }
-    else if (isaccessor(d)) if (d.dget == UNDEF && r != UNDEF) proxyerr("get");
+    if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, r)) typeerr(cat3(cat3("'get' on proxy: property '", keystr(k), "' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value (expected '"), describe(d.dval), cat3("' but got '", describe(r), "')"))); }
+    else if (isaccessor(d)) if (d.dget == UNDEF && r != UNDEF) typeerr(cat3(cat3("'get' on proxy: property '", keystr(k), "' is a non-configurable accessor property on the proxy target and does not have a getter function, but the trap did not return 'undefined' (got '"), describe(r), "')"));
   }
   return r;
 }
@@ -849,8 +850,8 @@ fn proxyset(o, k, v, recv) {
   if (!truthy(r)) return 0;
   d = getown(tg, k);
   if (d) if (d.dflags < 4) {
-    if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, v)) proxyerr("set"); }
-    else if (isaccessor(d)) if (d.dset == UNDEF) proxyerr("set");
+    if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, v)) proxybad("set", cat3("returned truish for property '", keystr(k), "' which exists in the proxy target as a non-configurable and non-writable data property with a different value")); }
+    else if (isaccessor(d)) if (d.dset == UNDEF) proxybad("set", cat3("returned truish for property '", keystr(k), "' which exists in the proxy target as a non-configurable and non-writable accessor property without a setter"));
   }
   return 1;
 }
@@ -858,7 +859,7 @@ fn proxyhas(o, k) {
   var tg = o.d0, hd = o.d1, f = trap(o, "has"), r, d;
   if (!f) return hasprop(tg, k);
   r = truthy(call2(f, hd, tg, keyval(k)));
-  if (!r) { d = getown(tg, k); if (d) { if (d.dflags < 4) proxyerr("has"); if (!isextensible(tg)) proxyerr("has"); } }
+  if (!r) { d = getown(tg, k); if (d) { if (d.dflags < 4) proxybad("has", cat3("returned falsish for property '", keystr(k), "' which exists in the proxy target as non-configurable")); if (!isextensible(tg)) proxybad("has", cat3("returned falsish for property '", keystr(k), "' but the proxy target is not extensible")); } }
   return r;
 }
 fn proxydelete(o, k) {
@@ -866,27 +867,27 @@ fn proxydelete(o, k) {
   if (!f) return delete(tg, k);
   if (!truthy(call2(f, hd, tg, keyval(k)))) return 0;
   d = getown(tg, k);
-  if (d) { if (d.dflags < 4) proxyerr("deleteProperty"); if (!isextensible(tg)) proxyerr("deleteProperty"); }
+  if (d) { if (d.dflags < 4) proxybad("deleteProperty", cat3("returned truish for property '", keystr(k), "' which is non-configurable in the proxy target")); if (!isextensible(tg)) proxybad("deleteProperty", cat3("returned truish for property '", keystr(k), "' but the proxy target is non-extensible")); }
   return 1;
 }
 fn proxygetown(o, k) {
   var tg = o.d0, hd = o.d1, f = trap(o, "getOwnPropertyDescriptor"), r, d, e;
   if (!f) return getown(tg, k);
   r = call2(f, hd, tg, keyval(k));
-  if (r != UNDEF && !isobj(r)) proxyerr("getOwnPropertyDescriptor");
+  if (r != UNDEF && !isobj(r)) proxybad("getOwnPropertyDescriptor", cat3("returned neither object nor undefined for property '", keystr(k), "'"));
   d = getown(tg, k);
   if (r == UNDEF) {
     if (!d) return 0;
-    if (d.dflags < 4) proxyerr("getOwnPropertyDescriptor");
-    if (!isextensible(tg)) proxyerr("getOwnPropertyDescriptor");
+    if (d.dflags < 4) proxybad("getOwnPropertyDescriptor", cat3("returned undefined for property '", keystr(k), "' which is non-configurable in the proxy target"));
+    if (!isextensible(tg)) proxybad("getOwnPropertyDescriptor", cat3("returned undefined for property '", keystr(k), "' which exists in the non-extensible proxy target"));
     return 0;
   }
   e = isextensible(tg);
   r = todesc(r);
   if (!isaccessor(r)) { if (!r.dval) r.dval = UNDEF; } else { if (!r.dget) r.dget = UNDEF; if (!r.dset) r.dset = UNDEF; }
   r.dmask = 7;
-  if (!validdesc(e, r, d)) proxyerr("getOwnPropertyDescriptor");
-  if (r.dflags < 4) { if (!d) proxyerr("getOwnPropertyDescriptor"); if (d.dflags >= 4) proxyerr("getOwnPropertyDescriptor"); if (!isaccessor(r)) if (r.dflags % 2 == 0 && d.dflags % 2) proxyerr("getOwnPropertyDescriptor"); }
+  if (!validdesc(e, r, d)) proxybad("getOwnPropertyDescriptor", cat3("returned descriptor for property '", keystr(k), "' that is incompatible with the existing property in the proxy target"));
+  if (r.dflags < 4) { if (!d || d.dflags >= 4) proxybad("getOwnPropertyDescriptor", cat3("reported non-configurability for property '", keystr(k), "' which is either non-existent or configurable in the proxy target")); if (!isaccessor(r)) if (r.dflags % 2 == 0 && d.dflags % 2) proxyerr("getOwnPropertyDescriptor"); }
   return r;
 }
 fn proxydefine(o, k, d) {
@@ -895,10 +896,10 @@ fn proxydefine(o, k, d) {
   if (!truthy(call3(f, hd, tg, keyval(k), fromdesc(d)))) return 0;
   t = getown(tg, k);
   nc = d.dmask / 4 && d.dflags < 4;
-  if (!t) { if (!isextensible(tg) || nc) proxyerr("defineProperty"); }
+  if (!t) { if (!isextensible(tg)) proxybad("defineProperty", cat3("returned truish for adding property '", keystr(k), "'  to the non-extensible proxy target")); if (nc) proxybad("defineProperty", cat3("returned truish for defining non-configurable property '", keystr(k), "' which is either non-existent or configurable in the proxy target")); }
   else {
-    if (!validdesc(isextensible(tg), d, t)) proxyerr("defineProperty");
-    if (nc && t.dflags >= 4) proxyerr("defineProperty");
+    if (!validdesc(isextensible(tg), d, t)) proxybad("defineProperty", cat3("returned truish for adding property '", keystr(k), "'  that is incompatible with the existing property in the proxy target"));
+    if (nc && t.dflags >= 4) proxybad("defineProperty", cat3("returned truish for defining non-configurable property '", keystr(k), "' which is either non-existent or configurable in the proxy target"));
     if (!isaccessor(t) && t.dflags < 4 && t.dflags % 2) if (d.dmask % 2 && d.dflags % 2 == 0) proxyerr("defineProperty");
   }
   return 1;
@@ -907,29 +908,29 @@ fn proxygetproto(o) {
   var tg = o.d0, hd = o.d1, f = trap(o, "getPrototypeOf"), r;
   if (!f) return getproto(tg);
   r = call1(f, hd, tg);
-  if (!isobj(r) && r != NULL) proxyerr("getPrototypeOf");
-  if (!isextensible(tg)) if (getproto(tg) != r) proxyerr("getPrototypeOf");
+  if (!isobj(r) && r != NULL) proxybad("getPrototypeOf", "returned neither object nor null");
+  if (!isextensible(tg)) if (getproto(tg) != r) typeerr("'getPrototypeOf' on proxy: proxy target is non-extensible but the trap did not return its actual prototype");
   return r;
 }
 fn proxysetproto(o, p) {
   var tg = o.d0, hd = o.d1, f = trap(o, "setPrototypeOf");
   if (!f) return setproto(tg, p);
   if (!truthy(call2(f, hd, tg, p))) return 0;
-  if (!isextensible(tg)) if (getproto(tg) != p) proxyerr("setPrototypeOf");
+  if (!isextensible(tg)) if (getproto(tg) != p) proxybad("setPrototypeOf", "returned truish for setting a new prototype on the non-extensible proxy target");
   return 1;
 }
 fn proxyisext(o) {
   var tg = o.d0, hd = o.d1, f = trap(o, "isExtensible"), r;
   if (!f) return isextensible(tg);
   r = truthy(call1(f, hd, tg));
-  if (r != isextensible(tg)) proxyerr("isExtensible");
+  if (r != isextensible(tg)) typeerr(cat3("'isExtensible' on proxy: trap result does not reflect extensibility of proxy target (which is '", r ? "false" : "true", "')"));
   return r;
 }
 fn proxyprevent(o) {
   var tg = o.d0, hd = o.d1, f = trap(o, "preventExtensions");
   if (!f) return prevent(tg);
   if (!truthy(call1(f, hd, tg))) return 0;
-  if (isextensible(tg)) proxyerr("preventExtensions");
+  if (isextensible(tg)) proxybad("preventExtensions", "returned truish but the proxy target is extensible");
   return 1;
 }
 fn proxyownkeys(o, which) {
@@ -940,9 +941,9 @@ fn proxyownkeys(o, which) {
   n = lengthof(r); l = list(); seen = newtable();
   for (i = 0; i < n; i++) {
     k = get(r, ikey(i));
-    if (!isstr(k) && ty2(k) != T_SYM) proxyerr("ownKeys");
+    if (!isstr(k) && ty2(k) != T_SYM) typeerr(concat(describe(k), " is not a valid property name"));
     k = tokey(k);
-    if (find(seen, k)) proxyerr("ownKeys");
+    if (find(seen, k)) proxybad("ownKeys", "returned duplicate entries");
     tput(seen, k, 1);
     push(l, k);
   }
@@ -952,9 +953,9 @@ fn proxyownkeys(o, which) {
   for (i = 0; i < tk2.llen; i++) {
     k = at(tk2, i); d = getown(tg, k);
     if (find(seen, k)) left -= 1;
-    else { if (!e) proxyerr("ownKeys"); if (d) if (d.dflags < 4) proxyerr("ownKeys"); }
+    else { if (e && d) if (d.dflags >= 4) d = 0; if (d || !e) typeerr(cat3("'ownKeys' on proxy: trap result did not include '", keystr(k), "'")); }
   }
-  if (!e && left) proxyerr("ownKeys");
+  if (!e && left) proxybad("ownKeys", "returned extra keys but proxy target is non-extensible");
   if (which == 3) return l;
   r = list();
   for (i = 0; i < l.llen; i++) { k = at(l, i); if ((ty2(k) == T_SYM) == (which == 2)) push(r, k); }
@@ -979,8 +980,8 @@ fn todesc(o) {
   if (hasprop(o, "configurable")) { d.dmask += 4; if (truthy(get(o, "configurable"))) d.dflags += 4; }
   if (hasprop(o, "value")) d.dval = get(o, "value");
   if (hasprop(o, "writable")) { d.dmask += 1; if (truthy(get(o, "writable"))) d.dflags += 1; }
-  if (hasprop(o, "get")) { v = get(o, "get"); if (v != UNDEF && !callable(v)) typeerr("Getter must be a function"); d.dget = v; }
-  if (hasprop(o, "set")) { v = get(o, "set"); if (v != UNDEF && !callable(v)) typeerr("Setter must be a function"); d.dset = v; }
-  if (isaccessor(d)) if (d.dval || d.dmask % 2) typeerr("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+  if (hasprop(o, "get")) { v = get(o, "get"); if (v != UNDEF && !callable(v)) typeerr(concat("Getter must be a function: ", describe(v))); d.dget = v; }
+  if (hasprop(o, "set")) { v = get(o, "set"); if (v != UNDEF && !callable(v)) typeerr(concat("Setter must be a function: ", describe(v))); d.dset = v; }
+  if (isaccessor(d)) if (d.dval || d.dmask % 2) typeerr(concat("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, ", describe(o)));
   return d;
 }

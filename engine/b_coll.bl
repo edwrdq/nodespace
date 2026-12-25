@@ -65,14 +65,14 @@ hot fn curnext(o, c) {
   c[3] = p + 2;
   return v + p;
 }
-fn needty(v, t, what) { if (ty0(v) != t) typeerr(concat("Method ", concat(what, " called on incompatible receiver"))); return v; }
+fn needty(v, t, what) { if (ty0(v) != t) typeerr(cat3(cat3("Method ", what, " called on incompatible receiver "), describe(v), "")); return v; }
 fn collctor(t, pr, adder, a, pairs) {
   var o, f, p, e, k, v;
-  if (NT == UNDEF) typeerr("Constructor requires 'new'");
+  if (NT == UNDEF) typeerr(cat3("Constructor ", CALLEE.d1, " requires 'new'"));
   o = mapinit(newobj(t, protofrom(NT, pr), 12));
   if (nullish(a[0])) return o;
   f = get(o, adder);
-  if (!callable(f)) typeerr(concat("'", concat(adder, "' is not a function")));
+  if (!callable(f)) typeerr(cat3(cat3("'", describe(f), "' returned for property '"), adder, cat3("' of object '", describe(o), "' is not a function")));
   p = iteropen(a[0]);
   while (1) {
     e = iterstep(p);
@@ -127,9 +127,9 @@ fn set_entries(this, n, a) { needty(this, T_SET, "Set.prototype.entries"); retur
 // Set methods; a set record is [set, size, has, keys]
 fn setrecord(v) {
   var r = alloc(T_VEC, 6), s;
-  if (!isobj(v)) typeerr("The argument must be an object");
+  if (!isobj(v)) typeerr(concat(natpath(), " argument must be an object"));
   s = tonumber(get(v, "size"));
-  if (s == NAN) typeerr("The 'size' property must be a number");
+  if (s == NAN) typeerr("The .size property is NaN");
   r[2] = v; r[3] = toint(s);
   if (r[3] < 0) rangeerr("The 'size' property must not be negative");
   r[4] = get(v, "has"); if (!callable(r[4])) typeerr("The 'has' property must be a function");

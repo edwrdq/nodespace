@@ -4,7 +4,7 @@ const NSMAX = 8640000000000000000000;
 enum { TK_DUR, TK_INST, TK_DATE, TK_TIME, TK_DT, TK_YM, TK_MD, TK_ZDT }
 // objects: d0 kind, d1 days or the vector of a duration, d2 nanoseconds of the day, d3 calendar, d4 time zone, d5 epoch nanoseconds
 fn tkind(v) { return ty0(v) == T_TEMPO ? v.d0 : -1; }
-fn tneed(v, k) { if (tkind(v) != k) typeerr("Temporal method called on an incompatible receiver"); return v; }
+fn tneed(v, k) { if (tkind(v) != k) badthis(v); return v; }
 macro tproto(k) = (&TEMP0)[k];
 fn tnew(k, nt) { var o = newobj(T_TEMPO, nt == UNDEF ? tproto(k) : protofrom(nt, tproto(k)), 14); o.d0 = k; return o; }
 
@@ -27,7 +27,7 @@ fn optidx(o, name, l, dflt) {
   var v = o ? get(o, name) : UNDEF, i;
   if (v == UNDEF) return dflt;
   v = tostring(v); i = segidx(v, l);
-  if (i < 0) rangeerr(concat("Invalid value for option ", concat(name, concat(": ", v))));
+  if (i < 0) badopt(name, v);
   return i;
 }
 fn unitof(s) {

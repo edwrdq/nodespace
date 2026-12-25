@@ -8,11 +8,11 @@ fn collruns(s, kind) {
   var p = s + 4, e = p + s.slen, v, neg, same, n, last = 0, w = 0, pos = 0;
   while (p < e) {
     neg = p[0] == '-'; if (neg) p++;
-    v = 0; while (p[0] != ':' && p[0] != '!') { v = v * 36 + hexval36(p[0]); p++; }
-    same = p[0] == '!'; p++; last += neg ? 0 - v : v;
+    v = 0; while (p[0] != ':' && p[0] != '!' && p[0] != '=') { v = v * 36 + hexval36(p[0]); p++; }
+    same = p[0] == '!' ? 1 : p[0] == '=' ? 2 : 0; p++; last += neg ? 0 - v : v;
     n = 0; while (p < e && p[0] != ' ') { n = n * 36 + hexval36(p[0]); p++; }
     p++; if (!n) n = 1;
-    while (n) { if (same) pos++; else { w++; pos = 0; } colltab[last + 2] = w * 512 + (pos < 63 ? pos : 63) * 8 + kind; last++; n--; }
+    while (n) { if (same) pos += same == 1; else { w++; pos = 0; } colltab[last + 2] = w * 512 + (pos < 63 ? pos : 63) * 8 + kind; last++; n--; }
   }
 }
 fn hexval36(c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
@@ -65,16 +65,23 @@ fn collpush(x, r, w, c, t) {
   if (x.clpunct && w < collcut) return 0;
   push(r.ce1, primary_i(x, w, c)); push(r.ce2, 0); push(r.ce3, collcase(x, c, t));
 }
+fn collafter(x, r, w, c) { if (x.clpunct) return 0; push(r.ce1, primary_i(x, w, c) + 15); push(r.ce1, c); push(r.ce2, 0); push(r.ce3, 0); }
 fn colladd(x, r, c, extra) {
-  var e = c < 65536 ? colltab[c + 2] : 0, s, i, l;
+  var e = c < 65533 ? colltab[c + 2] : 0, s, i, l;
   switch (e % 8) {
     case CK_PRIM: collpush(x, r, e / 512, c, e / 8 % 64 + extra * 100);
     case CK_MARK: push(r.ce2, e / 512 + 1); if (x.clsens != 2) push(r.ce3, 1);
     case CK_SKIP: ;
     case CK_EXPAND: i = e / 512; colladd(x, r, i % 128, extra + 4); if (i > 127) colladd(x, r, i / 128, extra + 4);
     default:
+      // pictures and musical signs come among the symbols, in the order of their codes; U+FFFD after everything
+      if (c >= 0x1D000 && c < 0x1D380) return collafter(x, r, colltab[0x266D + 2] / 512 - 1, c);
+      if ((c >= 0x1F000 && c < 0x1F100) || (c >= 0x1F260 && c < 0x1FB00)) return collafter(x, r, colltab[0x266F + 2] / 512, c);
+      if (c >= 0x1F1E6 && c < 0x1F200) return collafter(x, r, colltab[0x26FF + 2] / 512, c);
+      if (c >= 0x1FB00 && c < 0x1FBF0) return collafter(x, r, colltab[0x25FF + 2] / 512, c);
+      if (c == 0xFFFD) return collpush(x, r, 3000000, c, 0);
       s = newlistcp(c); s = normalize(s, 0, 1); l = list(); for (i = 0; i < s.slen; i++) push(l, s[i + 4]);
-      if (s.slen > 1 && c < 65536 || (s.slen == 1 && s[4] != c)) for (i = 0; i < l.llen; i++) colladd(x, r, at(l, i), extra + 2);
+      if (s.slen > 1 && c < 65536 || (s.slen == 1 && s[4] != c)) for (i = 0; i < l.llen; i++) colladd(x, r, at(l, i), extra + (c >= 0x1D400 ? 3 : 2));
       else collpush(x, r, 100000 + c, c, extra * 100);
   }
 }

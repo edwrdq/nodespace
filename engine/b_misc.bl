@@ -289,7 +289,7 @@ fn quote(s) {
   push(b, q);
   return bufstr(b);
 }
-fn ctorname(o) { var p = o, d; while (p) { if (ty(p) == T_PROXY) return "Object"; if (p.oflags > 1) fnprops(p); d = find(p, "constructor"); if (d) if (d[2] < F_ACC) if (isobj(d[1])) { if (d[1].oflags > 1) fnprops(d[1]); d = find(d[1], "name"); if (d) if (d[2] < F_ACC) if (isstr(d[1])) if (d[1].slen) return d[1]; } p = p.proto; } return 0; }
+fn ctorname(o) { var p = o, d; while (p) { if (ty(p) == T_PROXY) return "Object"; if (p.oflags > 1) fnprops(p); d = find(p, "constructor"); if (d) if (d[2] < F_ACC) if (callable(d[1])) { if (d[1].oflags > 1) fnprops(d[1]); d = find(d[1], "name"); if (d) if (d[2] < F_ACC) if (isstr(d[1])) if (d[1].slen) return d[1]; } p = p.proto; } return 0; }
 fn inspectkey(k) { if (isint(k)) return concat("'", concat(keystr(k), "'")); if (ty(k) == T_SYM) return symstr(k); return isident(k) ? k : quote(k); }
 fn inspectv(v, depth, ind) {
   var t, l, i, j, n, c, pre, open, close, k, d, s, holes, circ, total, multi, isarr, ks, w;

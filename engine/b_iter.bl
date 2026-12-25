@@ -3,7 +3,7 @@
 enum { IH_MAP, IH_FILTER, IH_TAKE, IH_DROP, IH_FLATMAP, IH_CONCAT, IH_ZIP, IH_CHUNKS, IH_WINDOWS, IH_WINDOWSP, IH_END }
 
 fn it_ctor(this, n, a) { if (NT == UNDEF || NT == CALLEE) typeerr("Abstract class Iterator not directly constructable"); return newobj(T_OBJ, protofrom(NT, IteratorProto), 8); }
-fn needit(v) { if (!isobj(v)) typeerr("Iterator helper called on non-object"); }
+fn needit(v) { if (!isobj(v)) typeerr(concat(natpath(), " called on non-object")); }
 fn closeobj(o) { var f = get(o, "return"); if (nullish(f)) return 0; f = call0(f, o); if (!isobj(f)) typeerr("iterator.return() did not return an object"); }
 fn closequiet(o) { var s = sp; try { closeobj(o); } catch { sp = s; } }
 // next value of a plain iterator record, or 0 at the end
@@ -141,7 +141,7 @@ fn helpernext(h) {
 // GetIteratorFlattenable
 fn getflat(v, strings) {
   var f, i;
-  if (!isobj(v)) if (!(strings && isstr(v))) typeerr(concat(describe(v), " is not an object"));
+  if (!isobj(v)) if (!(strings && isstr(v))) typeerr(cat3("Iterator.", strings ? "from" : "prototype.flatMap", " called on non-object"));
   f = get(v, SYM_ITERATOR);
   if (nullish(f)) i = v; else { callcheck(f); i = call0(f, v); }
   if (nullish(f) && strings && !isobj(v)) typeerr(concat(describe(v), " is not iterable"));
@@ -221,7 +221,7 @@ fn wi_next(this, n, a) { needgiter(this, IT_WRAP); return call0(this.d4, this.d0
 fn wi_return(this, n, a) { var f; needgiter(this, IT_WRAP); f = get(this.d0, "return"); if (nullish(f)) return iterresult(UNDEF, 1); return call0(f, this.d0); }
 fn it_concat(this, n, a) {
   var l = list(), i, f, h;
-  for (i = 0; i < n; i++) { if (!isobj(a[i])) typeerr(concat(describe(a[i]), " is not an object")); f = get(a[i], SYM_ITERATOR); if (!callable(f)) typeerr(concat(describe(a[i]), " is not iterable")); push(l, a[i]); push(l, f); }
+  for (i = 0; i < n; i++) { if (!isobj(a[i])) typeerr("Iterator.concat called on non-object"); f = get(a[i], SYM_ITERATOR); if (!callable(f)) typeerr(concat(describe(a[i]), " is not iterable")); push(l, a[i]); push(l, f); }
   h = newiter(0, IH_CONCAT, IT_HELPER, IteratorHelperProto); h.d5 = l; h.d6 = alloc(T_VEC, 6);
   return h;
 }

@@ -1,6 +1,6 @@
 // Collation data for tools/gen_locale.js: the order of characters in the root collation, read off node's Intl.Collator.
 // O: runs of characters in primary order. Every run is a start (delta to the end of the last run, base 36), a letter for the kind
-// and a length: "n" each character is a new primary weight, "s" all share the weight before them.
+// and a length: ":" each character is a new primary weight, "!" all share the weight before them, "=" they are the same to a collator.
 // A: accents in secondary order, runs again; X: characters that sort like others with a small difference, "c=text" pairs.
 const c = new Intl.Collator('en'), b = new Intl.Collator('en', { sensitivity: 'base' });
 const inScope = i => i < 0xE80 || (i >= 0x10A0 && i < 0x1100) || (i >= 0x1C80 && i < 0x1CC0) || (i >= 0x1D00 && i < 0x2C00) || (i >= 0x2C60 && i < 0x2C80) || (i >= 0x2DE0 && i < 0x3400) || (i >= 0xA640 && i < 0xA6A0) || (i >= 0xA700 && i < 0xA800) || (i >= 0xFB00 && i < 0xFFFE);
@@ -16,8 +16,16 @@ for (let i = 0; i < 0x10000; i++) {
 }
 for (const x of ['æ', 'œ', 'Æ', 'Œ', 'ß', 'ẞ', 'ø', 'đ', 'ł', 'ı', 'ŋ', 'ħ', 'þ', 'ð']) for (const y of ['ae', 'oe', 'ss', 'o', 'd', 'l', 'i', 'n', 'h', 'th']) if (b.compare(x, y) === 0) { expand.push(x + '=' + y); const i = prim.indexOf(x); if (i >= 0) prim.splice(i, 1); }
 prim.sort(c.compare); marks.sort(c.compare);
-const runs = (l, same) => { const r = []; let last = 0; for (let i = 0; i < l.length;) { const s = l[i].charCodeAt(0), k = i && same(l[i - 1], l[i]) ? 's' : 'n'; let j = i + 1; while (j < l.length && l[j].charCodeAt(0) === s + j - i && (same(l[j - 1], l[j]) ? 's' : 'n') === k) j++; r.push((s - last).toString(36) + (k === 's' ? '!' : ':') + (j - i > 1 ? (j - i).toString(36) : '')); last = s + j - i; i = j; } return r.join(' '); };
-exports.data = { O: runs(prim, (x, y) => b.compare(x, y) === 0), A: runs(marks, (x, y) => c.compare(x, y) === 0), I: runs(ignored.map(x => String.fromCharCode(x)), () => false), X: expand.join(' ') };
+const runs = (l, kind) => {
+  const r = []; let last = 0;
+  for (let i = 0; i < l.length;) {
+    const s = l[i].charCodeAt(0), k = i ? kind(l[i - 1], l[i]) : ':'; let j = i + 1;
+    while (j < l.length && l[j].charCodeAt(0) === s + j - i && kind(l[j - 1], l[j]) === k) j++;
+    r.push((s - last).toString(36) + k + (j - i > 1 ? (j - i).toString(36) : '')); last = s + j - i; i = j;
+  }
+  return r.join(' ');
+};
+exports.data = { O: runs(prim, (x, y) => c.compare(x, y) === 0 ? '=' : b.compare(x, y) === 0 ? '!' : ':'), A: runs(marks, (x, y) => c.compare(x, y) === 0 ? '!' : ':'), I: runs(ignored.map(x => String.fromCharCode(x)), () => ':'), X: expand.join(' ') };
 if (require.main === module) {
   const all = Object.values(exports.data).join('\n'); console.log('primary', prim.length, 'marks', marks.length, 'ignored', ignored.length, 'characters', all.length, 'deflated', require('zlib').deflateRawSync(all).length, exports.data.X);
   // the model the engine uses, checked against node on random strings

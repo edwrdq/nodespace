@@ -29,6 +29,10 @@ var tk, tv, tpos, tend, tnl, tesc, toct, traw, prevend, cur;
 fn synerr(msg) { throw mkerror(SyntaxErrorProto, msg); }
 fn unexpected() {
   if (tk == TK_EOF) synerr("Unexpected end of input");
+  if (tk == TK_NUM) synerr("Unexpected number");
+  if (tk == TK_STR) synerr("Unexpected string");
+  if (tk == TK_TEMPL) synerr("Unexpected template string");
+  if (tk == TK_ID && !tesc) if (!find(reserved, tv)) synerr(cat3("Unexpected identifier '", tv, "'"));
   synerr(concat("Unexpected token '", concat(substr(srcstr, tpos, tend), "'")));
 }
 fn setsource(s) {

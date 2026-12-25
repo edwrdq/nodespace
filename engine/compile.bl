@@ -37,10 +37,12 @@ fn site(start, end, more) { var l = fs.fssite; if (!l) fs.fssite = l = list(); p
 // Where the value of the next pattern comes from: a position, or -1 parameter, -2 inside another pattern, -3 a default,
 // -4 catch, -5 the variable of a for loop; patnamed: may an array pattern name it?
 var patsrc, patnamed;
+var patkey;             // the property an inner pattern takes its value from
 fn genpatof(n, mode, start, named) { patsrc = start; patnamed = named; genpat(n, mode); patsrc = 0 - 2; }
 // node takes an expression for the origin only when it starts where its position is
 fn isnamed(n) {
   if (isparen(n)) return 0;
+  if (n.nk == N_CALL) return n.na.nk == N_ID || isnamed(n.na) && n.na.nk == N_CALL;
   switch (n.nk) { case N_MEMBER, N_INDEX, N_PRIVMEM, N_CALL, N_TAGGED, N_OPTCHAIN, N_BIN, N_LOGIC, N_SEQ, N_ASSIGN: return 0; }
   return 1;
 }
@@ -706,8 +708,8 @@ fn bindname(name, mode) {
   e0(OP_POP, -1);
 }
 fn genpat(n, mode) {
-  var l, i, p, t, k, s, on, d, hs, c, rest, keys, oc, nm, from = patsrc;
-  patsrc = 0 - 2;
+  var l, i, p, t, k, s, on, d, hs, c, rest, keys, oc, nm, from = patsrc, owner = patsrc, key = patkey;
+  patsrc = 0 - 2; patkey = 0;
   switch (n.nk) {
     case N_ID: bindname(n.na, mode);
     case N_CALL: e0(OP_POP, -1); badtarget(n); e0(OP_POP, -1);
@@ -727,7 +729,7 @@ fn genpat(n, mode) {
         k = atomize(p.na.na); t = p.nb;
         if (t.nk == N_ASSIGNPAT || t.nk == N_MEMBER || t.nk == N_INDEX || t.nk == N_PRIVMEM) from = 0 - 2;
       } }
-      site(from, 0, k);
+      site(from, 0, l.llen ? k : key);
       e0(OP_REQOBJ, 0);
       keys = list(); on = fs.fsloc;
       for (i = 0; i < l.llen; i++) {
@@ -752,13 +754,18 @@ fn genpat(n, mode) {
         e1(OP_DUPAT, k, 1);
         if (s >= 0) { e2(OP_GETLOC, s, 0, 1); e0(OP_GETELEM, -1); } else e2(OP_GETPROP, atomize(p.na.na), 0, 0);
         gendefault(t, d);
-        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); } else if (k) { putref(t); e0(OP_POP, -1); } else genpat(t, mode);
+        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); } else if (k) { putref(t); e0(OP_POP, -1); }
+        else {
+          if (!d && owner != 0 - 2) if (t.nk == N_ARRPAT || (t.nk == N_OBJPAT && t.na.llen == 0)) { patsrc = owner; patkey = p.nd ? (p.na.nk == N_CONST && isstr(p.na.na) ? atomize(p.na.na) : 0) : atomize(p.na.na); if (isint(patkey)) patkey = 0; if (t.nk == N_ARRPAT) patkey = SYM_ITERATOR; }
+          genpat(t, mode);
+        }
       }
       e0(OP_POP, -1); fs.fsloc = on;
     case N_ARRPAT:
       l = n.na; on = fs.fsloc;
       s = tmploc(3);
-      if (patnamed && (from >= 0 || from == 0 - 5)) site(from, 0, 1);
+      if (key) site(from, 0, 3);
+      else if (patnamed && (from >= 0 || from == 0 - 5)) site(from, 0, 1);
       e1(OP_ITERINIT, s, -1);
       hs = here(); d = fs.fsd;
       c = pushctl(CT_ITER); c.ctslot = s;

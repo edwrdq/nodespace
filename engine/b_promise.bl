@@ -162,7 +162,7 @@ fn pp_finally(this, n, a) {
   g = mknative(&fin_then, "", 1); g.d4 = a[0]; g.d5 = c; g.d6 = 1;
   return call2(get(this, "then"), this, f, g);
 }
-fn p_resolve(this, n, a) { needobj(this, "Promise.resolve"); return promiseresolve(this, a[0]); }
+fn p_resolve(this, n, a) { needobj(this, "PromiseResolve"); return promiseresolve(this, a[0]); }
 fn p_reject(this, n, a) { var c; needobj(this, "Promise.reject"); c = newcap(this); capreject(c, a[0]); return c[2]; }
 fn p_withres(this, n, a) { var c, o; needobj(this, "Promise.withResolvers"); c = capfuncs(newcap(this)); o = newplain(); addprop(o, "promise", c[2], 7); addprop(o, "resolve", c[3], 7); addprop(o, "reject", c[4], 7); return o; }
 fn p_try(this, n, a) {
@@ -199,7 +199,7 @@ fn comb_fn(this, n, a) {
 fn combfn(st, i, cell, rej) { var f = mknative(&comb_fn, "", 1); f.oflags = 0; addprop(f, "length", 3, F_C); addprop(f, "name", "", F_C); f.d4 = st; f.d5 = i; f.d6 = cell; f.d1 = rej ? "r" : ""; return f; }
 fn combine(this, a, mode, keyed) {
   var cap, st, p, s, res, v, nx, i = 0, cell, f, g, ks, o, d;
-  needobj(this, "Promise combinator");
+  needobj(this, concat("Promise.", CALLEE.d1));
   cap = newcap(this); s = sp;
   p = 0;
   try {
@@ -242,7 +242,7 @@ fn p_allsettledkeyed(this, n, a) { return combine(this, a, PM_SETTLED, 1); }
 // ---- generator objects ----
 fn genresume(g, mode, v) {
   var r;
-  if (ty0(g) != T_GEN) typeerr("next method called on incompatible receiver");
+  if (ty0(g) != T_GEN) typeerr(cat3(cat3("Method [Generator].prototype.", CALLEE.d1, " called on incompatible receiver "), describe(g), ""));
   if (g.d1 == GS_RUN) typeerr("Generator is already running");
   if (g.d1 == GS_START && mode) g.d1 = GS_DONE;
   if (g.d1 == GS_DONE) { if (mode == 1) throw v; return iterresult(mode == 2 ? v : UNDEF, 1); }
@@ -348,7 +348,7 @@ fn afs_throw(this, n, a) {
     if (nullish(f)) {
       f = get(this.d0, "return");
       if (!nullish(f)) if (!isobj(call0(f, this.d0))) typeerr("iterator.return() did not return an object");
-      typeerr("The iterator does not provide a 'throw' method");
+      typeerr("The iterator does not provide a 'throw' method.");
     }
     r = n ? call1(f, this.d0, a[0]) : call0(f, this.d0);
     if (!isobj(r)) typeerr("iterator.throw() did not return an object");

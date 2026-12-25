@@ -32,6 +32,7 @@ fn sitetext(s, iter) {
   if (s[1] == 0 - 5) return ".for";
   try {
     n = sitenode(s);
+    if (s[2]) if (n.nk == N_OPTCHAIN && !isparen(n)) n = n.na;
     if (iter && (n.nk == N_CALL || n.nk == N_NEW)) r = concat(showp(n.na, 1), " is not a function or its return value"); else r = showp(n, iter);
   } catch (e) { r = 0; }
   peeking = 0;
@@ -68,7 +69,7 @@ fn show(n, iter) {
     case N_PRIVMEM: return cat3(concat(showp(n.na, iter), n.nc ? "?." : ""), "[", concat(n.nb, "]"));
     case N_CALL, N_TAGGED: return concat(showp(n.na, iter), iter ? "" : "(...)");
     case N_IMPORT: return cat3("import(", showp(n.na, iter), ")");
-    case N_OPTCHAIN: return isparen(n) ? "" : show(n.na, iter);
+    case N_OPTCHAIN: return "";
     case N_COND: return cat3(ivtext(), ivtext(), ivtext());
     case N_BIN, N_LOGIC:
       l = n.na;
@@ -111,10 +112,11 @@ fn valsite(v) {
   return t;
 }
 fn notcallable(f) { typeerr(concat(valsite(f), " is not a function")); }
+fn valsite2(v) { return cat3("'", describe(v), "'"); }
 fn tafn(f) { if (!callable(f)) typeerr(concat(describe(f), " is not a function")); }
 fn notapplied(how, f) {
   var t = typeof(f);
-  typeerr(cat3(cat3("Function.prototype.", how, " was called on "), describe(f), cat3(", which is ", t == "object" ? "an object" : t == "undefined" ? t : concat("a ", t), " and not a function")));
+  typeerr(cat3(cat3("Function.prototype.", how, " was called on "), describe(f), cat3(", which is ", f == NULL ? "null" : t == "object" ? "an object" : t == "undefined" ? t : concat("a ", t), " and not a function")));
 }
 fn failcall(f, what) {
   // the callee of the current instruction cannot be called (or constructed)
@@ -126,16 +128,25 @@ fn notiterable(v, async) {
   var s = 0, t, op = pc ? pc[0] : 0;
   if (op == OP_ITERINIT || op == OP_SPREAD || op == OP_AITERINIT) s = sitehere();
   if (s) if (s[3] == 2 && !nullish(v)) typeerr("Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+  if (s) if (s[3] == 3) {
+    if (nullish(v)) typeerr(cat3("Cannot destructure property 'Symbol(Symbol.iterator)' of '", sitetext(s, 0), cat3("' as it is ", tostring(v), ".")));
+    s = 0;
+  }
   t = s ? sitetext(s, s[3] != 2) : 0;
   if (!t) typeerr(concat(valsite(v), " is not iterable (cannot read property Symbol(Symbol.iterator))"));
   typeerr(cat3(t, async ? " is not async iterable" : " is not iterable", s[3] == 2 ? cat3(" (cannot read property ", tostring(v), ")") : ""));
 }
 fn reading(v, k) { typeerr(cat3("Cannot read properties of ", tostring(v), cat3(" (reading '", k, "')"))); }
+// objects without a name of their own are not mentioned as keys
+fn badkey(v, k, what) {
+  var s = flat(isobj(k) ? describe(k) : keystr(tokey(k)));
+  typeerr(cat3(cat3("Cannot ", what, " properties of "), tostring(v), isobj(k) && strfind(s, "[object ", 0) == 0 ? "" : cat3(what == "set" ? " (setting '" : " (reading '", s, "')")));
+}
 fn notobject(v) {
   // destructuring undefined or null
   var s = sitehere(), t = 0, as = v == NULL ? "' as it is null." : "' as it is undefined.";
   if (s) {
-    if (s[1] == 0 - 2 && s[3]) reading(v, keystr(s[3]));
+    if (s[1] == 0 - 2) { if (s[3]) reading(v, keystr(s[3])); typeerr(concat("Cannot read properties of ", tostring(v))); }
     if (s[1] >= 0 || s[1] < 0 - 2) t = sitetext(s, 0);
   }
   if (!t) t = v == NULL ? "object null" : "undefined";
@@ -147,15 +158,110 @@ fn describe(v) {
   var t = ty0(v), p, n;
   if (t == T_SYM) return symstr(v);
   if (!isobj(v)) return tostring(v);
-  if (t == T_FUNC || t == T_NATIVE || t == T_BOUND) return fp_tostring(v, 0, 0);
-  if (t == T_PROXY) return callable(v) ? "function () { [native code] }" : "#<Object>";
+  if (t == T_FUNC || t == T_NATIVE || t == T_BOUND) return shortfn(fp_tostring(v, 0, 0));
+  if (t == T_PROXY) return callable(v) && v.d0 ? describe(v.d0) : "#<Object>";
   if (t == T_ERROR) { p = plainprop(v, "name"); n = plainprop(v, "message"); return cat3(isstr(p) ? p : "Error", isstr(n) && n.slen ? ": " : "", isstr(n) ? n : ""); }
   p = plainprop(v, "toString");
-  if (ty0(p) == T_NATIVE) if (p == plainprop(ObjectProto, "toString")) { n = ctorname(v); if (n) return cat3("#<", n, ">"); }
-  switch (t) {
-    case T_ARRAY: return "[object Array]"; case T_DATE: return "[object Date]"; case T_REGEXP: return "[object RegExp]"; case T_ARGS: return "[object Arguments]";
-    case T_NUMO: return "[object Number]"; case T_STRO: return "[object String]"; case T_BOOLO: return "[object Boolean]"; case T_ERROR: return "[object Error]";
-  }
-  return "[object Object]";
+  if (t != T_GEN && t != T_AGEN && t != T_ITER) if (ty0(p) == T_NATIVE) if (p == plainprop(ObjectProto, "toString")) { n = ctorname(v); if (n) return cat3("#<", n, ">"); }
+  p = plainprop(v, SYM_TOSTRINGTAG);
+  if (!p || !isstr(p)) p = t == T_ARRAY ? "Array" : t == T_STRO ? "String" : t == T_NUMO ? "Number" : t == T_BOOLO ? "Boolean" : t == T_REGEXP ? "RegExp" : t == T_DATE ? "Date" : t == T_TYPED ? taname(v.d3) : t == T_SET ? "Set" : t == T_MAP ? "Map" : t == T_WEAKSET ? "WeakSet" : t == T_WEAKMAP ? "WeakMap" : t == T_PROMISE ? "Promise" : "Object";
+  return cat3("[object ", p, "]");
 }
 fn plainprop(o, k) { var d; while (o) { if (ty(o) == T_PROXY) return 0; if (o.oflags > 1) fnprops(o); d = find(o, k); if (d) return d[2] < F_ACC ? d[1] : 0; o = o.proto; } return 0; }
+
+// ---- built-in functions by name ----
+// where a built-in function lives: "Array.prototype.map", "Object.keys", "get Map.prototype.size"; found by searching the globals
+fn natin(o, path, f) {
+  var ks, i, k, d;
+  if (!isobj(o) || ty(o) == T_PROXY) return 0;
+  if (o.oflags > 1) fnprops(o);
+  ks = ownkeys(o, 3);
+  for (i = 0; i < ks.llen; i++) {
+    k = at(ks, i); d = find(o, k);
+    if (d) if (!isint(d[1])) {
+      if (d[2] >= F_ACC) { if (d[1].getter == f) return cat3(cat3("get ", path, "."), keystr(k), ""); }
+      else if (d[1] == f) return ty0(k) == T_SYM ? cat3(path, "[", concat(k.symdesc, "]")) : cat3(path, ".", keystr(k));
+    }
+  }
+  return 0;
+}
+fn natnames(o, pre, f) {
+  var ks, i, k, d, r, v;
+  ks = ownkeys(o, 1);
+  for (i = 0; i < ks.llen; i++) {
+    k = at(ks, i); d = find(o, k);
+    if (d) if (d[2] < F_ACC) { v = d[1]; if (isobj(v) && v != globalobj) {
+      if (v == f) return concat(pre, keystr(k));
+      r = natin(v, concat(pre, keystr(k)), f);
+      if (!r) if (ty(v) == T_NATIVE) { d = find(v, "prototype"); if (d) if (d[2] < F_ACC) r = natin(d[1], cat3(pre, keystr(k), ".prototype"), f); }
+      if (!r) if (k == "Intl") r = natnames(v, "Intl.", f);
+      if (r) return r;
+    } }
+  }
+  return 0;
+}
+fn natpath() { var r = natnames(globalobj, "", CALLEE); return r ? r : isstr(CALLEE.d1) ? CALLEE.d1 : "method"; }
+fn badthis(v) { typeerr(cat3(cat3("Method ", natpath(), " called on incompatible receiver "), describe(v), "")); }
+fn wrongthis(what) { typeerr(cat3(natpath(), " requires that 'this' be a ", what)); }
+fn nothis() { typeerr(concat(natpath(), " called on null or undefined")); }
+fn thisobj(v) {
+  // some array methods name themselves
+  var n, i;
+  if (nullish(v)) {
+    n = strsplit("concat every filter find findIndex findLast findLastIndex forEach indexOf map reduce reduceRight some");
+    for (i = 0; i < n.llen; i++) if (streq(at(n, i), CALLEE.d1)) nothis();
+  }
+  return toobject(v);
+}
+fn strsplit(s) { var l = list(), i = 0, k; while ((k = strfind(s, " ", i)) >= 0) { push(l, substr(s, i, k)); i = k + 1; } push(l, substr(s, i, s.slen)); return l; }
+
+// ---- properties that cannot be changed ----
+fn shortfn(s) { s = flat(s); return s.slen > 128 ? cat3(substr(s, 0, 111), "...<omitted>...", substr(s, s.slen - 2, s.slen)) : s; }
+fn whereis(o, k) { var d; while (o) { if (ty(o) == T_PROXY || ty(o) == T_MODNS) return 0; d = getown(o, k); if (d) return d; o = o.proto; } return 0; }
+fn trapfalse(name, k) { typeerr(cat3(cat3("'", name, "' on proxy: trap returned falsish"), k == -1 ? "" : cat3(" for property '", k == -2 ? "undefined" : keystr(k), "'"), "")); }
+fn hastrap(o, name) { return ty0(o) == T_PROXY && o.d1 && !nullish(plainprop(o.d1, name)) && plainprop(o.d1, name); }
+fn cantset(o, k) {
+  var d = 0, t = typeof(o);
+  if (ty0(o) == T_PROXY && o.d1) if (nullish(plainprop(o.d1, "set")) || !plainprop(o.d1, "set")) {
+    if (ty(o.d0) != T_PROXY) if (!isextensible(o.d0)) if (!getown(o.d0, k)) cantdefine(o.d0, k);
+    cantset(o.d0, k);
+  }
+  if (isobj(o)) {
+    if (hastrap(o, "set")) trapfalse("set", k);
+    if (ty(o) == T_ARRAY) {
+      if (k == "length" && !o.d2 && o.d1) cantdelete(o, mkint(o.d1 - 1));
+      if (o.d2 && isint(k)) if (intval(k) >= o.d1 && isextensible(o)) k = "length";
+    }
+    d = whereis(o, k);
+    if (!d && ty(o) != T_PROXY && ty(o) != T_MODNS) if (!isextensible(o)) typeerr(cat3("Cannot add property ", keystr(k), ", object is not extensible"));
+    if (d) if (isaccessor(d)) typeerr(cat3(cat3("Cannot set property ", keystr(k), " of "), ty(o) == T_REGEXP || ty(o) == T_TYPED ? "[object Object]" : describe(o), " which has only a getter"));
+    if (d) if (d.dflags % 2) if (!isextensible(o)) typeerr(cat3("Cannot add property ", keystr(k), ", object is not extensible"));
+  } else {
+    if (isstr(o)) if (k == "length" || (isint(k) && intval(k) < o.slen)) d = 1;
+    if (!d) typeerr(cat3(cat3("Cannot create property '", keystr(k), "' on "), t, cat3(" '", describe(o), "'")));
+  }
+  typeerr(cat3(cat3("Cannot assign to read only property '", keystr(k), "' of "), t, cat3(" '", describe(o), "'")));
+}
+fn cantdelete(o, k) {
+  if (hastrap(o, "deleteProperty")) trapfalse("deleteProperty", k);
+  typeerr(cat3(cat3("Cannot delete property '", keystr(k), "' of "), describe(o), ""));
+}
+fn cantdefine(o, k) {
+  if (hastrap(o, "defineProperty")) trapfalse("defineProperty", k);
+  if (ty(o) != T_PROXY) if (!isextensible(o)) if (!getown(o, k)) typeerr(cat3("Cannot define property ", keystr(k), ", object is not extensible"));
+  typeerr(concat("Cannot redefine property: ", keystr(k)));
+}
+fn cantsetproto(o) {
+  if (hastrap(o, "setPrototypeOf")) trapfalse("setPrototypeOf", -2);
+  if (o == ObjectProto) typeerr("Immutable prototype object 'Object.prototype' cannot have their prototype set");
+  if (ty(o) != T_PROXY) if (!isextensible(o)) typeerr(concat(describe(o), " is not extensible"));
+  typeerr("Cyclic __proto__ value");
+}
+fn cantprevent(o) { if (hastrap(o, "preventExtensions")) trapfalse("preventExtensions", -1); typeerr("Cannot prevent extensions"); }
+fn proxybad(name, text) { typeerr(cat3("'", name, cat3("' on proxy: trap ", text, ""))); }
+fn notsuper(f) {
+  var n = fp.ffunc.d0.fname;
+  typeerr(cat3("Super constructor ", f == FunctionProto ? "null" : describe(f), isstr(n) && n.slen ? cat3(" of class '", n, "' is not a constructor") : " of anonymous class is not a constructor"));
+}
+fn notresult(v) { typeerr(cat3("Iterator result ", describe(v), " is not an object")); }
+fn cut1000(s) { s = flat(s); return s.slen > 1000 ? concat(substr(s, 0, 1000), newlistcp(0x2026)) : s; }
