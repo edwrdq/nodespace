@@ -6,7 +6,7 @@ enum {
   N_ARRPAT, N_OBJPAT, N_ASSIGNPAT, N_REST, N_ARROWHEAD,
   N_VAR, N_DECL, N_EXPR, N_BLOCK, N_IF, N_FOR, N_FORIN, N_WHILE, N_DO, N_RETURN, N_BREAK, N_CONTINUE, N_THROW, N_TRY,
   N_SWITCH, N_CASE, N_LABEL, N_EMPTY, N_WITH, N_FUNCDECL, N_CLASSDECL,
-  N_MODIMPORT, N_MODEXPORT, N_EXPDEFAULT
+  N_MODIMPORT, N_MODEXPORT, N_EXPDEFAULT, N_STMTS, N_DISPOSE, N_FORLAB
 }
 fields 2 { nk, npos, na, nb, nc, nd, ne, nf }
 fn node(k, a, b, c) { var n = alloc(T_NODE, 10); n.nk = k; n.npos = tpos * 2; n.na = a; n.nb = b; n.nc = c; return n; }
@@ -26,11 +26,11 @@ enum { FK_NORMAL, FK_METHOD, FK_GET, FK_SET, FK_CTOR, FK_DERIVED, FK_FIELD, FK_S
 fields 2 { fsuper, fnewt, finit, fevalcs }
 
 // A block scope while and after parsing
-fields 2 { sparent, sfn, sset, slex, sfuncs, sswitch }
+fields 2 { sparent, sfn, sset, slex, sfuncs, sswitch, susing }
 
 var inmodule, exportnames, strict, infn, inscope, privs, covererr, noin, inclassinit, labels, evalctx, nfuncs, inparams, awaitpos, yieldpos;
 
-fn newscope() { var s = alloc(T_SCOPE, 8); s.sparent = inscope; s.sfn = infn; s.sset = newtable(); s.slex = list(); s.sfuncs = list(); inscope = s; return s; }
+fn newscope() { var s = alloc(T_SCOPE, 10); s.sparent = inscope; s.sfn = infn; s.sset = newtable(); s.slex = list(); s.sfuncs = list(); inscope = s; return s; }
 fn newfn(kind) {
   var f = alloc(T_FDEF, 36);
   f.fparams = list(); f.fvars = list(); f.frefs = list(); f.finner = newtable(); f.fvarset = newtable();
@@ -980,10 +980,11 @@ fn vardecls(kind) {
   // after var/let/const
   var l = list(), n = node(N_VAR, kind, l, 0), t, d;
   while (1) {
+    if (kind == D_USING) if (tk != TK_ID) unexpected();
     t = bindpattern(kind);
     d = node(N_DECL, t, 0, 0);
     if (eat('=')) d.nb = assign();
-    else if ((t.nk != N_ID || kind == D_CONST) && !(noin && (isword("of") || isword("in")))) synerr("Missing initializer in const declaration");
+    else if ((t.nk != N_ID || kind == D_CONST || kind == D_USING) && !(noin && (isword("of") || isword("in")))) synerr("Missing initializer in const declaration");
     push(l, d);
     if (!isp(',')) return n;
     next();
@@ -1035,6 +1036,31 @@ fn functiondecl(start, async) {
   n.nk = N_FUNCDECL;
   return n;
 }
+// Does a using declaration start here? A name must follow on the same line; 1 for using, 2 for await using.
+fn wordat(c, w) { var i; w = flat(w); for (i = 0; i < w.slen; i++) if (src[c + i] != w[i + 4]) return 0; return !idpart(src[c + w.slen]); }
+fn usinghere(loop) {
+  var c = cur, nl = tnl, r = 0, d, k = 1;
+  if (tk != TK_ID || tesc) return 0;
+  if (tv == "await") { if (!(infn.fasync || infn.fmodule)) return 0; skipspace(); if (tnl || !wordat(cur, "using")) k = 0; else { cur += 5; k = 2; } }
+  else if (tv != "using") return 0;
+  if (k) {
+    skipspace(); d = cur;
+    if (!tnl) if (idstart(curcp()) || src[d] == '\\') if (!wordat(d, "in") && !wordat(d, "instanceof")) {
+      r = k;
+      if (loop && k == 1 && wordat(d, "of")) { cur = d + 2; skipspace(); if (src[cur] != '=' || src[cur + 1] == '=') r = 0; }
+    }
+  }
+  cur = c; tnl = nl;
+  return r;
+}
+fn usingdecls(k) {
+  var n;
+  if (k == 2) { next(); if (!infn.fasync) infn.fhastla = 1; if (inparams || inclassinit) unexpected(); }
+  next();
+  inscope.susing = inscope.susing == 2 ? 2 : k;
+  n = vardecls(D_USING); n.nc = k - 1;
+  return n;
+}
 fn statement(decl) {
   var n, e, l, c, start = tpos, o, k, sc, name;
   deep();
@@ -1046,6 +1072,11 @@ fn statement(decl) {
     k = tv;
     if (k == "var") { next(); n = vardecls(D_VAR); semi(); return n; }
     if (k == "let") if (decl) if (isletdecl()) { next(); n = vardecls(D_LET); semi(); return n; }
+    if (k == "using" || k == "await") { c = usinghere(0); if (c) {
+      if (!decl) unexpected();
+      if (inscope.sswitch || (inscope == infn.fscope && (infn.fkind == FK_SCRIPT || infn.fkind == FK_EVAL) && !infn.fmodule)) synerr("'using' declarations are not allowed here");
+      n = usingdecls(c); semi(); return n;
+    } }
     if (k == "const") { if (!decl) unexpected(); next(); n = vardecls(D_CONST); semi(); return n; }
     if (k == "function") { if (!decl) unexpected(); next(); return functiondecl(start, 0); }
     if (k == "async") if (peekch() == 'f') {
@@ -1204,13 +1235,13 @@ fn forstmt() {
     if (isword("var")) k = D_VAR; else if (isword("const")) k = D_CONST;
     else if (islet) {
       if (isletdecl()) k = D_LET;
-    }
+    } else if (usinghere(1)) k = D_USING;
     if (k) {
-      if (k == D_VAR) { next(); }
-      else { next(); }
+      if (k != D_USING) next();
       if (k == D_LET && isword("of")) { t = peekch(); if (t != ';' && t != ',' && t != '=' && t != 'o') unexpected(); }
-      i = vardecls(k);
+      i = k == D_USING ? usingdecls(isword("await") ? 2 : 1) : vardecls(k);
       l = i.nb;
+      if (k == D_USING && isword("in")) synerr("Invalid left-hand side in for-in loop");
       if (isword("of") || isword("in")) {
         if (l.llen != 1) synerr("Invalid left-hand side in for-loop");
         d = at(l, 0);

@@ -1,0 +1,109 @@
+// Resource management: the disposal step used by "using" declarations, DisposableStack, AsyncDisposableStack,
+// and Array.fromAsync.
+// A resource list: [2] entries (value, method, kind), [3] an await is still owed, [4] has awaited, [5] failed, [6] with this error.
+// Entry kinds: 0 sync, 1 async, 2 a sync method used by an async list.
+fn newdispose() { var d = alloc(T_VEC, 8); d[2] = list(); return d; }
+fn getmethod(v, k) { var f = get(v, k); if (nullish(f)) return 0; callcheck(f); return f; }
+fn dispadd(d, v, async) {
+  var m = 0, k = async;
+  if (nullish(v)) { if (async) push3(d[2], UNDEF, 0, 1); return 0; }
+  if (!isobj(v)) typeerr("The disposable value must be an object, null or undefined");
+  if (async) { m = getmethod(v, SYM_ASYNCDISPOSE); if (!m) k = 2; }
+  if (!m) m = getmethod(v, SYM_DISPOSE);
+  if (!m) typeerr("The value is not disposable");
+  push3(d[2], v, m, k);
+}
+fn disperr(d, e) {
+  var x;
+  if (d[5]) { x = newobj(T_ERROR, SuppressedProto, 8); hidden(x, "error", e); hidden(x, "suppressed", d[6]); x.d0 = errstack(x); e = x; }
+  d[5] = 1; d[6] = e;
+}
+fn dispstep(d) {
+  // dispose until something must be awaited, and return that; 0 at the end
+  var l = d[2], n, v, m, k, r, s = sp, bad;
+  while (1) {
+    n = l.llen - 3;
+    if (n < 0 || at(l, n + 2) == 0) if (d[3] && !d[4]) { d[3] = 0; return UNDEF; }
+    if (n < 0) return 0;
+    v = at(l, n); m = at(l, n + 1); k = at(l, n + 2); l.llen = n;
+    if (!m) { d[3] = 1; continue; }
+    bad = 0;
+    try { r = call0(m, v); } catch (e) { sp = s; bad = 1; r = e; }
+    if (k == 0) { if (bad) disperr(d, r); continue; }
+    if (bad && k == 1) { disperr(d, r); continue; }
+    d[4] = 1;
+    if (bad) { v = newpromise(); rejectpromise(v, r); return v; }
+    return k == 2 ? UNDEF : r;
+  }
+}
+
+// ---- DisposableStack, AsyncDisposableStack: d0 resource list, d1 disposed ----
+fn ds_ctor(this, n, a) {
+  var t = CALLEE.d4, o;
+  if (NT == UNDEF) typeerr("Constructor DisposableStack requires 'new'");
+  o = newobj(t, protofrom(NT, t == T_DSTACK ? DStackProto : ADStackProto), 10); o.d0 = newdispose();
+  return o;
+}
+fn ds_need(o) { if (ty0(o) != CALLEE.d4) typeerr("Method called on incompatible receiver"); return o; }
+fn ds_live(o) { ds_need(o); if (o.d1) referr("The stack has already been disposed"); return CALLEE.d4 == T_ADSTACK; }
+fn ds_use(this, n, a) { var k = ds_live(this); dispadd(this.d0, a[0], k); return a[0]; }
+fn ds_closure(this, n, a) { var c = CALLEE; return c.d5 ? call1(c.d4, UNDEF, c.d5) : call0(c.d4, UNDEF); }
+fn ds_adopt(this, n, a) { var k = ds_live(this), f; callcheck(a[1]); f = mknative(&ds_closure, "", 0); f.d4 = a[1]; f.d5 = a[0]; push3(this.d0[2], UNDEF, f, k); return a[0]; }
+fn ds_defer(this, n, a) { var k = ds_live(this); callcheck(a[0]); push3(this.d0[2], UNDEF, a[0], k); return UNDEF; }
+fn ds_dispose(this, n, a) { ds_need(this); if (this.d1) return UNDEF; this.d1 = 1; dispstep(this.d0); if (this.d0[5]) throw this.d0[6]; return UNDEF; }
+fn ds_move(this, n, a) { var k = ds_live(this), o = newobj(k ? T_ADSTACK : T_DSTACK, k ? ADStackProto : DStackProto, 10); o.d0 = this.d0; this.d0 = newdispose(); this.d1 = 1; return o; }
+fn ds_disposed(this, n, a) { ds_need(this); return mkbool(this.d1); }
+fn ads_dispose(this, n, a) {
+  var p = newpromise(), st;
+  if (ty0(this) != T_ADSTACK) { rejectpromise(p, mkerror(TypeErrorProto, "Method called on incompatible receiver")); return p; }
+  if (this.d1) { resolvepromise(p, UNDEF); return p; }
+  this.d1 = 1;
+  st = alloc(T_VEC, 4); st[2] = this.d0; st[3] = p;
+  ads_run(st, 0);
+  return p;
+}
+fn ads_run(st, x) {
+  var r = dispstep(st[2]), q, s = sp;
+  if (!r) { if (st[2][5]) rejectpromise(st[3], st[2][6]); else resolvepromise(st[3], UNDEF); return 0; }
+  try { q = promiseresolve(PromiseCtor, r); } catch (e) { sp = s; q = newpromise(); rejectpromise(q, e); }
+  react(q, RX_NATIVE, &ads_run, &ads_bad, st);
+}
+fn ads_bad(st, e) { disperr(st[2], e); ads_run(st, 0); }
+fn dsdef(o, name, id, n, t) { var f = def(o, name, id, n); f.d4 = t; return f; }
+fn initstack(name, t, p) {
+  var c = mkctor(name, &ds_ctor, 0, p), f, g;
+  c.d4 = t; tag(p, name);
+  dsdef(p, "use", &ds_use, 1, t); dsdef(p, "adopt", &ds_adopt, 2, t); dsdef(p, "defer", &ds_defer, 1, t); dsdef(p, "move", &ds_move, 0, t);
+  g = mknative(&ds_disposed, "get disposed", 0); g.d4 = t; addprop(p, "disposed", mkpair(g, UNDEF), F_ACC + F_C);
+  if (t == T_DSTACK) { f = dsdef(p, "dispose", &ds_dispose, 0, t); addprop(p, SYM_DISPOSE, f, 5); }
+  else { f = dsdef(p, "disposeAsync", &ads_dispose, 0, t); addprop(p, SYM_ASYNCDISPOSE, f, 5); }
+}
+
+// ---- Array.fromAsync: written in JavaScript, compiled on first use ----
+fn fa_method(this, n, a) { var f = getmethod(a[0], tokey(a[1])); return f ? f : UNDEF; }
+fn fa_isctor(this, n, a) { return mkbool(isctor(a[0])); }
+fn fa_call(this, n, a) { var l = list(), i; for (i = 2; i < n; i++) push(l, a[i]); return calllist(a[0], a[1], l); }
+fn fa_sync(this, n, a) { var i = call0(a[1], a[0]); if (!isobj(i)) typeerr("Result of the Symbol.iterator method is not an object"); return asyncfromsync(i, get(i, "next")); }
+fn fa_define(this, n, a) { createdatathrow(a[0], tokey(a[1]), a[2]); return UNDEF; }
+fn fa_len(this, n, a) { return mknum(lengthof(a[0])); }
+fn fa_object(this, n, a) { return toobject(a[0]); }
+fn fa_array(this, n, a) { return arrcreate(toint(a[0])); }
+fn fa_throw(this, n, a) { typeerr(a[0]); }
+fn fa_check(this, n, a) { callcheck(a[0]); return UNDEF; }
+fn a_fromasync(this, n, a) {
+  var h, l = list(), f;
+  if (!JSFROMASYNC) {
+    h = newtable();
+    def(h, "method", &fa_method, 0); def(h, "isctor", &fa_isctor, 0); def(h, "call", &fa_call, 0); def(h, "sync", &fa_sync, 0); def(h, "define", &fa_define, 0); def(h, "len", &fa_len, 0); def(h, "object", &fa_object, 0);
+    def(h, "array", &fa_array, 0); def(h, "fail", &fa_throw, 0); def(h, "check", &fa_check, 0); addprop(h, "ai", SYM_ASYNCITERATOR, 7); addprop(h, "si", SYM_ITERATOR, 7);
+    f = call1(evalfn, UNDEF, "(function (h) { 'use strict'; return async function (C, items, mapfn, thisArg) {\n  let mapping = mapfn !== undefined;\n  if (mapping) h.check(mapfn);\n  let am = h.method(items, h.ai), sm = am === undefined ? h.method(items, h.si) : undefined, k = 0, A, v;\n  if (am !== undefined || sm !== undefined) {\n    A = h.isctor(C) ? new C() : [];\n    let it = am !== undefined ? h.call(am, items) : h.sync(items, sm);\n    if (it === null || (typeof it !== 'object' && typeof it !== 'function')) h.fail('Result of the Symbol.asyncIterator method is not an object');\n    let next = it.next;\n    while (true) {\n      let r = await h.call(next, it);\n      if (r === null || (typeof r !== 'object' && typeof r !== 'function')) h.fail('Iterator result is not an object');\n      if (r.done) { A.length = k; return A; }\n      v = r.value;\n      try {\n        if (mapping) v = await h.call(mapfn, thisArg, v, k);\n        h.define(A, k, v);\n      } catch (e) {\n        try { let ret = h.method(it, 'return'); if (ret !== undefined) await h.call(ret, it); } catch (x) {}\n        throw e;\n      }\n      k++;\n    }\n  }\n  let o = h.object(items), n = h.len(o);\n  A = h.isctor(C) ? new C(n) : h.array(n);\n  for (; k < n; k++) {\n    v = await o[k];\n    if (mapping) v = await h.call(mapfn, thisArg, v, k);\n    h.define(A, k, v);\n  }\n  A.length = n;\n  return A;\n}; })");
+    JSFROMASYNC = call1(f, UNDEF, h);
+  }
+  push(l, this); push(l, a[0]); push(l, a[1]); push(l, a[2]);
+  return calllist(JSFROMASYNC, UNDEF, l);
+}
+fn initdispose() {
+  initstack("DisposableStack", T_DSTACK, DStackProto = newplain());
+  initstack("AsyncDisposableStack", T_ADSTACK, ADStackProto = newplain());
+  def(ArrayCtor, "fromAsync", &a_fromasync, 1);
+}

@@ -16,7 +16,8 @@ enum {
   OP_ITERINIT, OP_ITERNEXT, OP_ITERSTEP, OP_ITERREST, OP_ITERCLOSE, OP_ITERCLOSET, OP_AITERINIT, OP_AITERCALL, OP_AITERCHK, OP_AITERRET, OP_AITERRETT, OP_CHKOBJ, OP_FORIN, OP_FORINNEXT,
   OP_ARGS, OP_MARGS, OP_REST, OP_GENSTART, OP_ASYNCSTART, OP_YIELD, OP_AWAIT, OP_RESUME, OP_YSCALL, OP_YSCHK, OP_YIELDRAW, OP_PUSHMODE, OP_YSINIT,
   OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP,
-  OP_GETLOC2, OP_GETLOCK, OP_SETLOCP
+  OP_GETLOC2, OP_GETLOCK, OP_SETLOCP,
+  OP_DISPNEW, OP_DISPADD, OP_DISPBEGIN, OP_DISPSTEP, OP_DISPERR, OP_DISPEND
 }
 fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar }
 fields 2 { cspar, csfs, csnames, csdyn, csvar, csswitch }
@@ -852,7 +853,7 @@ fn compilefn(fd) {
   for (i = 0; i < l.llen; i++) { genfunc(at(l, i).na, 0); storevar(resolve(at(l, i).na.fname), 1); e0(OP_POP, -1); }
   if (fd.fkind == FK_CTOR) { e0(OP_THIS, 1); e0(OP_CURFN, 1); e0(OP_INITFIELDS, -1); e0(OP_POP, -1); }
   if (fd.fexpr) { gen(fd.fbody); genreturn(0); }
-  else { l = fd.fbody; for (i = 0; i < l.llen; i++) stmt(at(l, i)); e0(OP_UNDEF, 1); genreturn(0); }
+  else { genscoped(fd.fbody, sc); e0(OP_UNDEF, 1); genreturn(0); }
   finishfs(f);
   fs = of;
 }
@@ -940,7 +941,7 @@ fn newfn2(kind) {
   var f = alloc(T_FDEF, 36);
   f.frealm = realm;
   f.fparams = list(); f.fvars = list(); f.frefs = list(); f.finner = newtable(); f.fvarset = newtable(); f.fbody = list();
-  f.fscope = alloc(T_SCOPE, 8); f.fscope.sset = newtable(); f.fscope.slex = list(); f.fscope.sfuncs = list();
+  f.fscope = alloc(T_SCOPE, 10); f.fscope.sset = newtable(); f.fscope.slex = list(); f.fscope.sfuncs = list();
   f.fkind = kind; f.fstrict = 1; f.fsimple = 1;
   return f;
 }
@@ -1017,12 +1018,19 @@ fn stmt(n) {
           if (d.na.nk == N_ID) {
             resolve(d.na.na);
             if (n.na == D_VAR && dyns) { c = node(N_ASSIGN, '=', d.na, d.nb); genwithassign(c); e0(OP_POP, -1); }
-            else { gennamed(d.nb, d.na.na); bindname(d.na.na, n.na); }
+            else {
+              gennamed(d.nb, d.na.na);
+              if (n.na == D_USING) { genname("%disp", 0); e1(OP_DISPADD, n.nc, -1); }
+              bindname(d.na.na, n.na);
+            }
           }
           else { gen(d.nb); genpat(d.na, n.na); }
         } else if (n.na == D_LET) { e0(OP_UNDEF, 1); bindname(d.na.na, D_LET); }
       }
-    case N_BLOCK: ent = enterscope(n.nb); stmts(n.na); leavescope(ent, on);
+    case N_BLOCK: ent = enterscope(n.nb); genscoped(n.na, n.nb); leavescope(ent, on);
+    case N_STMTS: stmts(n.na);
+    case N_FORLAB: genfor(n.na, n.nb);
+    case N_DISPOSE: gendispose(n.na);
     case N_FUNCDECL:
       if (n.na.fhasuse) {
         // copy the block binding to the function-level variable
@@ -1109,6 +1117,7 @@ fn loopvars(sc) {
 fn copyboxes(r) { if (r) for (var i = 0; i < r.llen; i++) e1(OP_COPYBOX, at(r, i).vislot, 0); }
 fn genfor(n, lab) {
   var ent, c, a, b, t, r = 0, on = fs.fsloc;
+  if (n.ne.susing) { genusingfor(n, lab); return 0; }
   setret();
   ent = enterscope(n.ne);
   if (n.na) { if (n.na.nk == N_EXPR) gendiscard(n.na.na); else stmt(n.na); }
@@ -1125,6 +1134,43 @@ fn genfor(n, lab) {
   if (n.nb) gencond(n.nb, t, 1); else ej(OP_JMP, t, 0);
   setlab(a);
   fs.fsctl = c.ctpar;
+  leavescope(ent, on);
+}
+// ---- using ----
+// Statements of a scope with using declarations run inside try ... finally; the finally part disposes of
+// the resources collected in the hidden variable %disp.
+var dispslot;
+fn newdisp() { var v = newvar("%disp", D_VAR); if (v.viboxed) e2(OP_NEWBOX, v.vislot, 1, 0); e0(OP_DISPNEW, 1); storevar(v, 1); e0(OP_POP, -1); }
+fn trydispose(body, kind) { var t = node(N_TRY, body, 0, 0); t.nd = node(N_DISPOSE, kind, 0, 0); gentry(t); }
+fn genscoped(l, sc) {
+  if (!sc.susing) { stmts(l); return 0; }
+  newdisp();
+  trydispose(node(N_STMTS, l, 0, 0), sc.susing);
+}
+fn gendispose(kind) {
+  var slot = dispslot, top = newlab(), end = newlab(), hs, h;
+  genname("%disp", 0); e1(OP_DISPBEGIN, slot, -1);
+  hs = here();
+  setlab(top);
+  genname("%disp", 0); push(fs.fscode, OP_DISPSTEP); fixhere(end);
+  if (kind == 2) genawait();
+  e0(OP_POP, -1); ej(OP_JMP, top, 0);
+  if (kind == 2) {
+    h = newlab(); handler(hs, here(), h);
+    setlab(h); fs.fsd += 1;
+    genname("%disp", 0); e0(OP_DISPERR, -2); ej(OP_JMP, top, 0);
+  }
+  setlab(end);
+  genname("%disp", 0); e1(OP_DISPEND, slot, -1);
+}
+fn genusingfor(n, lab) {
+  // for (using x = ...; ...): the declaration moves out of the loop
+  var on = fs.fsloc, ent = enterscope(n.ne), m = node(N_FOR, 0, n.nb, n.nc), l = list(), s = alloc(T_SCOPE, 10);
+  s.sset = newtable(); s.slex = list(); s.sfuncs = list();
+  m.nd = n.nd; m.ne = s;
+  newdisp();
+  push(l, n.na); push(l, node(N_FORLAB, m, lab, 0));
+  trydispose(node(N_STMTS, l, 0, 0), n.ne.susing);
   leavescope(ent, on);
 }
 fn genforin(n, lab) {
@@ -1148,11 +1194,12 @@ fn genforin(n, lab) {
   else { push(fs.fscode, OP_ITERNEXT); push(fs.fscode, s); fixhere(a); fs.fsd += 1; }
   k = fs.fsloc;
   ent = enterscope(n.ne);
-  if (left.nk == N_VAR) genpat(at(left.nb, 0).na, left.na);
+  if (left.nk == N_VAR && left.na == D_USING) { newdisp(); genname("%disp", 0); e1(OP_DISPADD, left.nc, -1); genpat(at(left.nb, 0).na, D_CONST); }
+  else if (left.nk == N_VAR) genpat(at(left.nb, 0).na, left.na);
   else genpat(left, 0);
   // continue inside the body must not close the iterator, so the loop entry sits above it
   if (n.nd) { fs.fsctl = it; x = pushctl(CT_LOOP); x.ctlabels = lab; x.ctcont = b; x.ctbreak = m = newlab(); }
-  stmt(n.nc);
+  if (left.nk == N_VAR && left.na == D_USING) trydispose(n.nc, n.ne.susing); else stmt(n.nc);
   leavescope(ent, k);
   ej(OP_JMP, b, 0);
   if (n.nd) {
@@ -1207,6 +1254,7 @@ fn gentry(n) {
     setlab(c.ctbreak);
     fs.fsctl = c.ctpar;
     if (fs.fsret) { rs = tmploc(1); e2(OP_GETLOC, fs.fsret - 1, 0, 1); e2(OP_SETLOC, rs, 0, 0); e0(OP_POP, -1); }
+    dispslot = c.ctslot;
     stmt(n.nd);
     if (fs.fsret) { e2(OP_GETLOC, rs, 0, 1); e2(OP_SETLOC, fs.fsret - 1, 0, 0); e0(OP_POP, -1); }
     e1(OP_FINTHROW, c.ctslot, 0);
@@ -1323,7 +1371,7 @@ fn compilemodule(fd, names, body) {
   c = pushcs(); tmploc(ps.llen);
   for (i = 0; i < names.llen; i += 2) addvar(c, at(names, i), at(names, i + 1), i / 2, 1);
   pseudo("this", OP_THIS);
-  if (body) { if (f.fasync) e0(OP_ASYNCSTART, 0); stmts(fd.fbody); }
+  if (body) { if (f.fasync) e0(OP_ASYNCSTART, 0); genscoped(fd.fbody, fd.fscope); }
   else { l = fd.fscope.sfuncs; for (i = 0; i < l.llen; i++) { n = at(l, i); genfunc(n.na, 0); storevar(resolve(n.nc ? n.nc : n.na.fname), 1); e0(OP_POP, -1); } }
   e0(OP_UNDEF, 1); genreturn(0);
   finishfs(st);

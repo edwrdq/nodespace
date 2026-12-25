@@ -343,7 +343,7 @@ fn initerrors() {
   errclass("TypeError", TypeErrorProto, &e_ctor, 1); errclass("RangeError", RangeErrorProto, &e_ctor, 1); errclass("SyntaxError", SyntaxErrorProto, &e_ctor, 1);
   errclass("ReferenceError", ReferenceErrorProto, &e_ctor, 1); errclass("EvalError", EvalErrorProto, &e_ctor, 1); errclass("URIError", URIErrorProto, &e_ctor, 1);
   errclass("AggregateError", AggregateErrorProto, &e_aggregate, 2);
-  errclass("SuppressedError", newobj(T_OBJ, ErrorProto, 8), &e_suppressed, 3);
+  SuppressedProto = newobj(T_OBJ, ErrorProto, 8); errclass("SuppressedError", SuppressedProto, &e_suppressed, 3);
 }
 
 // ---- Symbol, Boolean ----

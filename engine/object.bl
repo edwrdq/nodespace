@@ -21,7 +21,7 @@ var REALM0, ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, Bo
     PromiseCtor, RegExpCtor, SymbolCtor, MapCtor, SetCtor, ErrorCtor, StringCtor, objtostring,
     evalfn, throwerfn, DateProto, StringIteratorProto, RegExpStringIteratorProto, IteratorHelperProto, WrapIteratorProto, ABufProto,
     SABufProto, TypedProto, TypedCtor, DataViewProto, ABufCtor, SABufCtor, AsyncFromSyncProto, RXEXEC,
-    ModuleSourceProto, AbsModSource, arrtostring, arrvalues, arritnext, IteratorCtor, ShadowProto, MapProto, SetProto,
+    ModuleSourceProto, AbsModSource, arrtostring, arrvalues, arritnext, IteratorCtor, ShadowProto, SuppressedProto, DStackProto, ADStackProto, JSFROMASYNC, MapProto, SetProto,
     WeakMapProto, WeakSetProto, WeakRefProto, FinRegProto, MapIteratorProto, SetIteratorProto, TAP0, TAP1,
     TAP2, TAP3, TAP4, TAP5, TAP6, TAP7, TAP8, TAP9,
     TAP10, TAP11, TAC0, TAC1, TAC2, TAC3, TAC4, TAC5,

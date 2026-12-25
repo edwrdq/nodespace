@@ -456,5 +456,5 @@ fn initmisc() {
   initmodule(o); initshadow();
 }
 fn initlibrary() {
-  initarray(); initstring(); inititer(); initnumber(); initpromise(); initcoll(); initregexp(); initmisc(); initdate(); inittyped();
+  initarray(); initstring(); inititer(); initnumber(); initpromise(); initcoll(); initregexp(); initmisc(); initdispose(); initdate(); inittyped();
 }

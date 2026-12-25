@@ -997,6 +997,12 @@ hot fn run() {
             else if (withhas(a, pc[1])) { setnamed(a, pc[1], sp[-1], t); pc = pc[3]; } else pc += 4;
           case OP_WITHDEL: sp--; a = sp[0]; if (withhas(a, pc[1])) { sp[0] = mkbool(delete(a, pc[1])); sp++; pc = pc[2]; } else pc += 3;
           case OP_TOOBJ: sp[-1] = toobject(sp[-1]); pc++;
+          case OP_DISPNEW: sp[0] = newdispose(); sp++; pc++;
+          case OP_DISPADD: sp--; dispadd(sp[0], sp[-1], pc[1]); pc += 2;
+          case OP_DISPBEGIN: sp--; a = sp[0]; p = fp + pc[1] + LOC; if (p[0] == 3) { a[5] = 1; a[6] = p[1]; } pc += 2;
+          case OP_DISPSTEP: a = dispstep(sp[-1]); if (a) { sp[-1] = a; pc += 2; } else { sp--; pc = pc[1]; }
+          case OP_DISPERR: sp -= 2; disperr(sp[1], sp[0]); pc++;
+          case OP_DISPEND: sp--; a = sp[0]; if (a[5]) { p = fp + pc[1] + LOC; p[0] = 3; p[1] = a[6]; } pc += 2;
           case OP_FINTHROW: if (fp[pc[1] + LOC] == 3) throw fp[pc[1] + LOC + 1]; pc += 2;
           case OP_EVALVAR:
             // 0: nothing, 1: [obj] declare, 2: [f obj] define function

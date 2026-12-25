@@ -1,6 +1,6 @@
 // Iterator: constructor, helpers, Iterator.from, concat, zip.
 // helper objects: T_ITER with d0 source, d1 state (0 fresh, 1 running, 2 finished), d2 kind, d3 IT_HELPER, d4 next, d5 function, d6 counter
-enum { IH_MAP, IH_FILTER, IH_TAKE, IH_DROP, IH_FLATMAP, IH_CONCAT, IH_ZIP }
+enum { IH_MAP, IH_FILTER, IH_TAKE, IH_DROP, IH_FLATMAP, IH_CONCAT, IH_ZIP, IH_CHUNKS, IH_WINDOWS, IH_WINDOWSP, IH_END }
 
 fn it_ctor(this, n, a) { if (NT == UNDEF || NT == CALLEE) typeerr("Abstract class Iterator not directly constructable"); return newobj(T_OBJ, protofrom(NT, IteratorProto), 8); }
 fn needit(v) { if (!isobj(v)) typeerr("Iterator helper called on non-object"); }
@@ -20,12 +20,60 @@ fn limitarg(this, v) {
   if (k == NAN) { closequiet(this); rangeerr(concat(tostring(v), " must be positive")); }
   s = toint(k);
   if (s < 0) { closequiet(this); rangeerr(concat(tostring(k), " must be positive")); }
+  if (k != INF && s > MAXSAFE - 1) { closequiet(this); rangeerr(concat(tostring(k), " is too large")); }
   return k == INF ? -1 : s;
 }
 fn ip_take(this, n, a) { var k = limitarg(this, a[0]), h = mkhelper(this, IH_TAKE, 0); h.d6 = k; return h; }
 fn ip_drop(this, n, a) { var k = limitarg(this, a[0]), h = mkhelper(this, IH_DROP, 0); h.d6 = k; return h; }
+fn sizearg(this, v) {
+  needit(this);
+  if (!isnum(v) || !isintegral(v)) { closequiet(this); typeerr("size must be an integral number"); }
+  v = toint(v);
+  if (v < 1 || v > 4294967295) { closequiet(this); rangeerr("size is out of range"); }
+  return mkint(v);
+}
+fn ip_chunks(this, n, a) { var k = sizearg(this, a[0]), h = mkhelper(this, IH_CHUNKS, k); h.d6 = list(); return h; }
+fn ip_windows(this, n, a) {
+  var k = sizearg(this, a[0]), h, m = 0;
+  if (a[1] != UNDEF) {
+    m = -1;
+    if (isstr(a[1])) m = streq(a[1], "only-full") ? 0 : streq(a[1], "allow-partial") ? 1 : -1;
+    if (m < 0) { closequiet(this); typeerr("undersized must be 'only-full' or 'allow-partial'"); }
+  }
+  h = mkhelper(this, m ? IH_WINDOWSP : IH_WINDOWS, k); h.d6 = list();
+  return h;
+}
+fn ip_includes(this, n, a) {
+  var k = 0, v = a[1], nx, r;
+  needit(this);
+  if (v != UNDEF) {
+    if (!isnum(v) || (v != INF && v != NINF && !isintegral(v))) { closequiet(this); typeerr("skippedElements must be an integral number"); }
+    if (v == INF) k = -1; else k = v == NINF ? -2 : toint(v);
+    if (k < -1 || (k < 0 && v != INF) || k > MAXSAFE - 1) { closequiet(this); rangeerr("skippedElements is out of range"); }
+  }
+  nx = get(this, "next");
+  while (1) {
+    r = stepit(this, nx);
+    if (!r) return FALSE;
+    if (k) { if (k > 0) k -= 1; continue; }
+    if (samezero(r, a[0])) { closeobj(this); return TRUE; }
+  }
+}
+fn ip_join(this, n, a) {
+  var sep = ",", nx, r, s = sp, out = "", first = 1;
+  needit(this);
+  if (a[0] != UNDEF) { try { sep = tostring(a[0]); } catch (e) { sp = s; closequiet(this); throw e; } }
+  nx = get(this, "next");
+  while (1) {
+    r = stepit(this, nx);
+    if (!r) return out;
+    if (!first) out = concat(out, sep);
+    first = 0;
+    if (!nullish(r)) { try { r = tostring(r); } catch (e) { sp = s; closequiet(this); throw e; } out = concat(out, r); }
+  }
+}
 fn helpernext(h) {
-  var v, r, s = sp, l;
+  var v, r, s = sp, l, k;
   switch (h.d2) {
     case IH_MAP:
       v = stepit(h.d0, h.d4); if (!v) return 0;
@@ -68,6 +116,24 @@ fn helpernext(h) {
         if (v) return v;
         l[3] = 0;
       }
+    case IH_CHUNKS, IH_WINDOWS, IH_WINDOWSP:
+      k = intval(h.d5); l = h.d6;
+      while (1) {
+        v = stepit(h.d0, h.d4);
+        if (!v) {
+          r = l.llen && (h.d2 == IH_CHUNKS || (h.d2 == IH_WINDOWSP && l.llen < k));
+          h.d2 = IH_END;
+          return r ? arrfromlist(l) : 0;
+        }
+        if (h.d2 != IH_CHUNKS && l.llen == k) { copychars(l.lvec + 2, l.lvec + 3, k - 1); l.llen -= 1; }
+        push(l, v);
+        if (l.llen == k) {
+          if (h.d2 != IH_CHUNKS) return arrfrom(l.lvec + 2, k);
+          h.d6 = list();
+          return arrfromlist(l);
+        }
+      }
+    case IH_END: return 0;
     default: return zipnext(h);
   }
 }
@@ -98,7 +164,8 @@ fn ih_return(this, n, a) {
   if (st == 2) return iterresult(UNDEF, 1);
   this.d1 = st ? 1 : 2;
   try {
-    if (k == IH_CONCAT) { if (this.d6[3]) closeobj(this.d6[3]); }
+    if (k == IH_END) ;
+    else if (k == IH_CONCAT) { if (this.d6[3]) closeobj(this.d6[3]); }
     else if (k == IH_ZIP) closeall(this.d5, 0);
     else {
       if (k == IH_FLATMAP && this.d6) if (this.d6[3]) { try { closeobj(this.d6[3]); } catch (e) { sp = s; closequiet(this.d0); throw e; } }
@@ -268,6 +335,7 @@ fn inititer() {
   def(c, "from", &it_from, 1); def(c, "concat", &it_concat, 0); def(c, "zip", &it_zip, 1); def(c, "zipKeyed", &it_zipkeyed, 1);
   defsym(p, SYM_ITERATOR, "[Symbol.iterator]", &retthis, 0); defsym(p, SYM_DISPOSE, "[Symbol.dispose]", &ip_dispose, 0);
   def(p, "map", &ip_map, 1); def(p, "filter", &ip_filter, 1); def(p, "take", &ip_take, 1); def(p, "drop", &ip_drop, 1); def(p, "flatMap", &ip_flatmap, 1); def(p, "reduce", &ip_reduce, 1);
+  def(p, "chunks", &ip_chunks, 1); def(p, "windows", &ip_windows, 1); def(p, "includes", &ip_includes, 1); def(p, "join", &ip_join, 1);
   def(p, "toArray", &ip_toarray, 0); def(p, "forEach", &ip_foreach, 1); def(p, "some", &ip_some, 1); def(p, "every", &ip_every, 1); def(p, "find", &ip_find, 1);
   addprop(p, SYM_TOSTRINGTAG, mkpair(mknative(&ip_gettag, "get [Symbol.toStringTag]", 0), mknative(&ip_settag, "set [Symbol.toStringTag]", 1)), F_ACC + F_C);
   addprop(p, "constructor", mkpair(mknative(&ip_getctor, "get constructor", 0), mknative(&ip_setctor, "set constructor", 1)), F_ACC + F_C);
