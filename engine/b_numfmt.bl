@@ -206,11 +206,11 @@ fn setdigits(n, r, minf) {
 }
 fn rounddigits(x, m, e) {
   // FormatNumericToString for m * 10^e and the sign nvS
-  var rs, rf, n, mag, usesd, i;
+  var rs, rf, n, mag, usesd, i, rs2 = 0;
   usesd = x.nxround == NR_SIGNIFICANT;
   if (x.nxmins > 0) {
     mag = m ? declen(m) - 1 + e : 0; rs = mag - x.nxmaxs + 1;
-    if (x.nxround >= NR_MORE) { rf = 0 - x.nxmaxf; usesd = x.nxround == NR_MORE ? rs <= rf : rs > rf; }
+    if (x.nxround >= NR_MORE) { rf = 0 - x.nxmaxf; if (rs == rf && m) if (declen(rounded(m, e, rs, 1, x.nxmode, nvS)) - 1 + rs > mag) rs2 = 1; usesd = x.nxround == NR_MORE ? rs + rs2 <= rf : rs + rs2 > rf; }   // one digit more after rounding counts
   }
   if (usesd) {
     n = rounded(m, e, rs, 1, x.nxmode, nvS);
@@ -220,7 +220,7 @@ fn rounddigits(x, m, e) {
   if (x.nxstrip) { for (i = 0; i < rdF.slen && rdF[i + 4] == '0'; i++); if (i == rdF.slen) rdF = ""; }
   if (rdI.slen < x.nxmini) { n = newstr(x.nxmini); for (i = 0; i < n.slen; i++) n[i + 4] = i < n.slen - rdI.slen ? '0' : rdI[i + 4 - n.slen + rdI.slen]; rdI = n; }
 }
-fn compentry(x, mag) { if (!x.nxcomp) x.nxcomp = splitstr(iget(x, x.nxstyle == 2 && x.nxcurd != 3 ? "Cc" : x.nxlong ? "Cl" : "Cs"), '|'); return at(x.nxcomp, mag > 14 ? 11 : mag - 3); }
+fn compentry(x, mag) { if (!x.nxcomp) x.nxcomp = splitstr(iget(x, x.nxstyle == 2 && x.nxcurd != 3 ? "Cc" : x.nxlong ? "Cl" : "Cs"), '|'); return at(x.nxcomp, mag > x.nxcomp.llen + 2 ? x.nxcomp.llen - 1 : mag - 3); }
 fn magexp(x, mag) {
   // the power of ten taken out of a number of this magnitude
   var s, d, i;
@@ -230,7 +230,7 @@ fn magexp(x, mag) {
     case NN_COMPACT:
       if (mag < 3) return 0;
       s = compentry(x, mag); d = 0; for (i = 0; isdigit(s[i + 4]); i++) d = d * 10 + s[i + 4] - '0';
-      return (mag > 14 ? 14 : mag) - d + 1;
+      return (mag > x.nxcomp.llen + 2 ? x.nxcomp.llen + 2 : mag) - d + 1;
   }
   return 0;
 }
@@ -331,8 +331,9 @@ fn cursymbol(x) {
 }
 fn issymbolch(c) { return c == '$' || c == '<' || c == '>' || c == '=' || c == '+' || c == '^' || c == '`' || c == '|' || c == '~' || (c >= 0xA2 && c <= 0xA9) || isspace(c) || c == 0xE3F || c == 0x9F2 || c == 0x9F3 || (c >= 0x20A0 && c < 0x20D0) || c == 0xFDFC || c == 0xFF04 || (c >= 0xFFE0 && c <= 0xFFE6); }
 fn signpattern(x, g, k) {
+  var p;
   // the pattern of a group for no sign, minus or plus
-  if (!x.nxpats) x.nxpats = splitstr(iget(x, "P"), '|');
+  if (!x.nxpats) { p = iget(x, concat("P", concat(x.nxnu, " "))); if (!p && !streq(x.nxnu, "arabext")) p = iget(x, "Platn "); x.nxpats = splitstr(p ? p : iget(x, "P"), '|'); }
   return at(x.nxpats, g * 3 + k);
 }
 fn part(l, t, s, lv) { push(l, t); push(l, s); push(l, lv); }
@@ -347,6 +348,12 @@ fn expand(x, l, pt, inner, lv, cur, approx, plus) {
   pt = flat(pt);
   for (i = 0; i <= pt.slen; i++) {
     c = i < pt.slen ? pt[i + 4] : 1;
+    if (approx) if (c == '-' || c == '+' || (c == 0x200E && i + 1 < pt.slen && (pt[i + 5] == '-' || pt[i + 5] == '+'))) {
+      // the sign for "about" goes in front of the sign and its direction mark, or in their place
+      if (b.llen) { part(l, NP_LIT, bufstr(b), lv); b = list(); }
+      part(l, NP_APPROX, sym(x, 9), lv); approx = 0;
+      if (!plus) { if (c == 0x200E) i++; continue; }
+    }
     if (c != 1 && c != 2 && c != 3 && c != 0xA4 && (lv != NL_SIGN || (c != '-' && c != '+' && c != '%'))) { push(b, c); continue; }
     if (b.llen) { part(l, NP_LIT, bufstr(b), lv); b = list(); }
     if (i == pt.slen) break;
@@ -356,8 +363,8 @@ fn expand(x, l, pt, inner, lv, cur, approx, plus) {
         for (j = 0; j < inner.llen; j++) push(l, at(inner, j));
         if (i + 1 < pt.slen) if (pt[i + 5] == 0xA4) curgap(x, l, inner, inner.llen - 3, flat(cur)[4], lv);
       case 2, 3: q = i + 1; while (pt[q + 4] != c) q++; part(l, c == 2 ? NP_COMP : NP_UNIT, substr(pt, i + 1, q), lv); i = q;
-      case '-', '+': if (streq(x.nxnu, "arab") && x.nxord != 15) part(l, NP_LIT, charstr(0x61C), lv); if (approx) part(l, NP_APPROX, sym(x, 9), lv); if (plus || !approx) part(l, c == '-' ? NP_MINUS : NP_PLUS, sym(x, c == '-' ? 2 : 3), lv);
-      case '%': part(l, NP_PERCENT, sym(x, 4), lv); if (streq(x.nxnu, "arab") && x.nxord != 15) part(l, NP_LIT, charstr(0x61C), lv);
+      case '-', '+': if (streq(x.nxnu, "arab")) part(l, NP_LIT, charstr(0x61C), lv); part(l, c == '-' ? NP_MINUS : NP_PLUS, sym(x, c == '-' ? 2 : 3), lv);
+      case '%': part(l, NP_PERCENT, sym(x, 4), lv); if (streq(x.nxnu, "arab")) part(l, NP_LIT, charstr(0x61C), lv);
       default: part(l, NP_CUR, cur, lv);
     }
   }
@@ -394,7 +401,7 @@ fn nfparts(x, approx) {
   if (nvK == NV_FINITE) {
     if (st == 1 && !pct) nvE += 2;
     roundvalue(x); zero = rdZ;
-    s = rdI; n = s.slen; gs = streq(x.nxnu, "latn") ? sym(x, 11) : at(splitstr(iget(x, "N"), '|'), 11); sec = (st == 2 ? sym(x, 14)[x.nxacct + 4] : gs[4]) - '0'; m = x.nxgroup == NG_ALWAYS ? 1 : x.nxgroup == NG_MIN2 ? 2 : gs[5] - '0';
+    s = rdI; n = s.slen; gs = streq(x.nxnu, "latn") ? sym(x, 11) : at(splitstr(iget(x, "N"), '|'), 11); sec = (st == 2 && x.nxcurd != 3 ? sym(x, 14)[(x.nxacct && x.nxsign != 1) + 4] : gs[4]) - '0'; m = x.nxgroup == NG_ALWAYS ? 1 : x.nxgroup == NG_MIN2 ? 2 : gs[5] - '0';
     if (x.nxgroup == NG_NONE || n < 3 + m) part(l, NP_INT, nudigits(x, s), NL_NUM);
     else {
       k = n - 3; i = k % sec; if (!i) i = sec; b = 0;
@@ -433,7 +440,7 @@ fn nfparts(x, approx) {
   if (st == 2 && !own) {
     if (x.nxcurd == 3) { g = 4; cur = uget(x, concat("M", concat(lowercase(x.nxcur), " "))); cur = cur ? bycat(cur, cat) : x.nxcur; }
     else {
-      cur = flat(cursymbol(x)); g = x.nxacct ? 5 : 2;
+      cur = flat(cursymbol(x)); g = x.nxacct && x.nxsign != 1 ? 5 : 2;     // without signs the accounting pattern is not used
     }
   }
   s = l; l = list(); expand(x, l, signpattern(x, g, approx && !sc ? 2 : sc), s, NL_SIGN, cur, approx, sc);
@@ -460,12 +467,13 @@ fn partsarr(l, src) {
 }
 
 // ---- ranges ----
+fn isgap(a, i) { return at(a, i) == NP_LIT && streq(at(a, i + 1), charstr(0xA0)); }   // the space next to a currency only depends on the digits
 fn levelsame(a, b, lv) {
   // do two lists have the same parts at a level?
   var i = 0, j = 0;
   while (1) {
-    while (i < a.llen && at(a, i + 2) != lv) i += 3;
-    while (j < b.llen && at(b, j + 2) != lv) j += 3;
+    while (i < a.llen && (at(a, i + 2) != lv || isgap(a, i))) i += 3;
+    while (j < b.llen && (at(b, j + 2) != lv || isgap(b, j))) j += 3;
     if (i >= a.llen || j >= b.llen) return i >= a.llen && j >= b.llen;
     if (at(a, i) != at(b, j) || !streq(at(a, i + 1), at(b, j + 1))) return 0;
     i += 3; j += 3;

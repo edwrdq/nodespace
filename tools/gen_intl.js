@@ -32,7 +32,7 @@ const NUMS = [0, 1, 2, 3, 5, 11, 21, 100, 1.5, 0.5, 1000000];
 const MANT = [, [1, 2, 3, 5, 1.5, 9], [21, 22, 23, 25, 11, 12, 21.5], [101, 102, 103, 105, 111, 121, 200]];
 function compact(t, d, o) {
   const f = nf(t, { ...o, notation: 'compact', compactDisplay: d, maximumFractionDigits: 1 }), out = [], pr = new Intl.PluralRules(t, { maximumFractionDigits: 1 });
-  for (let e = 3; e <= 14; e++) {
+  for (let e = 3; e <= (/^ja/.test(t) ? 19 : 14); e++) {
     const p1 = f.formatToParts(10 ** e), digits = p1.filter(x => x.type === 'integer').reduce((a, x) => a + [...x.value].length, 0), k = digits || 1;
     if (o && !part(p1, 'compact')) { out.push(k + ''); continue; }
     out.push(k + (digits ? '' : 'e' + part(p1, 'compact') + '\u0004') + plural(t, n => { const p = f.formatToParts(n * 10 ** (e - k + 1)); if (!part(p, 'integer')) return null; return [pr.select(n), pat(p)]; }, MANT[k] || [10 ** (k - 1)]));
@@ -58,7 +58,10 @@ const RUNITS = 'second minute hour day week month quarter year'.split(' ');
 const sizes0 = {}, memoY = {}, memo = f => { const m = new Map(); return t => { if (!m.has(t)) m.set(t, f(t)); return m.get(t); }; }; const count = (k, n) => sizes0[k] = (sizes0[k] || 0) + n;
 function build() { for (const l of LANGS) {
   E[l] = new Map(); const step = (k, f) => { const b = [...E[l]].join().length; f(); count(k, [...E[l]].join().length - b); };
-  step('numbers', () => { each(l, 'N', t => symbols(t + '-u-nu-latn')); for (const nu of ['arab', 'arabext']) each(l, 'N' + nu + ' ', t => { const v = symbols(t + '-u-nu-' + nu); return v; }, [l]); each(l, 'P', t => patterns(t)); });
+  step('numbers', () => { each(l, 'N', t => symbols(t + '-u-nu-latn')); for (const nu of ['arab', 'arabext']) each(l, 'N' + nu + ' ', t => { const v = symbols(t + '-u-nu-' + nu); return v; }, [l]); each(l, 'P', t => patterns(t));
+    // other digits can have other patterns; the marks around signs belong to the signs. iget looks for these first
+    const plain = s => s.replace(/[\u061c\u200e]+(?=[-+%])|(?<=[-+%])[\u061c\u200e]+/g, '');
+    for (const nu of ['latn', 'arab']) each(l, 'P' + nu + ' ', t => { const v = patterns(t + '-u-nu-' + nu); return plain(v) === plain(get(l, 'P', t)) ? undefined : nu === 'arab' ? plain(v) : v; }); });
   step('ranges', () => { const pr = new Intl.PluralRules(l), by = {}; for (const n of NUMS) by[pr.select(n)] ??= n;
     E[l].set('R' + l, CAT.map(a => CAT.map(b => by[a] === undefined || by[b] === undefined ? 5 : CAT.indexOf(pr.selectRange(by[a], by[b]))).join('')).join('')); });
   step('lists', () => { const S = l === 'he' ? [...'אבגד'] : [...'ABCD']; for (const ty of ['conjunction', 'disjunction', 'unit']) for (const d of ['short', 'long', 'narrow']) for (const t of locs[l]) {

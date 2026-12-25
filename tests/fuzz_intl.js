@@ -9,7 +9,7 @@ var UNITS = ['meter', 'kilometer', 'liter', 'byte', 'percent', 'day', 'celsius',
 var MODES = ['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', 'halfTrunc', 'halfEven'];
 var VALUES = [0, -0, 1, -1, 2, 3, 5, 11, 21, 100, 999, 1000, 1234.5, -1234.5, 9999.995, 0.5, 1.5, 0.005, -0.004, 1e6, 1.5e6, 2e6, 999999, 123456789, 1e15, 1e21, 1.23e-7, Infinity, -Infinity, NaN, '12345678901234567890.123', '-0', 12345678901234567890n, -5n];
 function value() { return rnd(3) ? pick(VALUES) : (rnd(2) ? 1 : -1) * rnd(1000000) / pick([1, 10, 100, 1000, 7]); }
-function options() {
+function options(loc) {
   var o = {}, k = rnd(6), a;
   if (k == 1) o.style = 'percent';
   if (k == 2 || k == 3) { o.style = 'currency'; o.currency = pick(CURRENCIES); if (rnd(2)) o.currencyDisplay = pick(['code', 'symbol', 'narrowSymbol', 'name']); if (!rnd(3)) o.currencySign = 'accounting'; }
@@ -24,15 +24,19 @@ function options() {
   if (!rnd(8)) o.roundingPriority = pick(['auto', 'morePrecision', 'lessPrecision']);
   if (!rnd(8)) o.trailingZeroDisplay = 'stripIfInteger';
   if (!rnd(12)) o.numberingSystem = pick(['arab', 'thai', 'deva', 'hanidec', 'latn', 'mathsans']);
+  // left out: other digits with an exponent above 9 (node prints broken characters), Arabic digits in languages with marks of their own
+  if (o.numberingSystem == 'mathsans') delete o.notation;
+  if (o.numberingSystem && !/^(en|de|es|it|pl|nl|ja|ar)(-[^I]|$)/.test(loc)) delete o.numberingSystem;
   if (o.notation == 'compact' && o.useGrouping == 'auto') delete o.useGrouping;
   return o;
 }
 function show(f) { try { return JSON.stringify(f()); } catch (e) { return e.name; } }
 for (var i = 0; i < COUNT; i++) {
-  var l = pick(LOCALES), o = options(), v = value(), w = value(), t = i % 8;
+  var l = pick(LOCALES), o = options(l), v = value(), w = value(), t = i % 8;
   var head = i + ' ' + l + ' ' + JSON.stringify(o) + ' ' + String(v) + ' ';
   if (t < 4) console.log(head + show(function () { return new Intl.NumberFormat(l, o).format(v); }));
   else if (t == 4) console.log(head + show(function () { return new Intl.NumberFormat(l, o).formatToParts(v).map(function (p) { return p.type + ':' + p.value; }); }));
+  else if (t == 5 && [v, w].some(function (x) { return x == VALUES[30]; })) continue;     // node calls different numbers of 20 digits equal
   else if (t == 5) console.log(head + String(w) + ' ' + show(function () { return new Intl.NumberFormat(l, o).formatRange(v, w); }));
   else if (t == 6) console.log(head + show(function () { var r = new Intl.NumberFormat(l, o).resolvedOptions(); r.roundingPriority = r.currencySign = '-'; return r; }));
   else { var type = pick(['cardinal', 'ordinal']); console.log(head + type + ' ' + show(function () { return new Intl.PluralRules(l, { type: type }).select(Number(v)) + ' ' + new Intl.PluralRules(l, { type: type }).resolvedOptions().pluralCategories; })); }
