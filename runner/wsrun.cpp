@@ -20,7 +20,7 @@ enum Op : uint8_t { PUSH, DUP, COPY, SWAP, DROP, SLIDE, ADD, SUB, MUL, DIV, MOD,
 struct Ins { Op op; cell arg; };  // arg: tagged cell for PUSH, plain count or target index otherwise
 
 static std::vector<Ins> prog;
-static bool optFloor = false, optInterp = false;
+static bool optStrict = false, optFloor = false, optInterp = false;
 static size_t optMemMB = 4096;
 static double optTime = 0;
 static int optBatch = 0;
@@ -131,7 +131,11 @@ static bool growHeap(u64 taggedAddr) {
   ctx.limit = std::min<u64>(want, (u64)(RESERVE / 8) << 1);
   return true;
 }
+// --strict: reading a cell that was never written is an error, as in some other interpreters
+static std::vector<bool> written;
 static cell hLoad(Ctx *c) {
+  if (optStrict && !isBig(c->a) && c->a >= 0 && (u64)c->a < (u64)(RESERVE / 8) << 1 && ((size_t)(c->a >> 1) >= written.size() || !written[(size_t)(c->a >> 1)]))
+    die(4, ("read of unwritten heap cell " + std::to_string(c->a >> 1)).c_str());
   if ((u64)c->a < c->limit) return heap[c->a >> 1];
   if (isBig(c->a)) die(4, "heap address too large");
   if (c->a >= 0 && (u64)c->a < (u64)(RESERVE / 8) << 1) return 0;
@@ -144,6 +148,7 @@ static cell hStore(Ctx *c) {
     if (c->a < 0 || !growHeap((u64)c->a)) { farHeap[c->a] = c->b; return 0; }
   }
   heap[c->a >> 1] = c->b;
+  if (optStrict) { size_t k = (size_t)(c->a >> 1); if (k >= written.size()) written.resize(k * 2 + 1024); written[k] = true; }
   return 0;
 }
 static cell hPutc(Ctx *c) {
@@ -413,6 +418,7 @@ int main(int argc, char **argv) {
     std::string a = argv[i];
     if (a == "--interp") optInterp = true;
     else if (a == "--floor") optFloor = true;
+    else if (a == "--strict") optStrict = optInterp = true;
     else if (a == "--profile") optProfile = optInterp = true;
     else if (a == "--time" && i + 1 < argc) optTime = atof(argv[++i]);
     else if (a == "--mem" && i + 1 < argc) optMemMB = (size_t)atol(argv[++i]);
@@ -427,6 +433,7 @@ int main(int argc, char **argv) {
       "usage: wsrun [options] program.ws [input files...]\n"
       "  --interp      use the exact interpreter instead of compiling\n"
       "  --floor       division rounds down (default: towards zero)\n"
+      "  --strict      interpret, and reject reads of heap cells that were never written\n"
       "  --time SEC    stop after SEC seconds (exit status 124)\n"
       "  --mem MB      heap limit (default 4096)\n"
       "  --nul         append one NUL character to the input\n"

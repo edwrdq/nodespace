@@ -47,6 +47,9 @@ for mode in ([], ['--interp']):
     r = run(P(88) + o['putc'] + cat, '--batch', '2', *mode, inp=jobs)
     outs = [open(d + '/out%d' % i).read() for i in range(4)]
     check(m + ' batch', outs == ['file%dfile0' % i for i in range(4)] and r[1].count(b'\t0\t') == 4, (r, outs))
+r = run(P(5) + o['load'] + o['putn']); check('unwritten cell reads 0', r[:2] == (0, b'0'), r)
+r = run(P(5) + o['load'] + o['putn'], '--strict'); check('--strict unwritten cell', r[0] == 4 and 'unwritten' in r[2], r)
+r = run(P(5) + P(7) + o['store'] + P(5) + o['load'] + o['putn'], '--strict'); check('--strict written cell', r[:2] == (0, b'7'), r)
 r = run(JMP(9)); check('missing label', r[0] == 2)
 r = run(' \t\t'); check('bad program', r[0] == 2)
 print('runner: %d failures' % fails)

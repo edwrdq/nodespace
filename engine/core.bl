@@ -45,6 +45,8 @@ fn newchunk(n) {
     }
     prev = c; c = c[2];
   }
+  // every cell below hiwater must have been written: mark() may look at any of them
+  for (; hiwater < top; hiwater++) hiwater[0] = 0;
   bump = top;
   top += n > 65536 ? n : 65536;
   bumpend = top;
@@ -84,8 +86,8 @@ hot fn mark(a, b) {
 fn gc() {
   var p, n, run, i;
   gcruns++;
-  if (bumpend > bump) { bump[0] = bump * 64; bump[1] = (bumpend - bump) * 2; }
-  if (bump + 2 > hiwater) hiwater = bump + 2;
+  if (bump > hiwater) hiwater = bump;
+  if (bumpend > bump) { bump[0] = bump * 64; bump[1] = (bumpend - bump) * 2; if (bump + 2 > hiwater) hiwater = bump + 2; }
   msbase = ms = top;
   mark(0, __vars_end);
   mark(__shadow, __sp);
@@ -115,6 +117,8 @@ fn freerun(p, e) {
   var n = e - p;
   p[0] = p * 64; p[1] = n * 2;
   if (n < 4) return 0;
+  if (p + 3 > hiwater) hiwater = p + 3;
+  if (n <= 64) for (; hiwater < e; hiwater++) hiwater[0] = 0;
   if (n <= 64) { p[2] = freel[n]; freel[n] = p; }
   else { p[2] = chunks; chunks = p; }
 }
@@ -262,6 +266,7 @@ fn growatoms() {
 fn initmem() {
   H0 = __heap + VSTK_SIZE; H0 = H0 + H0 % 2;
   bump = bumpend = top = hiwater = H0;
+  for (sp = __heap; sp < H0; sp++) sp[0] = 0;      // the collector may look a little above the stack pointer
   sp = __heap; gclimit = 8000000;
   atomcap = 4096; atomtab = alloc(T_VEC, atomcap + 2);
 }

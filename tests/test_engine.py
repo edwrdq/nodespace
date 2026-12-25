@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Tests of engine.ws: the file itself, and programs whose output must equal node's.
 
-Every program runs under a time and a memory limit, on our runner (compiled, and interpreted with floor division)
+Every program runs under a time and a memory limit, on our runner (compiled, and interpreted with floor division and an error for
+reading a heap cell that was never written)
 and on the third-party interpreter. wsc runs with -e big: its default mode damages its own heap when a 64-bit
 overflow makes it change to big integers (see DECISIONS.md). FizzBuzz must also work in the default mode."""
 import os, sys, glob, resource, subprocess, concurrent.futures as cf
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); os.chdir(ROOT)
 RUN, WSC, E = 'build/wsrun', 'third_party/whitespace-rs/target/release/wsc', 'engine.ws'
-MODES = {'runner': [RUN, '--time', '30', '--mem', '400', E], 'interpreted, floor division': [RUN, '--interp', '--floor', '--time', '60', '--mem', '400', E],
+MODES = {'runner': [RUN, '--time', '30', '--mem', '400', E], 'strict, floor division': [RUN, '--strict', '--floor', '--time', '80', '--mem', '400', E],
          'third-party': [WSC, '-e', 'big', E], 'third-party, default mode': [WSC, E]}
 # the runner reserves address space and has its own memory limit
 def limits(): resource.setrlimit(resource.RLIMIT_AS, (8 << 30, 8 << 30)); resource.setrlimit(resource.RLIMIT_CPU, (90, 90))
@@ -37,7 +38,7 @@ def reproducible():
 def main():
     jobs = [(only_whitespace,), (protected,), (reproducible,)] + [(program, 'tests/fizzbuzz.js', m) for m in MODES]
     for f in sorted(glob.glob('tests/js/*.js')):
-        jobs += [(program, f, 'runner'), (program, f, 'interpreted, floor division')]
+        jobs += [(program, f, 'runner'), (program, f, 'strict, floor division')]
         if not f.endswith('gc.js'): jobs.append((program, f, 'third-party'))     # too much work for its slow mode
     bad = 0
     with cf.ThreadPoolExecutor(max(2, os.cpu_count() // 2)) as ex:
