@@ -123,7 +123,7 @@ fn notyped(o) {
   if (segidx(CALLEE.d1, "at|join|slice|sort|subarray|toReversed|toSorted|toLocaleString") >= 0 || strfind(CALLEE.d1, "get ", 0) == 0) badthis(o);
   typeerr("this is not a typed array.");
 }
-fn tacheck(o) { if (ty0(o) != T_TYPED) notyped(o); if (taoob(o)) typeerr("Cannot perform the operation on a detached or out of bounds ArrayBuffer"); return o; }
+fn tacheck(o) { if (ty0(o) != T_TYPED) notyped(o); if (taoob(o)) lostbuffer(0); return o; }
 fn tacheckw(o) { tacheck(o); if (o.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); return o; }
 
 // ---- ArrayBuffer ----
@@ -147,7 +147,7 @@ fn ab_ctor(this, n, a) { return abufctor(a, T_ABUF, ABufProto); }
 fn sab_ctor(this, n, a) { return abufctor(a, T_SABUF, SABufProto); }
 fn ab_isview(this, n, a) { return mkbool(ty0(a[0]) == T_TYPED || ty0(a[0]) == T_DATAVIEW); }
 fn ab_need(v) { if (ty0(v) != T_ABUF) badthis(v); return v; }
-fn ab_live(b) { if (b.d2) typeerr("Cannot perform the operation on a detached ArrayBuffer"); return b; }
+fn ab_live(b) { if (b.d2) lostbuffer(1); return b; }
 fn ab_len(this, n, a) { ab_need(this); return mkint(this.d2 ? 0 : this.d1); }
 fn ab_max(this, n, a) { ab_need(this); return mkint(this.d2 ? 0 : this.d3 >= 0 ? this.d3 : this.d1); }
 fn ab_resizable(this, n, a) { ab_need(this); return mkbool(this.d3 >= 0); }
@@ -227,7 +227,7 @@ fn ta_ctor(this, n, a) {
     return mktyped(k, pr, v, off, len);
   }
   if (ty(v) == T_TYPED) {
-    if (taoob(v)) typeerr("Cannot construct from an out of bounds typed array");
+    if (taoob(v)) lostbuffer(0);
     len = talen(v); if (isbigkind(k) != isbigkind(v.d3)) typeerr("Cannot mix BigInt and other types, use explicit conversions");
     o = newtyped(k, pr, len);
     for (i = 0; i < len; i++) taput(o, i, taget(v, i));
@@ -508,17 +508,17 @@ fn dv_ctor(this, n, a) {
   var b = a[0], off, len, pr, o, bl;
   if (NT == UNDEF) typeerr("Constructor DataView requires 'new'");
   if (ty0(b) != T_ABUF && ty0(b) != T_SABUF) typeerr("First argument to DataView constructor must be an ArrayBuffer");
-  off = toindexv(a[1], "Start offset ", " is outside the bounds of the buffer"); if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
+  off = toindexv(a[1], "Start offset ", " is outside the bounds of the buffer"); if (b.d2) lostbuffer(1);
   if (off > b.d1) rangeerr(cat3("Start offset ", describe(a[1]), " is outside the bounds of the buffer"));
   if (a[2] == UNDEF) len = b.d3 >= 0 ? -1 : b.d1 - off; else { bl = b.d1; len = toindexv(a[2], "Invalid DataView length ", ""); if (off + len > bl) rangeerr(concat("Invalid DataView length ", describe(a[2]))); }
   pr = protofrom(NT, DataViewProto);
-  if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
+  if (b.d2) lostbuffer(1);
   if (off > b.d1 || (a[2] != UNDEF && off + len > b.d1)) rangeerr("Invalid DataView length");
   o = newobj(T_DATAVIEW, pr, 12); o.d0 = b; o.d1 = off; o.d2 = len;
   return o;
 }
 fn dv_need(v) { if (ty0(v) != T_DATAVIEW) badthis(v); return v; }
-fn dv_live(v) { if (taoob(v)) typeerr("DataView is detached or out of bounds"); return v.d2 >= 0 ? v.d2 : v.d0.d1 - v.d1; }
+fn dv_live(v) { if (taoob(v)) lostbuffer(0); return v.d2 >= 0 ? v.d2 : v.d0.d1 - v.d1; }
 fn dv_buffer(this, n, a) { return dv_need(this).d0; }
 fn dv_bytelen(this, n, a) { dv_need(this); return taoob(this) ? 1 : mkint(dv_live(this)); }
 fn dv_byteoff(this, n, a) { dv_need(this); return taoob(this) ? 1 : mkint(this.d1); }
@@ -532,9 +532,9 @@ fn concat2(a, b) { return atomize(flat(concat(a, b))); }
 // ---- Atomics ----
 fn atcheck(o, wait) {
   var k;
+  if (ty0(o) == T_TYPED) tacheck(o);
   k = ty0(o) == T_TYPED ? o.d3 : TA_F16;
   if (wait ? k != TA_I32 && k != TA_BI : k == TA_U8C || k >= TA_F16) typeerr(concat(describe(o), wait ? " is not an int32 or BigInt64 typed array." : " is not an integer typed array."));
-  tacheck(o);
 }
 fn atindex(o, v) { var len = talen(o), i = toindexm(v, "Invalid atomic access index"); if (i >= len) rangeerr("Invalid atomic access index"); return i; }
 fn atrmw(a, op) {

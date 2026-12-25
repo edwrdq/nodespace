@@ -64,7 +64,7 @@ fn o_values(this, n, a) { return enumlist(a[0], 1); }
 fn o_entries(this, n, a) { return enumlist(a[0], 2); }
 fn setintegrity(o, frozen) {
   var ks, i, d, e;
-  if (!prevent(o)) cantprevent(o);
+  if (!prevent(o)) { if (ty(o) == T_TYPED) typeerr(frozen ? "Cannot freeze" : "Cannot seal"); cantprevent(o); }
   if (ty(o) == T_TYPED) if (talen(o)) typeerr(frozen ? "Cannot freeze array buffer views with elements" : "Cannot seal array buffer views with elements");
   ks = ownkeys(o, 3);
   for (i = 0; i < ks.llen; i++) {

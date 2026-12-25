@@ -8,6 +8,7 @@ overflow makes it change to big integers (see DECISIONS.md). FizzBuzz must also 
 import os, sys, glob, resource, subprocess, concurrent.futures as cf
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); os.chdir(ROOT)
 RUN, WSC, E = 'build/wsrun', 'third_party/whitespace-rs/target/release/wsc', 'engine.ws'
+resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))      # writing a core takes minutes and would look like a timeout
 MODES = {'runner': [RUN, '--time', '30', '--mem', '400', E], 'strict, floor division': [RUN, '--strict', '--floor', '--time', '80', '--mem', '400', E],
          'third-party': [WSC, '-e', 'big', E], 'third-party, default mode': [WSC, E]}
 # the runner reserves address space and has its own memory limit
@@ -15,6 +16,8 @@ def limits(): resource.setrlimit(resource.RLIMIT_AS, (8 << 30, 8 << 30)); resour
 def run(cmd, data):
     try: r = subprocess.run(cmd, input=data, capture_output=True, timeout=100, preexec_fn=limits if cmd[0] == WSC else None)
     except subprocess.TimeoutExpired: return b'TIMEOUT'
+    if r.returncode < 0 or b'internal crash' in r.stderr:
+        os.makedirs('build/crashes', exist_ok=True); open('build/crashes/test_engine_%d.txt' % os.getpid(), 'ab').write(repr((cmd, r.returncode, r.stderr, data[:300])).encode() + b'\n')
     return r.stdout if r.returncode == 0 else r.stdout + b'\nexit code %d: ' % r.returncode + r.stderr[-300:]
 WANT = {}      # node's answers, asked for before the machine is busy: node's timers follow the real clock
 def answer(f):

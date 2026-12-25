@@ -308,6 +308,17 @@ hot fn iterinit(p, v) {
   p[0] = itobj; p[1] = itnext;
 }
 // the next value, or 0 at the end
+// a hole in a pattern: the value is not read
+fn iterskip(p) {
+  var r = p[0];
+  if (p[2] == TRUE) return 0;
+  if (isint(p[1])) if (ty(r) == T_ARRAY) { iterstep(p); return 0; }
+  p[2] = TRUE;
+  r = call0(p[1], r);
+  if (!isobj(r)) typeerr(concat("Iterator result ", concat(describe(r), " is not an object")));
+  if (!truthy(get(r, "done"))) p[2] = FALSE;
+  return 0;
+}
 hot fn iterstep(p) {
   var r, i;
   if (p[2] == TRUE) return 0;
@@ -892,7 +903,7 @@ hot fn run() {
           case OP_GETPRIV: sp--; sp[-1] = privget(sp[-1], sp[0]); pc++;
           case OP_PUTPRIV: privset(sp[-3], sp[-2], sp[-1]); sp[-3] = sp[-1]; sp -= 2; pc++;
           case OP_HASPRIV: a = sp[-2]; if (!isobj(a)) typeerr(cat3("Cannot use 'in' operator to search for '", sp[-1].symcls && !sp[-1].symstat ? sp[-1].symcls : sp[-1].symdesc, cat3("' in ", describe(a), ""))); sp--; sp[-1] = mkbool(find(a, sp[0])); pc++;
-          case OP_TOKEY: a = sp[-1]; if (!isint(a) || a < 0) { if (pc[1]) if (nullish(sp[-2])) typeerr("Cannot read properties of undefined"); k = tokey(a); sp[-1] = keyval(k); } pc += 2;
+          case OP_TOKEY: a = sp[-1]; if (!isint(a) || a < 0) { if (pc[1]) if (nullish(sp[-2])) { if (isobj(a)) typeerr(concat("Cannot read properties of ", tostring(sp[-2]))); reading(sp[-2], keystr(tokey(a))); } k = tokey(a); sp[-1] = keyval(k); } pc += 2;
           hot case OP_ADD:
             a = sp[-2]; b = sp[-1]; sp--;
             if (a % 2 && b % 2) { r = a + b - 1; if (r > VLIM || r < -VLIM) r = mknum(intval(r)); }
@@ -1137,6 +1148,7 @@ hot fn run() {
           case OP_NEWPRIV: a = newsym(pc[1], 2); a.symcls = pc[2]; a.symstat = pc[3]; sp[0] = a; sp++; pc += 4;
           case OP_ITERINIT: sp--; iterinit(fp + pc[1] + LOC, sp[0]); pc += 2;
           case OP_ITERNEXT: a = iterstep(fp + pc[1] + LOC); if (a) { sp[0] = a; sp++; pc += 3; } else pc = pc[2];
+          case OP_ITERSKIP: iterskip(fp + pc[1] + LOC); pc += 2;
           case OP_ITERSTEP: a = iterstep(fp + pc[1] + LOC); sp[0] = a ? a : UNDEF; sp++; pc += 2;
           case OP_ITERREST: a = newarray(0); sp[0] = a; sp++; while (1) { r = iterstep(fp + pc[1] + LOC); if (!r) break; arrpush(a, r); } pc += 2;
           case OP_ITERCLOSE: iterclose(fp + pc[1] + LOC); pc += 2;

@@ -30,6 +30,7 @@ with cf.ThreadPoolExecutor(int(os.environ.get('JOBS', os.cpu_count()))) as ex:
         lines = [('Uncaught ' + x.split()[1].rstrip(':')) if x.startswith('Uncaught ') else x for x in (o.split('\n') if o else [])]
         if lines == (w.split('\n') if w else []) and not e.strip(): continue
         bad += 1
+        if 'wsrun:' in e: os.makedirs('build/crashes', exist_ok=True); open(f'build/crashes/{"".join(only[-1:])}_{seed}_{i}.txt', 'w', errors='replace').write(e + '\n' + p)     # the runner's whole report
         if keep: os.makedirs('build/fuzz_js', exist_ok=True); open(f'build/fuzz_js/{seed}_{i}.js', 'w', errors='replace').write(p)
         if bad <= limit:
             a, b = w.split('\n'), lines; k = next((j for j in range(max(len(a), len(b))) if a[j:j + 1] != b[j:j + 1]), 0)

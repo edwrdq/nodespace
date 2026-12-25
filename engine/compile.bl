@@ -13,7 +13,7 @@ enum {
   OP_ARRAY, OP_NEWARRAY, OP_APPEND, OP_APPENDHOLE, OP_SPREAD, OP_NEWOBJ, OP_NEWNULL, OP_DEFPROP, OP_DEFELEM, OP_DEFMETHOD, OP_DEFACC, OP_SETPROTO, OP_COPYDATA, OP_SETNAME, OP_OBJREST, OP_REQOBJ,
   OP_FUNC, OP_REGEX, OP_TEMPLATE, OP_TOSTR, OP_CONCAT,
   OP_MKCLASS, OP_DEFCM, OP_DEFFIELD, OP_DEFACCESSOR, OP_DECOR, OP_DECORCLASS, OP_RUNSTATIC, OP_NEWPRIV,
-  OP_ITERINIT, OP_ITERNEXT, OP_ITERSTEP, OP_ITERREST, OP_ITERCLOSE, OP_ITERCLOSET, OP_AITERINIT, OP_AITERCALL, OP_AITERCHK, OP_AITERRET, OP_AITERRETT, OP_CHKOBJ, OP_FORIN, OP_FORINNEXT,
+  OP_ITERINIT, OP_ITERNEXT, OP_ITERSTEP, OP_ITERSKIP, OP_ITERREST, OP_ITERCLOSE, OP_ITERCLOSET, OP_AITERINIT, OP_AITERCALL, OP_AITERCHK, OP_AITERRET, OP_AITERRETT, OP_CHKOBJ, OP_FORIN, OP_FORINNEXT,
   OP_ARGS, OP_MARGS, OP_REST, OP_GENSTART, OP_ASYNCSTART, OP_YIELD, OP_AWAIT, OP_RESUME, OP_YSCALL, OP_YSCHK, OP_YIELDRAW, OP_PUSHMODE, OP_YSINIT,
   OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP,
   OP_GETLOC2, OP_GETLOCK, OP_SETLOCP, OP_SETLOCCP, OP_PUTPROPP, OP_PUTELEMP, OP_GETUPU, OP_GETGLOBU, OP_GCONST, OP_GCONSTU, OP_GETLOCU, OP_GETLOCP, OP_THISP, OP_GETLOCADDI, OP_GETLOCSUBI,
@@ -41,6 +41,7 @@ fn site(start, end, more) { var l = fs.fssite; if (inkey) if (inkey == fs) start
 // -4 catch, -5 the variable of a for loop; patnamed: may an array pattern name it?
 var patsrc, patnamed;
 var patkey;             // the property an inner pattern takes its value from
+var patinner;           // set for such a pattern: patterns inside it have no origin
 var spreadcall, spreadasync;         // the call whose result is iterated
 fn genpatof(n, mode, start, named) { patsrc = start; patnamed = named; genpat(n, mode); patsrc = 0 - 2; }
 // node takes an expression for the origin only when it starts where its position is
@@ -384,7 +385,7 @@ fn gen(n) {
     case N_CALL: gencall(n, 0);
     case N_NEW:
       gen(n.na);
-      if (hasspread(n.nb)) { genargarray(n.nb); site(n.nd, n.ne, 0); e0(OP_NEWARR_, -1); }
+      if (hasspread(n.nb)) { genargarray(n.nb); site(n.nd, n.ne, midspread(n.nb) ? 11 : 0); e0(OP_NEWARR_, -1); }
       else { l = n.nb; for (i = 0; i < l.llen; i++) gen(at(l, i)); site(n.nd, n.ne, 0); e1(OP_NEW, l.llen, 0 - l.llen); }
     case N_MEMBER, N_INDEX, N_PRIVMEM: genref(n); getref(n);
     case N_PRIVIN: gen(n.nb); genname(n.na, 0); e0(OP_HASPRIV, -1);
@@ -512,6 +513,8 @@ fn genwithassign(n) {
   wset(n.nb.na, s);
 }
 fn hasspread(l) { for (var i = 0; i < l.llen; i++) if (at(l, i).nk == N_SPREAD) return 1; return 0; }
+// f(...a, b): V8 calls such a function through apply, and says so
+fn midspread(l) { for (var i = 0; i < l.llen - 1; i++) if (at(l, i).nk == N_SPREAD) return 1; return 0; }
 fn genargarray(l) {
   var i, a, k = 0;
   e1(OP_ARRAY, 0, 1);
@@ -574,7 +577,7 @@ fn genchain(n, l, dummy) {
 fn genargs(n) {
   var l = n.nb, i, sp1 = spreadcall == n ? spreadasync ? 10 : 9 : 0;
   if (sp1) spreadcall = spreadasync = 0;
-  if (hasspread(l)) { genargarray(l); if (iseval(n)) { e1(OP_DIREVAL, 0 - 1, 0); push(fs.fscode, evalscope()); push(fs.fscode, fs.fsfd.fstrict); } if (n.nd) site(n.npos / 2, n.nd, sp1); e0(OP_CALLARR, -2); return 0; }
+  if (hasspread(l)) { genargarray(l); if (iseval(n)) { e1(OP_DIREVAL, 0 - 1, 0); push(fs.fscode, evalscope()); push(fs.fscode, fs.fsfd.fstrict); } if (n.nd) site(n.npos / 2, n.nd, midspread(l) ? 11 : sp1); e0(OP_CALLARR, -2); return 0; }
   for (i = 0; i < l.llen; i++) gen(at(l, i));
   if (iseval(n)) { e1(OP_DIREVAL, l.llen, 0); push(fs.fscode, evalscope()); push(fs.fscode, fs.fsfd.fstrict); }
   if (n.nd) site(n.npos / 2, n.nd, sp1);
@@ -731,6 +734,7 @@ fn bindname(name, mode) {
 fn genpat(n, mode) {
   var l, i, p, t, k, s, on, d, hs, c, rest, keys, oc, nm, dp = 0, from = patsrc, owner = patsrc, key = patkey;
   patsrc = 0 - 2; patkey = 0;
+  if (patinner) { owner = 0 - 2; patinner = 0; }
   switch (n.nk) {
     case N_ID: bindname(n.na, mode);
     case N_CALL: e0(OP_POP, -1); badtarget(n); e0(OP_POP, -1);
@@ -748,9 +752,9 @@ fn genpat(n, mode) {
       l = n.na; k = 0;
       if (l.llen) { p = at(l, 0); if (p.nk != N_REST && !p.nd) {
         k = atomize(p.na.na); t = p.nb;
-        if (t.nk == N_ASSIGNPAT || t.nk == N_MEMBER || t.nk == N_INDEX || t.nk == N_PRIVMEM) from = 0 - 2;
+        if (t.nk == N_ASSIGNPAT || t.nk == N_MEMBER || t.nk == N_INDEX || t.nk == N_PRIVMEM) from = t.nk == N_ASSIGNPAT && t.nd && t.na.nk == N_OBJPAT ? t.nd - 1 : 0 - 2;
       } }
-      site(from, 0, l.llen ? k : key);
+      site(from, 0, k ? k : key);
       e0(OP_REQOBJ, 0);
       keys = list(); on = fs.fsloc;
       for (i = 0; i < l.llen; i++) {
@@ -776,9 +780,9 @@ fn genpat(n, mode) {
         if (s >= 0) { e2(OP_GETLOC, s, 0, 1); e0(OP_GETELEM, -1); } else e2(OP_GETPROP, atomize(p.na.na), 0, 0);
         gendefault(t, d);
         if (d && dp) { patsrc = dp - 1; patnamed = isnamed(d); }
-        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); } else if (k) { putref(t); e0(OP_POP, -1); }
+        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); patsrc = 0 - 2; } else if (k) { putref(t); e0(OP_POP, -1); patsrc = 0 - 2; }
         else {
-          if (!d && owner != 0 - 2) if (t.nk == N_ARRPAT || (t.nk == N_OBJPAT && t.na.llen == 0)) { patsrc = owner; patkey = p.nd ? (p.na.nk == N_CONST && isstr(p.na.na) ? atomize(p.na.na) : 0) : atomize(p.na.na); if (isint(patkey)) patkey = 0; if (t.nk == N_ARRPAT) patkey = SYM_ITERATOR; }
+          if (!d && owner != 0 - 2) if (t.nk == N_ARRPAT ? !p.nd || (p.na.nk == N_CONST && isstr(p.na.na)) : t.nk == N_OBJPAT && (t.na.llen == 0 || (at(t.na, 0).nk != N_REST && at(t.na, 0).nd))) { patsrc = owner; patinner = 1; patkey = p.nd ? (p.na.nk == N_CONST && isstr(p.na.na) ? atomize(p.na.na) : 0) : atomize(p.na.na); if (isint(patkey)) patkey = 0; if (t.nk == N_ARRPAT) patkey = SYM_ITERATOR; }
           genpat(t, mode);
         }
       }
@@ -793,7 +797,7 @@ fn genpat(n, mode) {
       c = pushctl(CT_ITER); c.ctslot = s;
       for (i = 0; i < l.llen; i++) {
         t = at(l, i);
-        if (!t) { e1(OP_ITERSTEP, s, 1); e0(OP_POP, -1); continue; }
+        if (!t) { e1(OP_ITERSKIP, s, 0); continue; }
         rest = 0; p = 0;
         if (t.nk == N_REST) { rest = 1; t = t.na; }
         else if (t.nk == N_ASSIGNPAT) { p = t.nb; dp = t.nd; t = t.na; }
@@ -803,7 +807,7 @@ fn genpat(n, mode) {
         e1(rest ? OP_ITERREST : OP_ITERSTEP, s, 1);
         gendefault(t, p);
         if (p && dp) { patsrc = dp - 1; patnamed = isnamed(p); }
-        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); } else if (k) { putref(t); e0(OP_POP, -1); } else genpat(t, mode);
+        if (nm >= 0) { wset(t.na, nm); e0(OP_POP, -1); patsrc = 0 - 2; } else if (k) { putref(t); e0(OP_POP, -1); patsrc = 0 - 2; } else genpat(t, mode);
       }
       fs.fsctl = c.ctpar;
       genitertail(s, hs, 0);
