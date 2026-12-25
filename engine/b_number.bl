@@ -19,43 +19,46 @@ fn np_tostring(this, n, a) {
   var v = thisnum(this), r = a[0] == UNDEF ? 10 : toint(a[0]);
   if (r < 2 || r > 36) rangeerr("toString() radix must be between 2 and 36");
   if (r == 10 || isspecial(v)) return tostring(v);
-  if (isint(v)) return inttostr(intval(v), r);
+  if (isint(v)) if (iabs(intval(v)) < 9007199254740992) return inttostr(intval(v), r);
   return radixstr(v, r);
 }
 fn radixstr(v, r) {
-  // integer part, then as many digits as are needed to tell the value apart
-  var b = list(), m = v.fm, e = v.fe, ip, d, x, dl, k = 0, i;
-  if (m < 0) { push(b, '-'); m = 0 - m; }
-  if (e >= 0) { bufs(b, inttostr(m * p2(e), r)); return bufstr(b); }
-  d = p2(1 - e); m = m * 2; ip = m / d; m = m - ip * d;
-  dl = 1;
-  bufs(b, inttostr(ip, r));
-  if (m) {
-    push(b, '.');
-    while (1) {
-      m *= r; dl *= r;
-      x = m / d; m -= x * d;
-      push(b, digitch(x));
-      if (m < dl) break;
-      if (m + dl > d) {
+  // in double arithmetic, digits until the value is told apart: the digits V8 gives
+  var b = list(), f = list(), neg = isneg(v), ip, fr, dl, x, q, half = mkfloat(1, -1), n = 0;
+  if (neg) v = numneg(v);
+  ip = numfloor(v); fr = numsub(v, ip); q = mkint(r);
+  if (!isint(v)) {
+    dl = mkfloat(1, v.fe - 1 < -1074 ? -1074 : v.fe - 1);
+    if (numcmp(fr, dl) >= 0) while (1) {
+      fr = nummul(fr, q); dl = nummul(dl, q);
+      x = numfloor(fr); push(f, x); fr = numsub(fr, x);
+      n = numcmp(fr, half);
+      if (n > 0 || (n == 0 && intval(x) % 2)) if (numcmp(numadd(fr, dl), 3) > 0) {
         // round up the digits written so far
-        i = b.llen - 1;
         while (1) {
-          x = at(b, i);
-          if (x == '.') { i -= 1; continue; }
-          x = hexval(x) + 1;
-          if (x < r) { b.lvec[i + 2] = digitch(x); break; }
-          b.lvec[i + 2] = '0'; i -= 1;
-          if (i < 0) break;
+          if (!f.llen) { ip = numadd(ip, 3); break; }
+          f.llen -= 1; x = intval(at(f, f.llen)) + 1;
+          if (x < r) { push(f, mkint(x)); break; }
         }
         break;
       }
+      if (numcmp(fr, dl) < 0) break;
     }
-    while (at(b, b.llen - 1) == '0') b.llen -= 1;
-    if (at(b, b.llen - 1) == '.') b.llen -= 1;
   }
+  n = 0;
+  while (1) { x = numdiv(ip, q); if (numcmp(x, mknum(9007199254740992)) < 0) break; ip = x; n++; }     // digits past the precision are zeros
+  while (1) {
+    x = nummod(ip, q); push(b, digitch(trunc(x)));
+    ip = numdiv(numsub(ip, x), q);
+    if (numcmp(ip, 1) <= 0) break;
+  }
+  if (neg) push(b, '-');
+  revlist(b);
+  while (n) { push(b, '0'); n -= 1; }
+  if (f.llen) { push(b, '.'); for (n = 0; n < f.llen; n++) push(b, digitch(intval(at(f, n)))); }
   return bufstr(b);
 }
+fn revlist(l) { var i = 2, j = l.llen + 1, v = l.lvec, x; while (i < j) { x = v[i]; v[i] = v[j]; v[j] = x; i++; j -= 1; } }
 // round |v| * 10^k half up to an integer
 fn scaled(v, k) {
   var m, e, d;

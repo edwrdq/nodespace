@@ -366,7 +366,8 @@ fn forinkeys(p, v) {
     for (i = 0; i < ks.llen; i++) {
       k = at(ks, i);
       if (!first) if (find(seen, k)) continue;
-      if (ty(o) == T_PROXY || ty(o) == T_MODNS) { d = getown(o, k); if (!d) continue; d = d.dflags / 2 % 2; } else d = isenum(o, k);
+      if (ty(o) == T_PROXY) { tput(seen, k, 1); push(l, k); continue; }      // asked when it is reached
+      if (ty(o) == T_MODNS) { d = getown(o, k); if (!d) continue; d = d.dflags / 2 % 2; } else d = isenum(o, k);
       tput(seen, k, 1);
       if (d) push(l, k);
     }
@@ -387,6 +388,16 @@ fn noenums(o) {
   return 1;
 }
 fn isenum(o, k) { var d = 0; if (ty(o) == T_OBJ) { d = find(o, k); return d ? d[2] / 2 % 2 : 0; } d = getown(o, k); return d ? d.dflags / 2 % 2 : 0; }
+fn stillthere(o, k) {
+  // is there still a property k, and if a proxy answers, is it enumerable?
+  var d;
+  while (o != NULL) {
+    d = getown(o, k);
+    if (d) return ty(o) != T_PROXY || d.dflags / 2 % 2;
+    o = getproto(o);
+  }
+  return 0;
+}
 fn forinnext(p) {
   var l = p[2], i, k, o;
   while (1) {
@@ -396,7 +407,8 @@ fn forinnext(p) {
     k = at(l, i);
     o = p[0];
     // skip properties deleted during the loop
-    if (ty(o) == T_PROXY || hasprop(o, k)) return keyval(k);
+    if (ty(o) == T_OBJ) if (find(o, k)) return keyval(k);
+    if (stillthere(o, k)) return keyval(k);
   }
 }
 
