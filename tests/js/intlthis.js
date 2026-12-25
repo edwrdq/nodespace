@@ -1,0 +1,3 @@
+// what Intl methods say about a wrong receiver
+const vs=[5,'x',undefined,null,{},[1],new Date(0),new Intl.PluralRules('en'),Object.create(Intl.NumberFormat.prototype),Object.create(Intl.DateTimeFormat.prototype)];
+for(const C of ['NumberFormat','DateTimeFormat','Collator','PluralRules','ListFormat','RelativeTimeFormat','DisplayNames','Segmenter','Locale','DurationFormat']){const p=Intl[C].prototype;for(const k of Reflect.ownKeys(p)){const d=Object.getOwnPropertyDescriptor(p,k);if(k==='constructor'||typeof k==='symbol'||k==='variants')continue;const f=d.get||d.value;for(const v of vs){let r;try{r=typeof f.call(v,1,2)}catch(e){r=e.message}console.log(C,k,r)}}}

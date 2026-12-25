@@ -208,7 +208,7 @@ fn natnames(o, pre, f) {
       r = natin(v, concat(pre, keystr(k)), f);
       if (!r) if (ty(v) == T_NATIVE) { d = find(v, "prototype"); if (d) if (d[2] < F_ACC) r = natin(d[1], cat3(pre, keystr(k), ".prototype"), f); }
       if (!r) if (k == "Intl") r = natnames(v, "Intl.", f); else if (k == "Temporal") r = natnames(v, "Temporal.", f);
-      if (r && (k == "Intl" || k == "Temporal")) r = noget(r);
+      if (r && (k == "Temporal" || (k == "Intl" && !streq(f.d1, "get format") && !streq(f.d1, "get compare")))) r = noget(r);
       if (r) return r;
     } }
   }

@@ -534,7 +534,9 @@ fn dt_ctor(this, n, a) {
   return o;
 }
 fn needdt(v) {
+  var o = v;
   if (ikind(v) != IK_DATE && isobj(v)) if (ordinst(v, get(iproto(IK_DATE), "constructor"))) v = get(v, fbsym());
+  if (isobj(o)) if (ikind(v) != IK_DATE) typeerr(concat("Method UnwrapDateTimeFormat called on incompatible receiver ", describe(o)));
   return ineed(v, IK_DATE).d1;
 }
 fn dt_parts(x, v) { var m = momentof(x, v); return dparts(x, m, momentpat(x, m.mtkind, v)); }

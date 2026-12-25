@@ -556,12 +556,14 @@ fn nf_ctor(this, n, a) {
   return o;
 }
 fn neednf(v) {
+  var o = isobj(v);
   if (ikind(v) != IK_NUMBER && isobj(v)) if (ordinst(v, get(iproto(IK_NUMBER), "constructor"))) v = get(v, fbsym());
+  if (o) if (ikind(v) != IK_NUMBER) typeerr("Method UnwrapNumberFormat called on incompatible receiver undefined");
   return ineed(v, IK_NUMBER).d1;
 }
 fn nf_bound(this, n, a) { var x = CALLEE.d4; nvset(a[0]); return joinparts(nfparts(x, 0)); }
 fn nf_getformat(this, n, a) { var x = neednf(this); if (!x.nxbound) { x.nxbound = mknative(&nf_bound, "", 1); x.nxbound.d4 = x; } return x.nxbound; }
-fn nf_parts(this, n, a) { var x = neednf(this); nvset(a[0]); return partsarr(nfparts(x, 0), 0); }
+fn nf_parts(this, n, a) { var x = ineed(this, IK_NUMBER).d1; nvset(a[0]); return partsarr(nfparts(x, 0), 0); }
 fn nf_range(this, n, a) { var x = ineed(this, IK_NUMBER).d1, l; l = rangeargs(a, ""); return joinparts(rangeparts(x, at(l, 0), at(l, 1))); }
 fn nf_rangeparts(this, n, a) { var x = ineed(this, IK_NUMBER).d1, l; l = rangeargs(a, ""); return partsarr(rangeparts(x, at(l, 0), at(l, 1)), 1); }
 fn nthword(l, i) { return at(splitstr(l, '|'), i); }
