@@ -1,0 +1,25 @@
+// what closing the iterator of an outer loop throws is not for the try statements inside the loop
+const log=console.log, bad=()=>({[Symbol.iterator](){return this},n:0,next(){return{value:this.n,done:this.n++>2}},return(){log('ret');throw 'close'}}), T=(n,f)=>{try{log(n,f())}catch(e){log(n,'threw',e.message||e)}};
+T(1,()=>{for(const x of bad()){try{return 1}catch(e){log('inner',e)}}});
+T(2,()=>{for(const x of bad()){try{break}catch(e){log('inner',e)}}return 'end'});
+T(3,()=>{a:for(const y of [1,2]){for(const x of bad()){try{continue a}catch(e){log('inner',e)}}}return 'end'});
+T(4,()=>{for(const x of bad()){try{return 1}catch(e){log('inner',e)}finally{log('fin')}}});
+T(5,()=>{for(const x of bad()){try{return 1}finally{log('fin')}}});
+T(6,()=>{try{for(const x of bad()){try{return 1}catch(e){log('inner',e)}}}catch(e){log('outer',e);return 'o'}});
+T(7,()=>{for(const x of bad()){for(const y of bad()){try{return 1}catch(e){log('inner',e)}}}});
+T(8,()=>{for(const x of bad()){try{for(const y of bad()){return 1}}catch(e){log('mid',e)}}});
+T(9,()=>{a:{for(const x of bad()){try{break a}catch(e){log('inner',e)}}}return 'end'});
+T(10,()=>{for(const x of bad()){try{try{return 1}catch(e){log('i1',e)}}catch(e){log('i2',e)}}});
+T(11,()=>{for(const x of bad()){try{throw 5}catch(e){try{return e}catch(e){log('i',e)}}}});
+T(12,()=>{for(const x of bad()){try{throw 5}catch(e){return e}finally{log('fin')}}});
+T(13,()=>{for(const x of bad()){try{try{return 1}finally{log('f1')}}catch(e){log('i',e)}}});
+T(14,()=>{for(const x of bad()){try{return 1}finally{try{log('f')}catch(e){log('z',e)}}}});
+T(15,()=>{const g=(function*(){for(const x of bad()){try{yield 1}catch(e){log('inner',e)}}})();g.next();return g.return(4)});
+T(16,()=>{const g=(function*(){for(const x of bad()){try{yield 1}finally{log('f')}}})();g.next();return g.return(4)});
+(async()=>{const abad=()=>({[Symbol.asyncIterator](){return this},n:0,next(){return{value:this.n,done:this.n++>2}},return(){log('ret');throw 'close'}});
+ const A=async(n,f)=>{try{log(n,await f())}catch(e){log(n,'threw',e.message||e)}};
+ await A(20,async()=>{for await(const x of abad()){try{return 1}catch(e){log('inner',e)}}});
+ await A(21,async()=>{for await(const x of abad()){try{break}catch(e){log('inner',e)}}return 'end'});
+ await A(22,async()=>{for(const x of bad()){try{return await 1}catch(e){log('inner',e)}}});
+ await A(23,async()=>{for await(const x of abad()){try{return 1}catch(e){log('inner',e)}finally{log('fin')}}});
+})();

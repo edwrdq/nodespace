@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compares random JavaScript programs (tests/fuzz_js.js) with node, each in a process of its own. fuzz_js.py [count] [seed] [-k]
+"""Compares random JavaScript programs (tests/fuzz_js.js) with node, each in a process of its own. fuzz_js.py [count] [seed] [-k] [ordering|classy|naming|driven]
 -k keeps the programs that differ in build/fuzz_js. A program node refuses as a syntax error must be one here too."""
 import concurrent.futures as cf, json, os, re, subprocess, sys
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-args = [a for a in sys.argv[1:] if a != '-k']; count, seed = (args + ['400', '1'][len(args):])[:2]; keep = '-k' in sys.argv; limit = 1000 if keep else 10
-progs = json.loads(subprocess.run(['node', 'tests/fuzz_js.js', seed, count], capture_output=True, check=True).stdout)
+args = [a for a in sys.argv[1:] if a[0].isdigit()]; only = [a for a in sys.argv[1:] if a.isalpha()]; count, seed = (args + ['400', '1'][len(args):])[:2]; keep = '-k' in sys.argv; limit = 1000 if keep else 10
+progs = json.loads(subprocess.run(['node', 'tests/fuzz_js.js', seed, count, *only], capture_output=True, check=True).stdout)
 # all programs in one node process, each in a context of its own
 RUN = r'''
 const vm = require('vm'), progs = JSON.parse(require('fs').readFileSync(0, 'utf8'));

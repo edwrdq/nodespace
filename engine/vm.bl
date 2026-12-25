@@ -1144,7 +1144,7 @@ hot fn run() {
           case OP_AITERINIT: sp--; p = fp + pc[1] + LOC; p[2] = FALSE; getiterator(sp[0], 1); p[0] = itobj; p[1] = itnext; pc += 2;
           case OP_AITERCALL: p = fp + pc[1] + LOC; p[2] = TRUE; a = call0(p[1], p[0]); sp[0] = a; sp++; pc += 2;
           case OP_AITERCHK:
-            a = sp[-1]; if (!isobj(a)) typeerr("Iterator result is not an object");
+            a = sp[-1]; if (!isobj(a)) notresult(a);
             if (truthy(get(a, "done"))) { sp--; pc = pc[2]; }
             else { a = get(a, "value"); sp[-1] = a; fp[pc[1] + LOC + 2] = FALSE; pc += 3; }
           case OP_AITERRET, OP_AITERRETT:
@@ -1194,7 +1194,7 @@ hot fn run() {
             t = intval(sp[-2]); a = sp[-1];
             if (t == 3) { sp[-2] = a; sp--; pc = pc[2]; }
             else {
-              if (!isobj(a)) typeerr("Iterator result is not an object");
+              if (!isobj(a)) notresult(a);
               if (truthy(get(a, "done"))) { a = get(a, "value"); if (t == 2) { sp[-2] = a; sp--; pc = pc[2]; } else { sp[-4] = a; sp -= 3; pc = pc[1]; } }   // only the value is left
               else { if (pc[3]) a = get(a, "value"); sp[-2] = a; sp--; pc += 4; }
             }

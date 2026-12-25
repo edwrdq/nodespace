@@ -20,14 +20,14 @@ enum {
   OP_KLT, OP_KNLT, OP_KGT, OP_KNGT, OP_KSEQ, OP_KSNE, OP_LLT, OP_LNLT, OP_LADD, OP_LSUB, OP_LGETELEM, OP_KGETELEM, OP_INCLOOP, OP_RETU,
   OP_DISPNEW, OP_DISPADD, OP_DISPBEGIN, OP_DISPSTEP, OP_DISPERR, OP_DISPEND, OP_TAILCALL
 }
-fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar, fsnotail, fslastcall, fsdexit, fssite }
+fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar, fsnotail, fslastcall, fsdexit, fssite, fsholes }
 fields 2 { cspar, csfs, csnames, csdyn, csvar, csswitch }
 fields 2 { vislot, viboxed, vikind, vifs, viname }
 // extra fields describing direct eval context live on the scope chain
 fields 8 { cssuper, csnewt, csfield, csparams }
 // control stack entries
 enum { CT_LOOP, CT_SWITCH, CT_LABEL, CT_FINALLY, CT_ITER }
-fields 2 { ctpar, ctkind, ctlabels, ctbreak, ctcont, ctslot, ctexits, ctasync, ctdepth }
+fields 2 { ctpar, ctkind, ctlabels, ctbreak, ctcont, ctslot, ctexits, ctasync, ctdepth, ctstart }
 
 var fs;            // function being compiled
 
@@ -127,9 +127,22 @@ fn ej(op, l, d) {
 }
 fn here() { fs.fsbar = fs.fscode.llen; return fs.fscode.llen; }
 fn handler(start, end, target) {
-  var h = fs.fshand;
+  // A return, break or continue closes the iterators of the loops it leaves right where it stands. What that throws
+  // is not for the handlers inside those loops: they have holes there.
+  var h = fs.fshand, l = fs.fsholes, i, n = l ? l.llen : 0;
+  for (i = 0; i < n; i += 3) if (at(l, i) >= start && at(l, i + 1) <= end && at(l, i + 2) < start) {
+    if (at(l, i) > start) { push(h, start); push(h, at(l, i)); push(h, target); push(h, fs.fsd); }
+    start = at(l, i + 1);
+  }
   if (start == end) return 0;
   push(h, start); push(h, end); push(h, target); push(h, fs.fsd);
+}
+// close the iterator of the loop c on the way out
+fn closeloop(c, hasval) {
+  var s = here(), l;
+  if (c.ctasync) genasyncclose(c.ctslot, hasval); else e1(OP_ITERCLOSE, c.ctslot, 0);
+  if (!fs.fsholes) fs.fsholes = list();
+  l = fs.fsholes; push(l, s); push(l, here()); push(l, c.ctstart);
 }
 fn tmploc(n) { var s = fs.fsloc; fs.fsloc += n; if (fs.fsloc > fs.fsmax) fs.fsmax = fs.fsloc; return s; }
 
@@ -1072,7 +1085,7 @@ fn newfn2(kind) {
 fn compiledefault(fd) { var o = fs; fs = newfs(fd); e0(OP_DEFDERIVED, 1); e0(OP_RET, -1); finishfs(fs); fs = o; }
 
 // ---- control flow ----
-fn pushctl(kind) { var c = alloc(T_NODE, 12); c.ctpar = fs.fsctl; c.ctkind = kind; c.ctdepth = fs.fsd; fs.fsctl = c; return c; }
+fn pushctl(kind) { var c = alloc(T_NODE, 12); c.ctpar = fs.fsctl; c.ctkind = kind; c.ctdepth = fs.fsd; c.ctstart = fs.fscode.llen; fs.fsctl = c; return c; }
 fn hasunwind(c) { while (c) { if (c.ctkind >= CT_FINALLY) return 1; c = c.ctpar; } return 0; }
 // return the value of an expression; calls in tail position give up the frame of this function first
 fn gentail(n) {
@@ -1098,7 +1111,7 @@ fn genreturn(c) {
   while (c) {
     if (c.ctkind == CT_ITER) {
       fs.fsctl = c.ctpar;
-      if (c.ctasync) genasyncclose(c.ctslot, 1); else e1(OP_ITERCLOSE, c.ctslot, 0);
+      closeloop(c, 1);
     }
     if (c.ctkind == CT_FINALLY) { genexit(c, 1, 0); fs.fsctl = oc; return 0; }
     c = c.ctpar;
@@ -1120,7 +1133,7 @@ fn genexit(c, kind, label) {
 fn genjump(c, t, cont) {
   var oc = fs.fsctl;
   while (c != t) {
-    if (c.ctkind == CT_ITER) { fs.fsctl = c.ctpar; if (c.ctasync) genasyncclose(c.ctslot, 0); else e1(OP_ITERCLOSE, c.ctslot, 0); }
+    if (c.ctkind == CT_ITER) { fs.fsctl = c.ctpar; closeloop(c, 0); }
     if (c.ctkind == CT_FINALLY) { genexit(c, 2, t * 2 + cont); fs.fsctl = oc; return 0; }
     c = c.ctpar;
   }

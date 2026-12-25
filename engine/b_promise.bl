@@ -330,14 +330,14 @@ fn afsfinish(r, cap, it, closing) {
   react(p, RX_JS, f, g, v);
   return cap;
 }
-fn afs_next(this, n, a) { var c = newpromise(), r, s = sp; try { r = n ? call1(this.d1, this.d0, a[0]) : call0(this.d1, this.d0); if (!isobj(r)) typeerr("Iterator result is not an object"); } catch (e) { sp = s; rejectpromise(c, e); return c; } return afsfinish(r, c, this.d0, 1); }
+fn afs_next(this, n, a) { var c = newpromise(), r, s = sp; try { r = n ? call1(this.d1, this.d0, a[0]) : call0(this.d1, this.d0); if (!isobj(r)) notresult(r); } catch (e) { sp = s; rejectpromise(c, e); return c; } return afsfinish(r, c, this.d0, 1); }
 fn afs_return(this, n, a) {
   var c = newpromise(), r, s = sp, f;
   try {
     f = get(this.d0, "return");
     if (nullish(f)) { resolvepromise(c, iterresult(a[0], 1)); return c; }
     r = n ? call1(f, this.d0, a[0]) : call0(f, this.d0);
-    if (!isobj(r)) typeerr("iterator.return() did not return an object");
+    if (!isobj(r)) notresult(r);
   } catch (e) { sp = s; rejectpromise(c, e); return c; }
   return afsfinish(r, c, this.d0, 0);
 }
@@ -347,11 +347,11 @@ fn afs_throw(this, n, a) {
     f = get(this.d0, "throw");
     if (nullish(f)) {
       f = get(this.d0, "return");
-      if (!nullish(f)) if (!isobj(call0(f, this.d0))) typeerr("iterator.return() did not return an object");
+      if (!nullish(f)) if (!isobj(call0(f, this.d0))) typeerr("return called on non-object");
       typeerr("The iterator does not provide a 'throw' method.");
     }
     r = n ? call1(f, this.d0, a[0]) : call0(f, this.d0);
-    if (!isobj(r)) typeerr("iterator.throw() did not return an object");
+    if (!isobj(r)) notresult(r);
   } catch (e) { sp = s; rejectpromise(c, e); return c; }
   return afsfinish(r, c, this.d0, 1);
 }

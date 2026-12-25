@@ -4,11 +4,11 @@ enum { IH_MAP, IH_FILTER, IH_TAKE, IH_DROP, IH_FLATMAP, IH_CONCAT, IH_ZIP, IH_CH
 
 fn it_ctor(this, n, a) { if (NT == UNDEF) typeerr("Constructor Iterator requires 'new'"); if (NT == CALLEE) typeerr("Abstract class Iterator not directly constructable"); return newobj(T_OBJ, protofrom(NT, IteratorProto), 8); }
 fn needit(v) { if (!isobj(v)) typeerr(concat(natpath(), " called on non-object")); }
-fn closeobj(o) { var f = get(o, "return"); if (nullish(f)) return 0; f = call0(f, o); if (!isobj(f)) typeerr("iterator.return() did not return an object"); }
+fn closeobj(o) { var f = get(o, "return"); if (nullish(f)) return 0; f = call0(f, o); if (!isobj(f)) typeerr("return called on non-object"); }
 fn closequiet(o) { var s = sp; try { closeobj(o); } catch { sp = s; } }
 // next value of a plain iterator record, or 0 at the end
-fn skipit(o, nx) { var r = call0(nx, o); if (!isobj(r)) typeerr("Iterator result is not an object"); return !truthy(get(r, "done")); }
-fn stepit(o, nx) { var r = call0(nx, o); if (!isobj(r)) typeerr("Iterator result is not an object"); if (truthy(get(r, "done"))) return 0; return get(r, "value"); }
+fn skipit(o, nx) { var r = call0(nx, o); if (!isobj(r)) notresult(r); return !truthy(get(r, "done")); }
+fn stepit(o, nx) { var r = call0(nx, o); if (!isobj(r)) notresult(r); if (truthy(get(r, "done"))) return 0; return get(r, "value"); }
 fn mkhelper(this, kind, f) { var h = newiter(this, kind, IT_HELPER, IteratorHelperProto); h.d5 = f; h.d4 = get(this, "next"); return h; }
 fn fnarg(this, f) { needit(this); if (!callable(f)) { closequiet(this); notcallable(f); } }
 fn ip_map(this, n, a) { fnarg(this, a[0]); return mkhelper(this, IH_MAP, a[0]); }

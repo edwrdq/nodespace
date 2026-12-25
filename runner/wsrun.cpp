@@ -534,7 +534,8 @@ static bool jitRun() { return false; }
 static void showSamples() {}
 #endif
 
-static void onSegv(int, siginfo_t *si, void *) {
+static void onAlarm(int);
+static void onSegv(int, siginfo_t *si, void *u) {
   char *p = (char *)si->si_addr;
   const char *m = "wsrun: internal crash\n";
   if (p >= (char *)stackBase - GUARD && p < (char *)stackBase) m = "wsrun: stack underflow\n";
@@ -542,6 +543,18 @@ static void onSegv(int, siginfo_t *si, void *) {
   else if (callBase && p >= callBase - GUARD && p < callBase + 4096) m = "wsrun: call stack overflow\n";
   flushOut();
   if (write(2, m, strlen(m))) {}
+#if defined(__x86_64__)
+  if (m[7] == 'i') {
+    // where it happened, to find the cause of a crash that does not come back
+    char b[400];
+    auto r = ((ucontext_t *)u)->uc_mcontext.gregs;
+    int n = snprintf(b, sizeof b, "signal at address %p, rip %p rsp %p, heap %p stack %p calls %p main %p; rax %llx rcx %llx rdx %llx rbx %llx rsi %llx rdi %llx r12 %llx r13 %llx\n", (void *)p, (void *)r[REG_RIP], (void *)r[REG_RSP],
+      (void *)heap, (void *)stackBase, (void *)callBase, (void *)&onAlarm, r[REG_RAX], r[REG_RCX], r[REG_RDX], r[REG_RBX], r[REG_RSI], r[REG_RDI], r[REG_R12], r[REG_R13]);
+    if (n > 0 && write(2, b, (size_t)n)) {}
+  }
+#else
+  (void)u;
+#endif
   _exit(4);
 }
 static void onSample(int, siginfo_t *, void *u) {
