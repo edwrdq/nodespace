@@ -69,7 +69,7 @@ fn colladd(x, r, c, extra) {
   var e = c < 65536 ? colltab[c + 2] : 0, s, i, l;
   switch (e % 8) {
     case CK_PRIM: collpush(x, r, e / 512, c, e / 8 % 64 + extra * 100);
-    case CK_MARK: push(r.ce2, e / 512 + 1); push(r.ce3, x.clsens == 2 ? 0 : 1);
+    case CK_MARK: push(r.ce2, e / 512 + 1); if (x.clsens != 2) push(r.ce3, 1);
     case CK_SKIP: ;
     case CK_EXPAND: i = e / 512; colladd(x, r, i % 128, extra + 4); if (i > 127) colladd(x, r, i / 128, extra + 4);
     default:

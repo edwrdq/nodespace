@@ -167,10 +167,9 @@ fn p_reject(this, n, a) { var c; needobj(this, "Promise.reject"); c = newcap(thi
 fn p_withres(this, n, a) { var c, o; needobj(this, "Promise.withResolvers"); c = capfuncs(newcap(this)); o = newplain(); addprop(o, "promise", c[2], 7); addprop(o, "resolve", c[3], 7); addprop(o, "reject", c[4], 7); return o; }
 fn p_try(this, n, a) {
   var c, r, l, i, s = sp;
-  needobj(this, "Promise.try"); c = newcap(this); l = list(); for (i = 1; i < n; i++) push(l, a[i]);
-  try { r = calllist(a[0], UNDEF, l); } catch (e) { sp = s; capreject(c, e); return c[2]; }
-  capresolve(c, r);
-  return c[2];
+  needobj(this, "Promise.try"); l = list(); for (i = 1; i < n; i++) push(l, a[i]);
+  try { r = calllist(a[0], UNDEF, l); } catch (e) { sp = s; c = newcap(this); capreject(c, e); return c[2]; }
+  return promiseresolve(this, r);
 }
 // all, allSettled, any, race. The shared state is [values, remaining, capability, mode, keys]
 enum { PM_ALL, PM_SETTLED, PM_ANY, PM_RACE }

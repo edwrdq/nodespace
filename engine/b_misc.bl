@@ -430,7 +430,7 @@ fn c_nop(this, n, a) { return UNDEF; }
 fn g_print(this, n, a) { var i; for (i = 0; i < n; i++) { if (i) putc(' '); puts(tostring(a[i])); } putc('\n'); return UNDEF; }
 
 // ---- $262, the host hooks test262 asks for ----
-fn h_eval(this, n, a) { return runscript(tostring(a[0])); }
+fn h_eval(this, n, a) { return runscript_(tostring(a[0]), 1); }
 fn h_dda(this, n, a) { return NULL; }
 fn h_gc(this, n, a) { gc(); return UNDEF; }
 fn h_detach(this, n, a) { needty(a[0], T_ABUF, "detachArrayBuffer"); detach(a[0]); return NULL; }

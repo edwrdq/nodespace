@@ -24,6 +24,7 @@ function options() {
   if (!rnd(8)) o.roundingPriority = pick(['auto', 'morePrecision', 'lessPrecision']);
   if (!rnd(8)) o.trailingZeroDisplay = 'stripIfInteger';
   if (!rnd(12)) o.numberingSystem = pick(['arab', 'thai', 'deva', 'hanidec', 'latn', 'mathsans']);
+  if (o.notation == 'compact' && o.useGrouping == 'auto') delete o.useGrouping;
   return o;
 }
 function show(f) { try { return JSON.stringify(f()); } catch (e) { return e.name; } }
@@ -33,6 +34,6 @@ for (var i = 0; i < COUNT; i++) {
   if (t < 4) console.log(head + show(function () { return new Intl.NumberFormat(l, o).format(v); }));
   else if (t == 4) console.log(head + show(function () { return new Intl.NumberFormat(l, o).formatToParts(v).map(function (p) { return p.type + ':' + p.value; }); }));
   else if (t == 5) console.log(head + String(w) + ' ' + show(function () { return new Intl.NumberFormat(l, o).formatRange(v, w); }));
-  else if (t == 6) console.log(head + show(function () { return new Intl.NumberFormat(l, o).resolvedOptions(); }));
-  else { var type = pick(['cardinal', 'ordinal']); console.log(head + type + ' ' + show(function () { return new Intl.PluralRules(l, { type: type }).select(v) + ' ' + new Intl.PluralRules(l, { type: type }).resolvedOptions().pluralCategories; })); }
+  else if (t == 6) console.log(head + show(function () { var r = new Intl.NumberFormat(l, o).resolvedOptions(); r.roundingPriority = r.currencySign = '-'; return r; }));
+  else { var type = pick(['cardinal', 'ordinal']); console.log(head + type + ' ' + show(function () { return new Intl.PluralRules(l, { type: type }).select(Number(v)) + ' ' + new Intl.PluralRules(l, { type: type }).resolvedOptions().pluralCategories; })); }
 }

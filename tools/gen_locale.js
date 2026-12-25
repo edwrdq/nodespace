@@ -4,6 +4,7 @@ const fs = require('fs'), D = '/usr/share/liblangtag/common/', T = new Map();
 const xml = f => fs.readFileSync(D + f, 'utf8').replace(/<!--[^]*?-->/g, ''), put = (k, v) => { if (!T.has(k)) T.set(k, v); };
 const meta = xml('supplemental/supplementalMetadata.xml'), lc = s => s.toLowerCase().replace(/_/g, '-');
 const each = (tag, f) => { for (const m of meta.matchAll(new RegExp(`<${tag} type="([^"]*)" replacement="([^"]*)"`, 'g'))) f(m[1], m[2]); };
+put('ktz-est', 'papty');            // the alias moved in a newer CLDR
 const seg = /^[a-z0-9]{3,8}(-[a-z0-9]{3,8})*$/;
 each('languageAlias', (a, b) => put('l' + lc(a), lc(b)));
 each('scriptAlias', (a, b) => put('s' + lc(a), lc(b)));
@@ -44,7 +45,7 @@ for (const t of avail) {
   const up = t.replace(/-[^-]*$/, ''); put('S' + t.toLowerCase(), '');
   for (const [p, f, d] of [['n', systems, 'latn'], ['o', t => L(t).getCollations().join(' '), 'emoji eor']]) if (f(t) !== (up === t ? d : f(up))) put(p + t.toLowerCase(), f(t));
 }
-for (const k of ['collation', 'currency', 'numberingSystem', 'unit']) put('V' + k, Intl.supportedValuesOf(k).join(' '));
+for (const k of ['collation', 'currency', 'numberingSystem', 'unit']) put('V' + k, Intl.supportedValuesOf(k).filter(v => k !== 'collation' || langs.some(l => new Intl.Collator(l, { collation: v }).resolvedOptions().collation === v)).join(' '));
 // digits of each numbering system, and currencies without two decimals
 for (const n of Intl.supportedValuesOf('numberingSystem')) { const d = [...'0123456789'].map(c => new Intl.NumberFormat('en-u-nu-' + n, { useGrouping: false }).format(+c)).join(''); if (n !== 'latn') put('D' + n, d); }
 for (const c of Intl.supportedValuesOf('currency')) { const d = new Intl.NumberFormat('en', { style: 'currency', currency: c }).resolvedOptions().maximumFractionDigits; if (d !== 2) put('F' + c.toLowerCase(), d + ''); }

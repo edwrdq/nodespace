@@ -7,6 +7,7 @@ fn needit(v) { if (!isobj(v)) typeerr("Iterator helper called on non-object"); }
 fn closeobj(o) { var f = get(o, "return"); if (nullish(f)) return 0; f = call0(f, o); if (!isobj(f)) typeerr("iterator.return() did not return an object"); }
 fn closequiet(o) { var s = sp; try { closeobj(o); } catch { sp = s; } }
 // next value of a plain iterator record, or 0 at the end
+fn skipit(o, nx) { var r = call0(nx, o); if (!isobj(r)) typeerr("Iterator result is not an object"); return !truthy(get(r, "done")); }
 fn stepit(o, nx) { var r = call0(nx, o); if (!isobj(r)) typeerr("Iterator result is not an object"); if (truthy(get(r, "done"))) return 0; return get(r, "value"); }
 fn mkhelper(this, kind, f) { var h = newiter(this, kind, IT_HELPER, IteratorHelperProto); h.d5 = f; h.d4 = get(this, "next"); return h; }
 fn fnarg(this, f) { needit(this); if (!callable(f)) { closequiet(this); notcallable(f); } }
@@ -89,7 +90,7 @@ fn helpernext(h) {
       if (h.d6 == 0) { closeobj(h.d0); return 0; }
       if (h.d6 > 0) h.d6 -= 1;
       return stepit(h.d0, h.d4);
-    case IH_DROP: while (h.d6) { if (h.d6 > 0) h.d6 -= 1; if (!stepit(h.d0, h.d4)) return 0; } return stepit(h.d0, h.d4);
+    case IH_DROP: while (h.d6) { if (h.d6 > 0) h.d6 -= 1; if (!skipit(h.d0, h.d4)) return 0; } return stepit(h.d0, h.d4);
     case IH_FLATMAP:
       // d6: [counter, inner iterator, inner next]
       l = h.d6; if (!l) { l = alloc(T_VEC, 6); h.d6 = l; }

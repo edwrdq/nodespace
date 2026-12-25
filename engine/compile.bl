@@ -4,7 +4,7 @@ enum {
   OP_GETLOC, OP_SETLOC, OP_SETLOCC, OP_GETBOX, OP_SETBOX, OP_SETBOXC, OP_INITBOX, OP_NEWBOX, OP_BOXLOC, OP_COPYBOX, OP_TDZ,
   OP_GETUP, OP_SETUP, OP_SETUPC, OP_INITUP, OP_GETGLOB, OP_TYPEOFGLOB, OP_SETGLOB, OP_INITLEX, OP_DECLVAR, OP_DECLLEX, OP_DECLFN, OP_CHECKDECL, OP_DELGLOB,
   OP_THIS, OP_GLOBALTHIS, OP_NEWT, OP_CURFN, OP_HOME,
-  OP_GETPROP, OP_GETELEM, OP_PUTPROP, OP_PUTELEM, OP_GETMETHOD, OP_GETMELEM, OP_DELPROP, OP_DELELEM, OP_GETSUPER, OP_PUTSUPER, OP_GETPRIV, OP_PUTPRIV, OP_HASPRIV, OP_TOKEY,
+  OP_GETPROP, OP_GETELEM, OP_PUTPROP, OP_PUTELEM, OP_GETMETHOD, OP_GETMELEM, OP_DELPROP, OP_DELELEM, OP_GETSUPER, OP_PUTSUPER, OP_SUPERBASE, OP_WITHVAL, OP_HASGLOB, OP_CHKGLOB, OP_GETPRIV, OP_PUTPRIV, OP_HASPRIV, OP_TOKEY,
   OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_POW, OP_BAND, OP_BOR, OP_BXOR, OP_SHL, OP_SHR, OP_USHR,
   OP_LT, OP_GT, OP_LE, OP_GE, OP_EQ, OP_NE, OP_SEQ, OP_SNE, OP_IN, OP_INSTANCEOF,
   OP_NEG, OP_PLUS, OP_NOT, OP_BNOT, OP_TYPEOF, OP_INC, OP_DEC, OP_TONUMERIC, OP_INCLOC, OP_ADDI, OP_SUBI,
@@ -19,7 +19,7 @@ enum {
   OP_GETLOC2, OP_GETLOCK, OP_SETLOCP,
   OP_DISPNEW, OP_DISPADD, OP_DISPBEGIN, OP_DISPSTEP, OP_DISPERR, OP_DISPEND, OP_TAILCALL
 }
-fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar, fsnotail, fslastcall }
+fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar, fsnotail, fslastcall, fsdexit }
 fields 2 { cspar, csfs, csnames, csdyn, csvar, csswitch }
 fields 2 { vislot, viboxed, vikind, vifs, viname }
 // extra fields describing direct eval context live on the scope chain
@@ -128,7 +128,7 @@ fn genname(name, how) {
     l = newlab();
     for (i = 0; i < d.llen; i++) {
       loadvar(at(d, i));
-      push(fs.fscode, how == 1 ? OP_WITHCALL : OP_WITHGET); push(fs.fscode, name); fixhere(l); fs.fsd -= 1;
+      push(fs.fscode, how == 1 ? OP_WITHCALL : OP_WITHGET); push(fs.fscode, name); push(fs.fscode, how != 2 && fs.fsfd.fstrict); fixhere(l); fs.fsd -= 1;
     }
   }
   if (v) loadvar(v);
@@ -215,6 +215,7 @@ fn genref(n) {
   if (n.na.nk == N_SUPER) {
     genname("this", 0); genname("%home", 0);
     if (n.nk == N_MEMBER) e1(OP_CONST, n.nb, 1); else { gen(n.nb); }
+    e0(OP_SUPERBASE, 0);
     return 3;
   }
   gen(n.na);
@@ -340,7 +341,7 @@ fn wget(name, s) {
   if (!s) { genname(name, 0); return 0; }
   l = newlab(); m = newlab();
   e2(OP_GETLOC, s - 1, 0, 1); ej(OP_JNULLISH, l, -1);
-  e2(OP_GETLOC, s - 1, 0, 1); e2(OP_GETPROP, name, 0, 0); ej(OP_JMP, m, 0); fs.fsd -= 1;
+  e2(OP_GETLOC, s - 1, 0, 1); e2(OP_WITHVAL, name, fs.fsfd.fstrict, 0); ej(OP_JMP, m, 0); fs.fsd -= 1;
   setlab(l);
   v = resolve(name); if (v) loadvar(v); else e2(OP_GETGLOB, name, 0, 1);
   setlab(m);
@@ -394,7 +395,10 @@ fn genassign(n) {
         genwithassign(n);
         return 0;
       }
+      w = 0;
+      if (!l && fs.fsfd.fstrict && n.nc.nk != N_CONST && n.nc.nk != N_FUNC) { w = tmploc(1) + 1; e2(OP_HASGLOB, t.na, w - 1, 0); }
       if (isanon(n.nc) && !isparen(t)) gennamed(n.nc, t.na); else gen(n.nc);
+      if (w) e2(OP_CHKGLOB, t.na, w - 1, 0);
       setname(t.na, 0);
       return 0;
     }
@@ -488,12 +492,12 @@ fn genchain(n, l, dummy) {
 // [f this] args call
 fn genargs(n) {
   var l = n.nb, i;
-  if (hasspread(l)) { genargarray(l); if (iseval(n)) { e1(OP_DIREVAL, 0 - 1, -2); push(fs.fscode, fs.fscs); push(fs.fscode, fs.fsfd.fstrict); } else e0(OP_CALLARR, -2); return 0; }
+  if (hasspread(l)) { genargarray(l); if (iseval(n)) { e1(OP_DIREVAL, 0 - 1, 0); push(fs.fscode, evalscope()); push(fs.fscode, fs.fsfd.fstrict); } e0(OP_CALLARR, -2); return 0; }
   for (i = 0; i < l.llen; i++) gen(at(l, i));
-  if (iseval(n)) { e1(OP_DIREVAL, l.llen, 0 - l.llen - 1); push(fs.fscode, evalscope()); push(fs.fscode, fs.fsfd.fstrict); return 0; }
+  if (iseval(n)) { e1(OP_DIREVAL, l.llen, 0); push(fs.fscode, evalscope()); push(fs.fscode, fs.fsfd.fstrict); }
   e1(OP_CALL, l.llen, 0 - l.llen - 1);
 }
-fn iseval(n) { return n.na.nk == N_ID && n.na.na == "eval" && !isparen(n.na) && !n.nc; }
+fn iseval(n) { return n.na.nk == N_ID && n.na.na == "eval" && !n.nc; }
 fn evalscope() { return fs.fscs; }
 fn gencall(n, dummy) {
   var c = n.na, l = n.nb, i, v;
@@ -728,7 +732,7 @@ fn genfunc(fd, name) {
   e1(OP_FUNC, fd, 1);
 }
 fn newfs(fd) {
-  var f = alloc(T_FS, 20);
+  var f = alloc(T_FS, 24);
   f.fslast = -9;
   f.fsfd = fd; f.fscode = list(); f.fspar = fs; f.fscs = fs ? fs.fscs : 0;
   f.fsups = list(); f.fshand = list(); f.fslab = list(); f.fsfix = list();
@@ -859,6 +863,7 @@ fn compilefn(fd) {
   if (fd.fkind == FK_CTOR) { e0(OP_THIS, 1); e0(OP_CURFN, 1); e0(OP_INITFIELDS, -1); e0(OP_POP, -1); }
   if (fd.fexpr) { gen(fd.fbody); genreturn(0); }
   else { genscoped(fd.fbody, sc); e0(OP_UNDEF, 1); genreturn(0); }
+  if (fs.fsdexit) { setlab(fs.fsdexit - 1); fs.fsd += 1; derivedret(); e0(OP_RET, -1); }
   finishfs(f);
   fs = of;
 }
@@ -984,8 +989,9 @@ fn genreturn(c) {
     if (c.ctkind == CT_FINALLY) { genexit(c, 1, 0); fs.fsctl = oc; return 0; }
     c = c.ctpar;
   }
-  if (fs.fsderived) derivedret();
-  e0(OP_RET, -1);
+  // the result of a derived constructor is checked at its very end, where none of its handlers apply
+  if (fs.fsderived) { if (!fs.fsdexit) fs.fsdexit = newlab() + 1; ej(OP_JMP, fs.fsdexit - 1, -1); }
+  else e0(OP_RET, -1);
   fs.fsctl = oc;
 }
 // leave through a finally block: record the exit and jump to it. kind 1 = return ([value] popped), 2 = jump to label
@@ -1250,7 +1256,7 @@ fn genforin(n, lab) {
 }
 fn gentry(n) {
   var c = 0, hs, h, l, m, on = fs.fsloc, ent, i, x, d, k, rs;
-  setret();
+  if (!n.nd || n.nd.nk != N_DISPOSE) setret();
   if (n.nd) { c = pushctl(CT_FINALLY); c.ctslot = tmploc(2); c.ctbreak = newlab(); c.ctexits = list(); }
   x = here();
   hs = x;
@@ -1281,6 +1287,7 @@ fn gentry(n) {
     fs.fsctl = c.ctpar;
     if (fs.fsret) { rs = tmploc(1); e2(OP_GETLOC, fs.fsret - 1, 0, 1); e2(OP_SETLOC, rs, 0, 0); e0(OP_POP, -1); }
     dispslot = c.ctslot;
+    if (n.nd.nk != N_DISPOSE) setret();
     stmt(n.nd);
     if (fs.fsret) { e2(OP_GETLOC, rs, 0, 1); e2(OP_SETLOC, fs.fsret - 1, 0, 0); e0(OP_POP, -1); }
     e1(OP_FINTHROW, c.ctslot, 0);
@@ -1297,6 +1304,7 @@ fn gentry(n) {
   }
 }
 
+var keepvalue;             // a script whose value is wanted
 // ---- programs ----
 // cs/pfs: scope and function state for direct eval, else 0
 fn compileprogram(fd, cs, pfs) {
@@ -1304,7 +1312,8 @@ fn compileprogram(fd, cs, pfs) {
   fs = pfs;
   f = newfs(fd);
   f.fscs = cs; fs = f;
-  if (fd.fkind == FK_EVAL) f.fsret = tmploc(1) + 1;
+  if (fd.feval && cs) captureall(f);
+  if (fd.fkind == FK_EVAL || keepvalue) f.fsret = tmploc(1) + 1;
   global = fd.fkind == FK_SCRIPT || (!fd.fstrict && !hasfunscope(cs));
   if (fd.fkind == FK_EVAL && fd.fstrict) { pushcs(); global = 0; }
   annexvars(fd);

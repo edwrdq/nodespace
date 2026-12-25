@@ -23,11 +23,15 @@ fn readutf8() {
   while (n) { c = readc(); v = v * 64 + c % 64; n -= 1; }
   return v;
 }
-fn runscript(s) {
+fn runscript(s) { return runscript_(s, 0); }
+fn runscript_(s, keep) {
+  // keep: return the value of the last statement
   var fd, f, r;
   evalctx = 0;
   fd = parseprogram(s, FK_SCRIPT, 0);
+  keepvalue = keep;
   compileprogram(fd, 0, 0);
+  keepvalue = 0;
   f = mkfunc(fd);
   f.oflags = 0;
   return call0(f, globalobj);

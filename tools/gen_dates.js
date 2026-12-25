@@ -1,3 +1,4 @@
+const fs = require('fs');
 // Date and time data for tools/gen_intl.js, read off node's Intl.DateTimeFormat.
 // Patterns are texts in which \x01 and a letter stand for a field:
 //   year y Y(two digits) r(related) U(name)  month n N(two digits) a w t (short, long, narrow) A W T (the same standing alone)
@@ -11,7 +12,9 @@ const SAMPLE = Date.UTC(2021, 8, 5, 15, 4, 7); // a Sunday, one-digit month, day
 exports.names = (t, cal) => {
   const c = cal === 'gregory' ? {} : { calendar: cal }, seen = {};
   // the first day of each month of a year, by looking at every day of two years
-  const mon = (o, get = 'month') => { const m = new Map(); for (let d = Date.UTC(2021, 0, 1); d < Date.UTC(2024, 3, 1); d += 864e5 * 9) { const key = val(parts('en', { ...c, month: 'numeric' }, d), 'month'); if (!m.has(key)) m.set(key, val(parts(t, { ...c, ...o }, d), get)); } return [...m].sort((a, b) => parseFloat(a[0]) - parseFloat(b[0]) || (a[0] < b[0] ? -1 : 1)).map(x => x[1]).join('\x04'); };
+  // Hebrew: the twelve months of an ordinary year, then the two that Adar becomes in a leap year
+  const heb = (o, get) => { const m = [], at = d => val(parts(t, { ...c, ...o }, d), get), add = x => { if (m[m.length - 1] !== x) m.push(x); }; for (let d = Date.UTC(2022, 8, 27); d < Date.UTC(2023, 8, 14); d += 864e5 * 5) add(at(d)); if (m.length !== 12) throw new Error('hebrew ' + t + m); return [...m, at(Date.UTC(2024, 1, 20)), at(Date.UTC(2024, 2, 20))].join('\x04'); };
+  const mon = (o, get = 'month') => { if (cal === 'hebrew') return heb(o, get); const m = new Map(); for (let d = Date.UTC(2021, 0, 1); d < Date.UTC(2024, 3, 1); d += 864e5 * 9) { const key = val(parts('en', { ...c, month: 'numeric' }, d), 'month'); if (!m.has(key)) m.set(key, val(parts(t, { ...c, ...o }, d), get)); } return [...m].sort((a, b) => parseFloat(a[0]) - parseFloat(b[0]) || (a[0] < b[0] ? -1 : 1)).map(x => x[1]).join('\x04'); };
   const r = [];
   for (const w of ['short', 'long', 'narrow']) { r.push(mon({ month: w, day: 'numeric' }), mon({ month: w })); }
   for (const w of ['short', 'long', 'narrow']) { r.push(DAYS.map(d => val(parts(t, { ...c, weekday: w, month: 'long', day: 'numeric' }, d), 'weekday')).join('\x04'), DAYS.map(d => val(parts(t, { ...c, weekday: w }, d), 'weekday')).join('\x04')); }
@@ -91,9 +94,13 @@ exports.zones = t => {
   const mid = (o, d) => { const q = new Intl.DateTimeFormat(t, { timeZone: 'UTC', ...o }).formatRangeToParts(SAMPLE, SAMPLE + d), i = q.findIndex(x => x.source === 'endRange'); return i > 0 && q[i - 1].type === 'literal' ? q[i - 1].value.replace(/^\./, '') : sep; };
   return [z('UTC', 'short'), z('UTC', 'long'), g[1], g[3], sep, mid({ year: 'numeric', month: 'long', day: 'numeric' }, 864e5 * 3), mid({ hour: 'numeric', minute: '2-digit' }, 36e5)].join('|');
 };
-// zone names people see most, for languages that have them: standard and daylight time
-const ZN = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Europe/London', 'Europe/Paris', 'Asia/Tokyo', 'Asia/Kolkata', 'Asia/Shanghai', 'Australia/Sydney', 'America/Sao_Paulo', 'Europe/Moscow', 'Asia/Seoul', 'Asia/Dubai', 'Asia/Singapore', 'America/Anchorage', 'Pacific/Honolulu', 'America/Phoenix', 'Europe/Istanbul', 'Africa/Cairo', 'Africa/Johannesburg', 'Africa/Lagos', 'Asia/Hong_Kong', 'Asia/Jakarta', 'Asia/Karachi', 'Asia/Dhaka', 'Asia/Bangkok', 'Asia/Manila', 'Pacific/Auckland', 'America/Halifax', 'America/Toronto', 'America/Mexico_City', 'America/Bogota', 'America/Argentina/Buenos_Aires', 'Europe/Athens', 'Europe/Berlin', 'Europe/Lisbon', 'Asia/Tehran', 'Asia/Jerusalem', 'Asia/Riyadh'];
-exports.zoneNames = t => ZN.map(z => { const f = (n, d) => val(new Intl.DateTimeFormat(t, { timeZone: z, timeZoneName: n }).formatToParts(d), 'timeZoneName'), J = Date.UTC(2021, 0, 5), U = Date.UTC(2021, 6, 5); return [z, [f('short', J), f('short', U), f('long', J), f('long', U), f('shortGeneric', J), f('longGeneric', J)].join('|')]; });
+// Zones that share all their names form a group, named after its first zone. A text that is only an offset is left out.
+const zval = (t, z, n, d) => { const v = val(new Intl.DateTimeFormat(t, { timeZone: z, timeZoneName: n }).formatToParts(d), 'timeZoneName'); return /GMT[+\u2212-]|[+\u2212-]\u200e?\d|\d:\d/.test(v) ? '' : v; };
+const JAN = Date.UTC(2021, 0, 5), JUL = Date.UTC(2021, 6, 5), znames = (t, z) => ['short', 'long'].flatMap(n => [zval(t, z, n, JAN), zval(t, z, n, JUL)]);
+let zgroups; const groupsOf = () => { if (!zgroups) { const m = new Map(); for (const z of Intl.supportedValuesOf('timeZone')) if (z !== 'UTC') { const k = ['en', 'de', 'fr', 'ja', 'zh', 'es', 'pt', 'ko', 'ar', 'ru'].map(l => znames(l, z).join('|')).join('/'); if (/[^|/]/.test(k)) m.set(k, [...m.get(k) || [], z]); } zgroups = [...m.values()]; } return zgroups; };
+// [zone, first zone of its group] for the other zones, under the names of the time zone database too
+exports.zoneGroups = () => { const main = new Map(), known = new Set(Intl.supportedValuesOf('timeZone')), r = []; for (const [, to, from] of fs.readFileSync('/usr/share/zoneinfo/tzdata.zi', 'utf8').matchAll(/^L (\S+) (\S+)$/gm)) if (known.has(from) && !known.has(to)) main.set(from, to); for (const g of groupsOf()) for (const z of g) { if (z !== g[0]) r.push([z, g[0]]); if (main.has(z)) r.push([main.get(z), g[0]]); } return r; };
+exports.zoneNames = t => groupsOf().map(g => [g[0], [...znames(t, g[0]), ...['shortGeneric', 'longGeneric'].map(n => { const v = new Set(g.slice(0, 12).map(z => zval(t, z, n, JAN))); return v.size === 1 ? [...v][0] : ''; })].join('|')]);
 // regional variants worth their own data; every other region takes the closest of them
 exports.REGIONS = 'en-GB en-AU en-CA en-IN en-ZA en-001 en-150 de-AT de-CH fr-CA fr-CH fr-BE es-MX es-US es-419 es-AR it-CH pt-PT nl-BE zh-Hant zh-Hant-HK ar-EG ar-SA'.split(' ');
 exports.sample = t => [{}, { dateStyle: 'full', timeStyle: 'short' }, { dateStyle: 'medium' }, { month: 'long', day: 'numeric' }, { weekday: 'short', month: 'short', day: 'numeric' }, { hour: 'numeric', minute: '2-digit' }, { hour: 'numeric' }].map(o => new Intl.DateTimeFormat(t, { timeZone: 'UTC', calendar: 'gregory', numberingSystem: 'latn', ...o }).format(SAMPLE)).join('/');

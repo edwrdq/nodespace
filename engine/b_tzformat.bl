@@ -4,7 +4,7 @@ fields 2 { dxloc, dxkey, dxlang, dxnu, dxli, dxcal, dxzone, dxhc, dxf, dxds, dxt
 enum { DF_WEEKDAY, DF_ERA, DF_YEAR, DF_MONTH, DF_DAY, DF_PERIOD, DF_HOUR, DF_MINUTE, DF_SECOND, DF_FRAC, DF_ZONE, DF_COUNT }
 enum { HC_11, HC_12, HC_23, HC_24 }
 enum { DR_DATE, DR_TIME, DR_ANY, DR_ALL, DR_YM, DR_MD }
-fn dfieldname(i) { return nthword("weekday|era|year|month|day|dayPeriod|hour|minute|second|fractionalSecondDigits|timeZoneName", i); }
+fn dfieldname(i) { return tokey(nthword("weekday|era|year|month|day|dayPeriod|hour|minute|second|fractionalSecondDigits|timeZoneName", i)); }
 
 // ---- locale data ----
 fn dget(x, k) {
@@ -153,7 +153,7 @@ fn mkdtf(locs, o, required, dflt, zone) {
   if (c < 0) c = C_GREG;
   k = -1; if (r) { v = kwget(r, "hc"); if (v) { k = segidx(v, "h11|h12|h23|h24"); if (k >= 0 && h12 < 0 && (hc < 0 || hc == k)) kwset(l, "hc", v); } }
   if (hc < 0) hc = h12 < 0 ? k : -1;
-  if (hc < 0) { hd = segidx(at(splitstr(hourcycles(l), ' '), 0), "h11|h12|h23|h24"); hc = h12 < 0 ? hd : h12 ? hd == HC_11 ? HC_11 : HC_12 : HC_23; }
+  if (hc < 0) { hd = segidx(at(splitstr(hourcycles(l), ' '), 0), "h11|h12|h23|h24"); hc = h12 < 0 ? hd : !h12 ? HC_23 : hd == HC_11 || streq(l.llang, "ja") ? HC_11 : HC_12; }
   x.dxhc = hc; x.dxcal = c;
   setloc(x, l); x.dxli = langnum(l); setdatekeys(x);
   v = rawopt(o, "timeZone");
@@ -201,7 +201,7 @@ fn momentof(x, v) {
     return m;
   }
   if (k == TK_TIME) { m.mted = 0; m.mtns = v.d2; return m; }
-  if (k == TK_INST) t = v.d1;
+  if (k == TK_INST) t = v.d5;
   else {
     if (v == UNDEF) v = mkint(EPOCH + now); else v = tonumber(v);
     if (!finite(v)) rangeerr("Invalid time value");
@@ -247,27 +247,32 @@ fn nudigits_(x, s) {
   for (i = 0; i < s.slen; i++) if (isdigit(s[i + 4])) bufs(b, nudigits(x.dxnf, charstr(s[i + 4]))); else push(b, s[i + 4]);
   return bufstr(b);
 }
+fn zonegroup(x, name) {
+  // the names of a zone; zones that share theirs are stored under one of them
+  var g;
+  name = lowercase(flat(name)); g = chunkget(langtab(0), concat("Gy", name));
+  return chunkget(x.dxlang, concat("Gx", g ? g : name));
+}
 fn zonetext(x, m) {
   var st = x.dxts ? x.dxts == 1 ? 2 : 1 : x.dxf[DF_ZONE], z = x.dxzone, r = 0, i, j, u, utc = streq(z.zid, "UTC") || (z.zidx && zoneprimary(z.zidx) == -1);
   if (utc && st < 3) return nthword(dget(x, "Gz"), st - 1);
   if (st != 3 && st != 4 && z.zidx) {
-    r = chunkget(x.dxlang, concat("Gx", concat(lowercase(flat(z.zid)), concat(" ", intlname(x.dxli)))));
-    if (!r) { i = zoneprimary(z.zidx); if (i > 0) r = chunkget(x.dxlang, concat("Gx", concat(lowercase(flat(zonename(i))), concat(" ", intlname(x.dxli))))); }
+    r = zonegroup(x, z.zid);
+    if (!r) { i = zoneprimary(z.zidx); if (i > 0) r = zonegroup(x, zonename(i)); }
     if (r) {
       j = zoneoff(z.zidx, 1609804800) * 1000000000; u = zoneoff(z.zidx, 1625443200) * 1000000000;
-      if (m.mtoff == j || m.mtoff == u) return nthword(r, st > 4 ? st - 1 : (st - 1) * 2 + (m.mtoff != j));
+      if (m.mtoff == j || m.mtoff == u) { r = nthword(r, st > 4 ? st - 1 : (st - 1) * 2 + (m.mtoff != j)); if (r.slen) return r; }
     }
   }
   return offtext(x, m.mtoff, st % 2 == 0, st > 2);
 }
-fn intlname(i) { return at(splitstr("en de fr es it pt nl sv pl ru tr sl ja ko zh ar fa hi he th", ' '), i); }
 fn eratext(x, m) {
   var c = x.dxcal, w = x.dxf[DF_ERA], i, e = 6;
   i = 12 + (w == 4 ? 1 : w == 5 ? 2 : 0);
   if (c == C_ISO) c = C_GREG;
   if (c == C_JAPAN) { e = m.mted >= 18017 ? 6 : m.mted >= 6947 ? 5 : m.mted >= -15713 ? 4 : m.mted >= -20974 ? 3 : m.mted >= -35428 ? 2 : -1; if (e < 0) { c = x.dxcal; x.dxcal = C_GREG; w = nameat(x, i, cY > 0 ? 6 : 0); x.dxcal = c; return w; } }
   else if (c >= C_ICIVIL && c <= C_IUMAL) { if (cY <= 0) return "BH"; }
-  else if (cY <= 0) e = 0;
+  else if (cY <= 0 && c != C_COPTIC) e = 0;
   return nameat(x, i, e);
 }
 fn cyclename(x) {
@@ -285,10 +290,10 @@ fn cyclename(x) {
 fn monthtext(x, form) {
   // the month in cY, cM: form is the letter in the pattern
   var k = mcode(x.dxcal, cY, cM), n = k / 2, leap = k % 2, i, r;
-  if (x.dxcal == C_HEBREW) { if (leap || n >= 6) n++; }
+  if (x.dxcal == C_HEBREW && (form == 'n' || form == 'N')) { n = cM; leap = 0; }
   if (form == 'n' || form == 'N') { r = form == 'N' ? two(x, n) : dnumtext(x, n); return leap && x.dxcal >= C_CHINESE ? concat(r, "bis") : r; }
   i = form == 'a' ? 0 : form == 'A' ? 1 : form == 'w' ? 2 : form == 'W' ? 3 : form == 't' ? 4 : 5;
-  if (x.dxcal == C_HEBREW && n == 7 && hebleap(cY) && i < 4) return x.dxli ? nameat(x, i, 6) : "Adar II";
+  if (x.dxcal == C_HEBREW) { if (leap) return nameat(x, i, 12); if (n == 6 && hebleap(cY)) return nameat(x, i, 13); }
   r = nameat(x, i, x.dxcal >= C_CHINESE ? lunarpos(x, i, n) : n - 1);
   return leap && x.dxcal >= C_CHINESE ? concat(r, "bis") : r;
 }
@@ -436,14 +441,13 @@ fn dt_ctor(this, n, a) {
   o.d1 = mkdtf(a[0], a[1], DR_ANY, DR_DATE, 0);
   if (nt != UNDEF) return o;
   if (isobj(this)) if (ordinst(this, me)) {
-    if (!fallbacksym) fallbacksym = newsym("IntlLegacyConstructedSymbol", 0);
-    if (!defown(this, fallbacksym, newdesc(o, 0))) typeerr("Cannot redefine the format object");
+    if (!defown(this, fbsym(), newdesc(o, 0))) typeerr("Cannot redefine the format object");
     return this;
   }
   return o;
 }
 fn needdt(v) {
-  if (ikind(v) != IK_DATE && isobj(v) && fallbacksym) if (ordinst(v, get(iproto(IK_DATE), "constructor"))) v = get(v, fallbacksym);
+  if (ikind(v) != IK_DATE && isobj(v)) if (ordinst(v, get(iproto(IK_DATE), "constructor"))) v = get(v, fbsym());
   return ineed(v, IK_DATE).d1;
 }
 fn dt_parts(x, v) { var m = momentof(x, v); return dparts(x, m, momentpat(x, m.mtkind)); }
@@ -486,7 +490,7 @@ fn t_tolocale(this, n, a) {
   if (k == TK_ZDT) {
     x = mkdtf(a[0], a[1], DR_ANY, DR_ALL, this.d4);
     if (this.d3 != C_ISO && this.d3 != x.dxcal) rangeerr("the calendar of the value does not match the calendar of the format");
-    m = alloc(T_VEC, 10); m.mtkind = -1; setmoment(x, m, this.d1);
+    m = alloc(T_VEC, 10); m.mtkind = -1; setmoment(x, m, this.d5);
     return joinparts(dparts(x, m, x.dxpat));
   }
   x = mkdtf(a[0], a[1], k == TK_TIME ? DR_TIME : k == TK_DATE || k == TK_YM || k == TK_MD ? DR_DATE : DR_ANY, k == TK_TIME ? DR_TIME : k == TK_DATE || k == TK_YM || k == TK_MD ? DR_DATE : DR_ALL, 0);

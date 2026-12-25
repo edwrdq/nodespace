@@ -288,7 +288,7 @@ fn ta_includes(this, n, a) { tacheck(this); return indexcore(this, talen(this), 
 fn ta_indexof(this, n, a) { tacheck(this); return indexcore(this, talen(this), a, 0); }
 fn ta_lastindexof(this, n, a) { tacheck(this); return lastindexcore(this, talen(this), n, a); }
 fn ta_join(this, n, a) { var len; tacheck(this); len = talen(this); return joincore(this, len, a[0] == UNDEF ? "," : tostring(a[0]), 0); }
-fn ta_tolocale(this, n, a) { tacheck(this); return joincore(this, talen(this), ",", 1); }
+fn ta_tolocale(this, n, a) { tacheck(this); return joincore(this, talen(this), ",", a); }
 fn ta_reduce(this, n, a) { tacheck(this); return tareduce(this, n, a, 0); }
 fn ta_reduceright(this, n, a) { tacheck(this); return tareduce(this, n, a, 1); }
 fn tareduce(o, n, a, right) {
@@ -510,7 +510,7 @@ fn at_cmpxchg(this, n, a) {
   if (isbigkind(o.d3)) { x = tobigint(a[2]); v = tobigint(a[3]); } else { x = integral(tonumber(a[2])); v = integral(tonumber(a[3])); }
   tacheck(o); if (!tavalid(o, i)) rangeerr("Invalid atomic access index");
   old = taget(o, i);
-  if (valbits(o.d3, old) == valbits(o.d3, x)) taput(o, i, v); else if (agents.llen) agagainok(a);
+  if (valbits(o.d3, old) == valbits(o.d3, x)) { taput(o, i, v); curagent.agagain = 0; } else if (agents.llen) agagainok(a);
   return old;
 }
 fn at_lockfree(this, n, a) { var k = toint(a[0]); return mkbool(k == 1 || k == 2 || k == 4 || k == 8); }

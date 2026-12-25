@@ -11,7 +11,7 @@ fn sr_ctor(this, n, a) {
 fn sr_need(o) { if (ty0(o) != T_SHADOW) typeerr("this is not a ShadowRealm object"); return o; }
 // GetWrappedValue for the current realm
 fn wrapvalue(v) {
-  var f, k, l, s = sp;
+  var f, k, l, s = sp, o = realm;
   if (!isobj(v)) return v;
   if (!callable(v)) typeerr("value passing between realms must be callable or primitive");
   f = mknative(&wrapped_call, "", 0); f.d4 = v; f.oflags = 0;
@@ -19,7 +19,7 @@ fn wrapvalue(v) {
   try {
     if (hasownprop(v, "length")) { l = get(v, "length"); if (!isnum(l)) l = 1; else if (l != INF && l != NINF) { l = tonumber(mknum(toint(l))); if (numless(l, 1)) l = 1; } else if (l == NINF) l = 1; }
     k = get(v, "name"); if (!isstr(k)) k = "";
-  } catch { sp = s; typeerr("wrapped function: cannot read name or length"); }
+  } catch { sp = s; if (realm != o) setrealm(o); typeerr("wrapped function: cannot read name or length"); }
   addprop(f, "length", l, F_C); addprop(f, "name", k, F_C);
   return f;
 }

@@ -28,7 +28,7 @@ fields 2 { fsuper, fnewt, finit, fevalcs }
 // A block scope while and after parsing
 fields 2 { sparent, sfn, sset, slex, sfuncs, sswitch, susing }
 
-var inmodule, exportnames, strict, infn, inscope, privs, covererr, noin, inclassinit, labels, evalctx, nfuncs, inparams, awaitpos, yieldpos;
+var inmodule, exportnames, strict, infn, inscope, privs, covererr, noin, inclassinit, labels, evalctx, nfuncs, inparams, awaitpos, yieldpos, exprpos, nevals;
 
 fn newscope() { var s = alloc(T_SCOPE, 10); s.sparent = inscope; s.sfn = infn; s.sset = newtable(); s.slex = list(); s.sfuncs = list(); inscope = s; return s; }
 fn newfn(kind) {
@@ -210,9 +210,9 @@ fn declpattern(n, kind) {
 var sv_strict;
 // parse parameters and body into f; the current token is ( or, for arrows, the body
 fn funcrest(f, params) {
-  var os = strict, oi = infn, osc = inscope, on = noin, ol = labels, oc = inclassinit, oa = awaitpos, oy = yieldpos, oc2 = covererr, i, l, t, p, simple = 1, n, d;
+  var os = strict, oi = infn, osc = inscope, on = noin, ol = labels, oc = inclassinit, oa = awaitpos, oy = yieldpos, oc2 = covererr, ox = exprpos, oip = inparams, i, l, t, p, simple = 1, n, d;
   nfuncs++;
-  infn = f; noin = 0; labels = 0; covererr = 0; yieldpos = 0;
+  infn = f; noin = 0; labels = 0; covererr = 0; yieldpos = 0; inparams = 0;
   if (!f.farrow) inclassinit = 0;
   if (f.fkind == FK_FIELD || f.fkind == FK_STATIC) inclassinit = 1;
   f.fscope = newscope(); f.fscope.sparent = osc;
@@ -252,7 +252,7 @@ fn funcrest(f, params) {
   f.fend = f.fexpr ? prevend : tend;
   // names used by this function and not declared at its top level are free in the parent
   closefn(f);
-  strict = os; infn = oi; inscope = osc; noin = on; labels = ol; inclassinit = oc; covererr = oc2; yieldpos = oy;
+  strict = os; infn = oi; inscope = osc; noin = on; labels = ol; inclassinit = oc; covererr = oc2; yieldpos = oy; awaitpos = oa; exprpos = ox; inparams = oip;
   if (!f.fexpr) next();
 }
 fn directives(f) {
@@ -343,13 +343,14 @@ fn method(kind, async, gen, start) {
   return node(N_FUNC, f, 0, 0);
 }
 // params: list of patterns; refs since mark belong to the arrow function
-fn arrow(params, async, start, mark, nf) {
+fn arrow(params, async, start, mark, nf, ne) {
   var f = newfn(FK_NORMAL), l, i;
   if (tnl) unexpected();
   f.farrow = 1; f.fasync = async; f.fstart = start;
   l = infn.frefs;
   for (i = mark; i < l.llen; i++) if (at(l, i)) { tput(infn.finner, at(l, i), 1); }
   if (nf != nfuncs) f.fcapall = 1;
+  if (ne != nevals) { f.fcapall = 1; f.feval = 1; }
   next();
   funcrest(f, params);
   return node(N_FUNC, f, 0, 0);
@@ -371,7 +372,7 @@ fn assign() {
   return e;
 }
 fn assigncover() {
-  var e, op, o = covererr, start = tpos, m = infn.frefs.llen, l, nf = nfuncs, oa, oy, id;
+  var e, op, o = covererr, start = tpos, m = infn.frefs.llen, l, nf = nfuncs, oa, oy, ox, ne = nevals, id;
   deep();
   if (tk == TK_ID && !tesc) {
     if (tv == "yield" && (infn.fgen)) return yieldexpr();
@@ -387,19 +388,19 @@ fn assigncover() {
           e.na = bindident();
           infn.fasync = oa;
           push(l, e);
-          if (isp(P_ARROW)) return arrow(l, 1, start, m, nf);
+          if (isp(P_ARROW)) return arrow(l, 1, start, m, nf, ne);
           unexpected();
         } else { cur = start; next(); }
       }
     }
   }
-  covererr = 0; oa = awaitpos; oy = yieldpos; awaitpos = yieldpos = 0;
+  covererr = 0; oa = awaitpos; oy = yieldpos; ox = exprpos; awaitpos = yieldpos = exprpos = 0;
   e = conditional();
   if (isp(P_ARROW)) {
-    if (e.nk == N_ID && !isparen(e)) { l = list(); checkbind(e.na); push(l, e); covererr = o; return arrow(l, 0, start, m, nf); }
+    if (e.nk == N_ID && !isparen(e)) { l = list(); checkbind(e.na); push(l, e); covererr = o; return arrow(l, 0, start, m, nf, ne); }
     if (e.nk == N_ARROWHEAD) {
       l = e.na;
-      if (e.nb && awaitpos) synerr("Illegal await-expression in formal parameters of async function");
+      if (e.nb && awaitpos || exprpos) synerr("Illegal await-expression in formal parameters of async function");
       for (op = 0; op < l.llen; op++) {
         if (at(l, op).nk == N_SPREAD) {
           if (op != l.llen - 1 || e.nc) synerr("Rest parameter must be last formal parameter");
@@ -407,14 +408,17 @@ fn assigncover() {
           if (at(l, op).na.nk == N_ASSIGNPAT) synerr("Rest parameter may not have a default initializer");
         } else l.lvec[op + 2] = topattern(at(l, op), 1);
       }
-      awaitpos = oa; yieldpos = oy;
+      if (!awaitpos) awaitpos = oa;
+      if (!yieldpos) yieldpos = oy;
+      exprpos = ox;
       covererr = o;
-      return arrow(l, e.nb, start, m, nf);
+      return arrow(l, e.nb, start, m, nf, ne);
     }
     unexpected();
   }
   if (!awaitpos) awaitpos = oa;
   if (!yieldpos) yieldpos = oy;
+  if (!exprpos) exprpos = ox;
   if (e.nk == N_ARROWHEAD) {
     if (e.nb) { // a call of a function named async
       if (covererr) synerr("Invalid shorthand property initializer");
@@ -462,6 +466,7 @@ fn yieldexpr() {
   var n = node(N_YIELD, 0, 0, 0);
   if (inparams && infn.fgen) synerr("Yield expression not allowed in formal parameter");
   if (!yieldpos) yieldpos = tpos + 1;
+  exprpos = 1;
   next();
   if (tnl) return n;
   if (isp('*')) { next(); n.nb = 1; n.na = assign(); return n; }
@@ -540,16 +545,17 @@ fn unary() {
     if (op == "typeof" || op == "void" || op == "delete") {
       next(); e = unary(); notarrow(e);
       if (op == "delete") {
-        if (strict && e.nk == N_ID) synerr("Delete of an unqualified identifier in strict mode.");
+        if (strict && e.nk == N_ID && e.na != "this" && e.na != "new.target") synerr("Delete of an unqualified identifier in strict mode.");
         if (hasprivate(e)) synerr("Private fields can not be deleted");
       }
       return node(N_UNARY, op, e, 0);
     }
     if (op == "await") {
       if (infn.fasync || infn.fmodule) {
-        if (inparams || inclassinit) synerr("Illegal await-expression in formal parameters of async function");
+        if (inparams) synerr("Illegal await-expression in formal parameters of async function");
         n = node(N_AWAIT, 0, 0, 0);
         if (!awaitpos) awaitpos = tpos + 1;
+        exprpos = 1;
         if (!infn.fasync) infn.fhastla = 1;
         next();
         n.na = unary(); notarrow(n.na);
@@ -624,7 +630,7 @@ fn postfix() {
           continue;
         case '(':
           n = arguments();
-          if (e.nk == N_ID) if (e.na == "eval") if (!isparen(e)) { markeval(); }
+          if (e.nk == N_ID) if (e.na == "eval") markeval();
           e = node(N_CALL, e, n, 0); e.npos = start * 2;
           continue;
         case P_QDOT:
@@ -646,6 +652,7 @@ fn postfix() {
   }
 }
 fn markeval() {
+  nevals++;
   var f = infn;
   f.feval = 1; f.fcapall = 1;
   ref("this"); ref("new.target"); 
@@ -1150,7 +1157,7 @@ fn statement(decl) {
     c = peekch();
     if (c == ':' || c == 0 - ':') {
       if (!(tv == "await" && infn.fasync)) {
-      name = ident(); next();
+      start = inclassinit; inclassinit = 0; name = ident(); inclassinit = start; next();
       for (l = labels; l; l = l[2]) if (l[3] == name) synerr(concat("Label '", concat(name, "' has already been declared")));
       o = labels;
       labels = alloc(T_VEC, 6); labels[2] = o; labels[3] = name;

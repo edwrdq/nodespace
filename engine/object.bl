@@ -26,7 +26,7 @@ var REALM0, ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, Bo
     TAP2, TAP3, TAP4, TAP5, TAP6, TAP7, TAP8, TAP9,
     TAP10, TAP11, TAC0, TAC1, TAC2, TAC3, TAC4, TAC5,
     TAC6, TAC7, TAC8, TAC9, TAC10, TAC11, TEMP0, TEMP1, TEMP2, TEMP3, TEMP4, TEMP5, TEMP6, TEMP7,
-    INTL0, INTL1, INTL2, INTL3, INTL4, INTL5, INTL6, INTL7, INTL8, INTL9, INTL10, INTL11, REALM1;
+    INTL0, INTL1, INTL2, INTL3, INTL4, INTL5, INTL6, INTL7, INTL8, INTL9, INTL10, INTL11, INTLFB, REALM1;
 macro taproto(k) = (&TAP0)[k];
 macro tactor(k) = (&TAC0)[k];
 var realm;
@@ -233,6 +233,11 @@ fn defown(o, k, d) {
     if (i != -2) {
       if (!tavalid(o, i)) return 0;
       if (isaccessor(d)) return 0;
+      if (o.d0.d4) {
+        // an immutable buffer: enumerable only, and nothing can change
+        if ((d.dmask % 2 && d.dflags % 2) || (d.dmask / 2 % 2 && d.dflags / 2 % 2 == 0) || (d.dmask / 4 && d.dflags / 4)) return 0;
+        return !d.dval || sametest(d.dval, taget(o, i));
+      }
       if (d.dmask - d.dflags % 8 > 0) if (d.dmask % 2 > d.dflags % 2 || d.dmask / 2 % 2 > d.dflags / 2 % 2 || d.dmask / 4 > d.dflags / 4) return 0;
       if (d.dval) taput(o, i, d.dval);
       return 1;
@@ -361,7 +366,7 @@ hot fn getfrom(o, k, recv) {
         } else if (k == "length") if (t == T_ARRAY) return mkint(o.d1);
       } else if (t == T_PROXY) return proxyget(o, k, recv);
       else if (t == T_TYPED) { i = numerickey(k); if (i != -2) return tavalid(o, i) ? taget(o, i) : UNDEF; }
-      else if (t == T_STRO || t == T_MODNS) { p = getown(o, k); if (p) return p.dval ? p.dval : UNDEF; }
+      else if (t == T_STRO || t == T_MODNS) { p = getown(o, k); if (p) if (p.dval) return p.dval; }
     }
     p = find(o, k);
     if (p) {
@@ -426,7 +431,7 @@ hot fn setprop(o, k, v, recv) {
     } else if (t == T_PROXY) return proxyset(o, k, v, recv);
     else if (t == T_TYPED) {
       i = numerickey(k);
-      if (i != -2) { if (o == recv) { taput(o, i, v); return 1; } if (!tavalid(o, i)) return 1; break; }
+      if (i != -2) { if (o.d0.d4) return 0; if (o == recv) { taput(o, i, v); return 1; } if (!tavalid(o, i)) return 1; break; }
     } else if (t == T_MODNS) return 0;
     else if (t == T_STRO) { d = getown(o, k); if (d) if (d.dflags % 2 == 0 && !isaccessor(d)) return 0; }
     p = find(o, k);

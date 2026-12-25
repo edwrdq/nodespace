@@ -169,8 +169,8 @@ fn words(cs, pos, out, flags) {
   var ks = list(), st = list(), i, k, p, pp, nx, brk, ri = 0, like, zw = list(), last = -1, nu;
   for (i = 0; i < cs.llen; i++) {
     k = wbclass(at(cs, i));
-    if ((k == WC_EXT || k == WC_ZWJ) && last > WC_NL) { zw.lvec[zw.llen + 1] = k == WC_ZWJ ? 2 : 1; continue; }
-    if (last > WC_NL) if (at(zw, zw.llen - 1) == 2) if (gbclass(at(cs, i)) == BC_PICT) { zw.lvec[zw.llen + 1] = 0; continue; }
+    if ((k == WC_EXT || k == WC_ZWJ) && (last > WC_NL || last == WC_OTHER)) { zw.lvec[zw.llen + 1] = k == WC_ZWJ ? 2 : 1; continue; }
+    if (last > WC_NL || last == WC_OTHER) if (at(zw, zw.llen - 1) == 2) if (gbclass(at(cs, i)) == BC_PICT) { zw.lvec[zw.llen + 1] = 0; continue; }
     push(ks, k); push(st, i); push(zw, 0); last = k;
   }
   like = 0; nu = ks.llen;
@@ -292,3 +292,48 @@ fn initnames(o) {
   p = newplain(); (&INTL0)[IK_SEGS] = p; def(p, "containing", &sg_containing, 1); defsym(p, SYM_ITERATOR, "[Symbol.iterator]", &sg_iter, 0);
   p = newplain(); p.proto = IteratorProto; (&INTL0)[IK_SEGIT] = p; def(p, "next", &sg_next, 0); tag(p, "Segmenter String Iterator");
 }
+
+// ---- toLocaleLowerCase and toLocaleUpperCase ----
+fn caselang(v) {
+  // 1 Turkish and Azeri, 2 Lithuanian, 0 the rest
+  var l = canonlist(v), s;
+  if (!l.llen) return 0;
+  s = at(l, 0).llang;
+  return streq(s, "tr") || streq(s, "az") ? 1 : streq(s, "lt") ? 2 : 0;
+}
+fn markafter(s, i, dot) {
+  // the position after i of the first U+0307 (dot) or of any mark placed above, with only other marks before it, or -1
+  var c, k;
+  loaddecomp();
+  while (i < s.slen) {
+    c = cpat(s, i); if (dot ? c == 0x307 : 0) return i;
+    k = ccclass(c); if (k == 0) return -1;
+    if (k == ccclass(0x300)) return dot ? -1 : i;
+    i += c > 65535 ? 2 : 1;
+  }
+  return -1;
+}
+fn loccase(this, a, up) {
+  // the texts of SpecialCasing.txt that depend on the language are put in place first, then the usual mapping applies
+  var s = flat(thisstr(this)), k = caselang(a[0]), b, i, c, j, drop = -1, soft = 0;
+  if (!k) return up ? uppercase(s) : lowercase(s);
+  b = list();
+  for (i = 0; i < s.slen; i++) {
+    c = cpat(s, i);
+    if (i == drop) continue;
+    if (k == 1) {
+      if (up && c == 'i') c = 0x130;
+      else if (!up && c == 0x130) c = 'i';
+      else if (!up && c == 'I') { j = markafter(s, i + 1, 1); if (j >= 0) { drop = j; c = 'i'; } else c = 0x131; }
+    } else if (up) {
+      if (c == 0x307 && soft) { soft = 0; continue; }
+      if (inp(25, "Soft_Dotted", c)) soft = 1; else if (soft) { loaddecomp(); j = ccclass(c); if (j == 0 || j == ccclass(0x300)) soft = 0; }
+    } else if (c == 'I' || c == 'J' || c == 0x12E) { if (markafter(s, i + 1, 0) >= 0) { push(b, tolower(c)); c = 0x307; } }
+    else if (c == 0xCC || c == 0xCD || c == 0x128) { push(b, 'i'); push(b, 0x307); c = c == 0xCC ? 0x300 : c == 0xCD ? 0x301 : 0x303; }
+    if (c > 65535) { push(b, s[i + 4]); i++; push(b, s[i + 4]); } else push(b, c);
+  }
+  s = bufstr(b);
+  return up ? uppercase(s) : lowercase(s);
+}
+fn sp2_loclower(this, n, a) { return loccase(this, a, 0); }
+fn sp2_locupper(this, n, a) { return loccase(this, a, 1); }

@@ -370,7 +370,7 @@ fn resolveym(c, f, monthday) {
   if (e) if (f[2 + F_ERA] != f[2 + F_EY]) typeerr("era and eraYear must be given together");
   if (!has && !(e && f[2 + F_ERA])) { if (!monthday) typeerr("missing field: year"); }
   if (!f[2 + F_MONTH] && !f[2 + F_MC]) typeerr("missing field: month or monthCode");
-  if (monthday && f[2 + F_MONTH] && !f[2 + F_MC] && c != C_ISO && !has && !(e && f[2 + F_ERA])) typeerr("year is needed to interpret month");
+  if (monthday && f[2 + F_MONTH] && c != C_ISO && !has && !(e && f[2 + F_ERA])) typeerr("year is needed to interpret month");
   if (has) y = f[18 + F_YEAR];
   if (e) if (f[2 + F_ERA]) {
     k = eratoyear(c, f[18 + F_ERA], f[18 + F_EY]);
@@ -428,6 +428,12 @@ fn mdfrom(c, f, reject) {
 fn mdref(c, k, d, reject, sure) {
   // the latest date up to 1972-12-31 with this month code and day
   var y, m, n = 0, i, most = 0, ed;
+  if (c >= C_CHINESE && k % 2) {
+    // leap months that are known to occur, and those known to have thirty days (the table in the specification)
+    i = k / 2; n = i == 1 || i == 12 ? 0 : i >= 3 && i <= 7 ? 30 : 29;
+    if (d > n) { if (reject) rangeerr("this month and day do not exist"); if (n == 30) d = 30; else { k = k - 1; if (d > 30) d = 30; } }
+    n = 0;
+  }
   caldate(c, 1095); y = cY;
   for (i = 0; i < 100; i++) {
     m = mord(c, y - i, k);
@@ -1192,7 +1198,8 @@ fn t_zround(this, n, a) {
   local(z, this.d5);
   if (seSmall == U_DAY) {
     s = tzstart(z, lED); e = tzstart(z, lED + 1);
-    return mkzdt(s + rndto(this.d5 - s, e - s, seMode), z, this.d3, UNDEF);
+    t = this.d5 - s; if (t >= e - s) t = e - s - 1;       // a day that starts twice
+    return mkzdt(s + rndto(t, e - s, seMode), z, this.d3, UNDEF);
   }
   t = rndto(lNS, unitlen(seSmall) * seInc, seMode); k = t / NSD; s = tzoff(z, this.d5);
   return mkzdt(interpret(lED + k, t - k * NSD, OB_OPTION, s, z, 0, OF_PREFER, 0), z, this.d3, UNDEF);

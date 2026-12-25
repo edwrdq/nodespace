@@ -207,6 +207,7 @@ fn lastindexcore(o, len, n, a) {
 }
 fn ap_lastindexof(this, n, a) { var o = toobject(this); return lastindexcore(o, lengthof(o), n, a); }
 fn joincore(o, len, sep, locale) {
+  // locale: 0, or the locales and options for toLocaleString
   var b, i, v, depth = joinstack.llen;
   for (i = 0; i < depth; i++) if (at(joinstack, i) == o) return "";
   if (sep.slen * len > 536870888) rangeerr("Invalid string length");
@@ -217,7 +218,7 @@ fn joincore(o, len, sep, locale) {
       if (i) if (sep.slen) bufs(b, sep);
       v = get(o, ikey(i));
       if (nullish(v)) continue;
-      if (locale) v = call0(get(v, "toLocaleString"), v);
+      if (locale) v = call2(get(v, "toLocaleString"), v, locale[0], locale[1]);
       bufs(b, tostring(v));
     }
   } catch (e) { joinstack.llen = depth; throw e; }
@@ -225,7 +226,7 @@ fn joincore(o, len, sep, locale) {
   return bufstr(b);
 }
 fn ap_join(this, n, a) { var o = toobject(this), len = lengthof(o); return joincore(o, len, a[0] == UNDEF ? "," : tostring(a[0]), 0); }
-fn ap_tolocale(this, n, a) { var o = toobject(this); return joincore(o, lengthof(o), ",", 1); }
+fn ap_tolocale(this, n, a) { var o = toobject(this); return joincore(o, lengthof(o), ",", a); }
 fn ap_tostring(this, n, a) {
   var o = toobject(this), f = get(o, "join");
   if (callable(f)) return call0(f, o);
@@ -238,9 +239,19 @@ fn ap_pop(this, n, a) {
   v = get(o, ikey(len - 1)); delthrow(o, ikey(len - 1)); put(o, "length", mknum(len - 1));
   return v;
 }
+fn holesetter() {
+  // could writing to a hole of an array run a setter or be refused by something it inherits from?
+  var p, i;
+  if (ArrayProto.d1 || ArrayProto.proto != ObjectProto) return 1;
+  if (ObjectProto.np == opnp) return 0;
+  p = ObjectProto.props; for (i = 0; i < ObjectProto.np; i++) if (isint(p[i * 3 + 2])) return 1;
+  opnp = ObjectProto.np;
+  return 0;
+}
+var opnp;
 fn ap_push(this, n, a) {
   var o = toobject(this), len, i;
-  if (ty(o) == T_ARRAY) if (o.d0 && !o.oflags && !o.d2 && o.d1 + n < 4294967295 && ArrayProto.np < 60) {
+  if (ty(o) == T_ARRAY) if (o.d0 && !o.oflags && !o.d2 && o.d1 + n < 4294967295 && !holesetter()) {
     for (i = 0; i < n; i++) arrput(o, o.d1, a[i]);
     return mkint(o.d1);
   }
@@ -376,11 +387,11 @@ fn sortlist(l, f) {
 fn ap_sort(this, n, a) {
   var o, len, l = list(), i;
   if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
-  o = toobject(this); len = lengthof(o);
+  o = toobject(this); len = lengthof(o); if (len < 2) return o;
   for (i = 0; i < len; i++) if (hasprop(o, ikey(i))) push(l, get(o, ikey(i)));
   sortlist(l, a[0] == UNDEF ? 0 : a[0]);
   for (i = 0; i < l.llen; i++) put(o, ikey(i), at(l, i));
-  for (; i < len; i++) if (hasprop(o, ikey(i))) delthrow(o, ikey(i));
+  for (; i < len; i++) delthrow(o, ikey(i));
   return o;
 }
 fn flatten(r, o, len, k, depth, f, t) {
