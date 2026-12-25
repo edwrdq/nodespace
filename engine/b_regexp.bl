@@ -209,15 +209,15 @@ fn classatom() {
 fn setnode(l, neg) { if (ri) l = setcanon(l); return rnode(RN_SET, mkset(l), neg, ri, 0); }
 // ---- v flag: set notation; a value is [set list, strings list] ----
 fn vclass() {
-  var neg = 0, r = list(), st = list(), a, b, op = 0, c, s2, i, first = 1;
+  var neg = 0, r = list(), st = list(), a, b, op = 0, c, s2, i, first = 1, may = 0;
   stackcheck();
   if (rxcur() == '^') { neg = 1; rp++; }
   while (rxcur() != ']') {
     if (rp >= rn) rxerr("Unterminated character class");
-    if (rxcur() == '&' && rxat(1) == '&') { if (first || op == 2 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 1; rp += 2; if (rxcur() == '&') rxerr("Invalid character in character class"); a = voperand(); r = setand(r, clsset); st = strand(st, clsstr, 1); continue; }
+    if (rxcur() == '&' && rxat(1) == '&') { if (first || op == 2 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 1; rp += 2; if (rxcur() == '&') rxerr("Invalid character in character class"); a = voperand(); may = may && maystr(); r = setand(r, clsset); st = strand(st, clsstr, 1); continue; }
     if (rxcur() == '-' && rxat(1) == '-') { if (first) rxerr("Invalid character in character class"); if (op == 1 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 2; rp += 2; a = voperand(); r = setand(r, setinv(clsset)); st = strand(st, clsstr, 0); continue; }
     if (op) rxerr("Invalid set operation in character class");
-    a = voperand(); s2 = clsstr;
+    a = voperand(); s2 = clsstr; if (maystr()) may = 1;
     if (rxcur() == '-' && rxat(1) != '-') {
       if (a < 0) rxerr("Invalid character class");
       rp++; if (rp >= rn) rxerr("Unterminated character class"); b = voperand();
@@ -231,10 +231,12 @@ fn vclass() {
     first = 0;
   }
   rp++;
-  if (neg) { if (st.llen) rxerr("Negated character class may contain strings"); r = setinv(r); if (ri) r = canononly(r); }
-  clsset = r; clsstr = st;
+  if (neg) { if (may) rxerr("Negated character class may contain strings"); r = setinv(r); if (ri) r = canononly(r); }
+  clsset = r; clsstr = st; clsmay = may && !neg;
   return neg;
 }
+var clsmay;           // may the operand contain strings, whatever is left of them (2: look at clsstr)?
+fn maystr() { return clsmay == 2 ? clsstr.llen != 0 : clsmay; }
 var clsstr, single;
 fn strand(a, b, keep) {
   var r = list(), i, t = newtable();
@@ -247,7 +249,7 @@ fn voperand() {
   // returns a character, or -1 for a set in clsset / clsstr
   var c = rxcur(), l, s, b, sv;
   if (c == '[') { rp++; sv = single; vclass(); single = sv; return -1; }
-  clsstr = list();
+  clsstr = list(); clsmay = 2;
   if (c == '\\') {
     rp++;
     if (rp >= rn) rxerr("\\ at end of pattern");

@@ -19,3 +19,10 @@ row(()=>({b:{x}=t()}=t()));row(()=>({b:{x}=t()}=null));row(()=>{const {b:{x}=t(1
 
 { const L = [], it = len => ({ [Symbol.iterator]() { let j = 0; return { next() { L.push('next'); return { get done() { L.push('done'); return j++ >= len; }, get value() { L.push('value'); return j; } }; }, return() { L.push('return'); return {}; } }; } });
   for (const f of [() => { [, x] = it(3); }, () => { [,] = it(1); }, () => { [, , ...x] = it(1); }, () => { const [, , y] = it(1); }, () => { [, x] = [1, 2]; }, () => { (([, a]) => a)(it(2)); }]) { L.length = 0; f(); console.log(L.join(' ')); } }
+
+{
+const row=(f)=>{let r;try{r=String(f())}catch(e){r=e.message}console.log(f.toString().slice(4)+' | '+r)};
+const o={},n=null,u=undefined,a=[1],f=function g(){},s=Symbol('q'),d={toString(){return 'zz'}},N=NaN,c=class A{},e={toString:undefined};
+for(const k of [o,a,f,s,d,/x/,c,new Date(0),new Map,new Proxy({},{}),e,Object.create(null),new Error('m'),new Proxy(f,{}),1n,1.5,null]){for(const [w,t] of [['null',n],['undef',u]]){try{t[k]}catch(x){console.log('get',w,x.message)}try{t[k]=1}catch(x){console.log('set',w,x.message)}try{t[k]()}catch(x){console.log('call',w,x.message)}try{delete t[k]}catch(x){console.log('del',w,x.message)}try{t[k]+=1}catch(x){console.log('comp',w,x.message)}try{t[k]++}catch(x){console.log('inc',w,x.message)}}
+ for(const t of [N,'str',true,1n,s,n,u])try{console.log(k in t)}catch(x){console.log('in',x.message)}}
+}
