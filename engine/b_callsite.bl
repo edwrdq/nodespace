@@ -53,7 +53,7 @@ fn optext(op) {
 }
 fn cat3(a, b, c) { return concat(a, concat(b, c)); }
 fn show(n, iter) {
-  var s = "", l, i, a;
+  var s = "", l, i, a, t;
   deep();
   switch (n.nk) {
     case N_CONST:
@@ -93,6 +93,14 @@ fn show(n, iter) {
     case N_TEMPLATE:
       if (n.na.llen == 1) return cat3("\"", at(n.na, 0), "\"");
       for (i = 0; i < n.nb.llen; i++) s = concat(s, showp(at(n.nb, i), iter));
+      return s;
+    case N_FUNC:
+      // V8 writes one piece for each statement of the function, for patterns and defaults of the parameters, and for the start of a generator
+      a = n.na; l = a.fbody;
+      if (a.fexpr) return a.fsimple ? "" : concat(ivtext(), ivtext());
+      if (!a.fsimple) { s = ivtext(); t = a.fvars.llen; for (i = 1; i < a.fscope.slex.llen; i += 2) if (at(a.fscope.slex, i) != D_PARAM) t = 1; if (t) return concat(s, s); }
+      if (a.fgen) s = concat(s, ivtext());
+      for (i = 0; i < l.llen; i++) if (at(l, i).nk != N_FUNCDECL && (at(l, i).nk != N_EMPTY || at(l, i).na)) s = concat(s, ivtext());
       return s;
     case N_SPREAD: return cat3("(...", showp(n.na, iter), ")");
     case N_ARRAY:

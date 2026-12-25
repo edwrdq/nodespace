@@ -98,7 +98,30 @@ function classy() {
     class A${parent} { ${pr.map(mem).sort(() => 0).join(' ')} ${many(3, pub, ' ')} ${rnd(2) ? `constructor(...z) { ${rnd(8) ? sup : ''} ${acts(2)} }` : ''} run(other) { ${acts(5)} return this; } static make() { return new this(${small()}); } }
     let a; try { a = new A(1); a.run(new A(2)); a.run({}); log(a.g, a.y, Object.keys(a)); ${pick(['log(A.make().run(a) === a);', 'A.prototype.run.call({ x: 1 }, a);', 'log(Object.getOwnPropertyNames(A.prototype));', 'log(A.name, A.length, new (class extends A { x = 9; })().x);', 'log(String(A).length);'])} } catch (e) { log(msg(e)); } return 1; })())`;
 }
+// names: hoisting, functions in blocks, closures of loops, with, eval, dead zones, arguments and parameters that share names
+function naming() {
+  const N = ['a', 'b', 'c', 'f'], n = () => pick(N), k = () => pick(['1', '2', "'s'", 'a', 'b', 'c', 'f', 'typeof a', 'typeof f', 'typeof b', 'a + 1']), T = s => `try { ${s} } catch (e) { log(msg(e)); }`;
+  let d = 3; const fnb = () => `function ${n()}(${many(2, () => pick([n(), `${n()} = ${k()}`, '...c', '[b] = [1]', '{ c } = {}'])).replace(/\.\.\.c,/g, 'c,')}) { ${st(2)} return ${k()}; }`;
+  const one = () => { if (--d < 0) { d++; return `log(typeof ${n()});`; } try { return pick([
+    () => T(`log(${n()}, typeof ${n()});`), () => T(`log(typeof ${n()});`), () => `var ${n()} = ${k()};`, () => T(`${n()} = ${k()};`), () => `{ let ${n()} = ${pick(['1', "'l'", '[]'])}; ${st(2)} }`, () => `{ const ${n()} = 5; ${st(2)} }`, () => `{ ${fnb()} ${st(2)} }`, () => fnb(),
+    () => `if (${pick(['1', '0'])}) { ${fnb()} }`, () => `if (${pick(['1', '0'])}) function ${n()}() { return 3; }`, () => T(`log(${n()}(1, 2));`), () => T(`log(${n()}?.name, String(${n()}).length);`), () => `switch (1) { case 0: let ${n()}; case 1: ${T(st(1))} ${rnd(2) ? fnb() : ''} }`,
+    () => `var fs = []; for (let ${n()} = 0, i = 0; i < 3; i++) { ${rnd(2) ? 'i += 0;' : ''} fs.push(() => i); } log(fs.map(f => f()));`, () => { const v = n(); return `for (let ${v} = 0; ${v} < 2; ${v}++) { ${st(1)} setTimeout0(() => log(${v})); }`; }, () => `for (var ${n()} of [1, 2]) { ${st(1)} }`, () => `for (const ${n()} in { x: 1, y: 2 }) { ${st(1)} }`,
+    () => T(`throw ${k()};`).replace('(e) { log(msg(e)); }', () => { const v = n(); return `(${v}) { ${rnd(2) ? `var ${v} = 7;` : ''} ${st(2)} }`; }), () => `with ({ ${n()}: 1, ${n()}: 'w' }) { ${st(2)} }`, () => T(`eval(${JSON.stringify(pick([`var ${n()} = 9;`, `let ${n()} = 9; log(typeof ${n()});`, `function ${n()}() { return 'ev'; }`, `${n()} = 4;`, `typeof ${n()}`, `'use strict'; var ${n()} = 1; typeof ${n()}`]))});`),
+    () => T(`(0, eval)(${JSON.stringify(pick([`typeof ${n()}`, `var ge = 1; delete globalThis.ge`]))});`), () => T(`log(delete ${n()});`), () => T(`log((function ${n()}() { ${rnd(2) ? `${n()} = 1;` : ''} return typeof ${n()}; })());`), () => T(`log((${n()} => { ${st(1)} return ${k()}; })(6));`), () => T(`arguments[0] = 'arg'; log(arguments.length, a);`), () => `lab: { ${st(1)} if (${k()}) break lab; log('after'); }`,
+    () => T(`log(((a, b = () => a, c = b()) => { ${rnd(2) ? 'var a;' : 'a = 2;'} return [a, b(), c]; })(1));`), () => T(`log([${n()}, ${n()}] = [${n()}, 3]);`), () => T(`({ ${n()}, x: ${n()} = 8 } = { a: 1, b: 2, c: undefined });`), () => T(`log(new.target === undefined, this === undefined, typeof this);`), () => `class ${pick(['K', 'a'])}${rnd(2) ? ' extends Object' : ''} { static q = ${T.length ? "typeof K" : ''}; }`,
+  ])(); } finally { d++; } }, st = q => { let r = ''; for (let i = 1 + rnd(q); i > 0; i--) r += one() + ' '; return r; };
+  for (let i = 0; i < 30; i++) { const src = `(function (${pick(['a', 'a, b', 'a, b = 2', '', 'a, ...c'])}) { ${st(7)} return typeof a; })(${many(3, small)})`.replace(/setTimeout0/g, 'later.push'); try { new Function('later', src); return `((() => { const later = []; const r = ${src}; later.forEach(f => f()); return r; })())`; } catch { } }
+  return '0';
+}
+// generators driven step by step, async generators and for await
+function driven() {
+  const v = () => pick(['1', '2', "'s'", 'null', '[1, 2]']), y = a => pick([`yield ${v()};`, `log('got', yield ${v()});`, `yield* [${v()}, ${v()}];`, `yield* inner();`, `try { yield ${v()}; } catch (e) { log('c', msg(e)); yield 'caught'; }`, `try { yield ${v()}; } finally { log('fin'); ${pick(['', 'yield 8;', 'return 9;', ''])} }`, `for (const x of [1, 2]) { yield x; ${pick(['', 'continue;', 'break;', 'return x;'])} }`, `const [d${names}, e${names++}] = yield 'd';`, `throw ${v()};`, `return ${v()};`, `yield (yield 5) + 1;`, `log([yield, yield]);`, ...a ? [`log(await ${v()});`, `yield Promise.resolve(${v()});`, `yield Promise.reject(4);`, `yield* [Promise.resolve(3)];`, `for await (const z of [Promise.resolve(1), 2]) yield z;`, `await null;`, `return Promise.resolve(6);`] : []]);
+  const a = !!rnd(2), w = a ? 'await ' : '', body = many(5, () => y(a), ' '), step = () => pick([`g.next(${v()})`, 'g.next()', `g.return(${v()})`, `g.throw(${v()})`, 'g.next()']);
+  if (rnd(3)) { const s = Array.from({ length: 1 + rnd(5) }, () => `try { log(${w}${step()}); } catch (e) { log('threw', msg(e)); }`).join(' '), I = `${a && rnd(2) ? 'async ' : ''}function* inner() { try { const q = yield 'i1'; log('in', q); yield 'i2'; } finally { log('inner fin'); } return 'ir'; }`; return `((${a ? 'async ' : ''}() => { ${I} ${a ? 'async ' : ''}function* gen() { ${body} } const g = gen(); ${s} return 1; })())`; }
+  return `((async () => { const r = []; async function* inner() { yield 1; return 2; } try { for await (const x of (async function* () { ${many(4, () => y(1), ' ')} })()) { r.push(x); if (r.length > ${rnd(6)}) ${pick(['break', 'return 0', 'throw 1'])}; } } catch (e) { log('out', msg(e)); } log(r); })())`;
+}
 function expr() {
+  if (depth > 1 && !rnd(30)) return rnd(2) ? naming() : driven();
   if (depth > 1 && !rnd(30)) return classy();
   if (depth > 1 && !rnd(4)) { depth--; try { return hard(); } finally { depth++; } }
   if (--depth <= 0) { depth++; return rnd(3) ? use() : lit0(); }

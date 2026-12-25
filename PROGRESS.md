@@ -15,7 +15,7 @@ Tests: `make test` runs all of them side by side (about half a minute). `tools/t
 ## The current goal (2026-12-25, from START_TIME, at least 16 hours)
 Work in this order, then start again; never let the test262 rate drop.
 1. Speed: `tools/bench.py`, `tools/hot.py file.js` (instructions per engine function; `-s` sampled, `-l` per bytecode case). The runner must learn nothing about JavaScript.
-2. Unmodified npm packages: programs in `tests/npm/`, run by `tests/npm.py` (85 of 85 equal to node; `// shims, browser` as the first line gives a program stand-ins for browser globals and the browser files of its packages). Add a package to `build/npm` with npm install, write a program, copy `package.json` and the lock file back.
+2. Unmodified npm packages: programs in `tests/npm/`, run by `tests/npm.py` (88 of 88 equal to node; `// shims, browser` as the first line gives a program stand-ins for browser globals and the browser files of its packages). Add a package to `build/npm` with npm install, write a program, copy `package.json` and the lock file back.
 3. Intl: all services exist. Known gaps: `formatRange` picks other fields than ICU in rare cases, generic zone names with a country ("Côte d'Ivoire Time").
 4. Agents and Atomics.waitAsync: done.
 5. test262 failures: none left.

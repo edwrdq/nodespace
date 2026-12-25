@@ -26,9 +26,9 @@ function resolve(from, name) {
     const d = pkgOf(r), b = d && JSON.parse(fs.readFileSync(d + '/package.json')).browser;
     if (typeof b === 'string' && BROWSER && !b.includes('min')) { const f = fileOf(path.resolve(d, b)); let ok = isFile(f) && !isESM(f); if (ok) try { new vm.Script('(function () {' + fs.readFileSync(f, 'utf8') + '\n})'); } catch { ok = false; } if (ok) return f; }
   }
-  if (!name.startsWith('.') && isFile(r) && r.endsWith('.js')) try { new vm.Script('(function () {' + fs.readFileSync(r, 'utf8') + '\n})'); } catch {
+  if (!name.startsWith('.') && isFile(r) && /\.[mc]?js$/.test(r)) try { new vm.Script('(function () {' + fs.readFileSync(r, 'utf8') + '\n})'); } catch {
     // node may load an ES module here; take what the package has for "require" instead, if it has that
-    const d = pkgOf(r), pick = e => { if (!e || typeof e === 'string') return e; for (const k in e) if (['node', 'require', 'default'].includes(k)) { const x = pick(e[k]); if (x) return x; } };
+    const d = pkgOf(r), pick = e => { if (!e || typeof e === 'string') return e; for (const k in e) if (Array.isArray(e) || ['node', 'require', 'default'].includes(k)) { const x = pick(e[k]); if (x) return x; } };
     const f = d && pick((JSON.parse(fs.readFileSync(d + '/package.json')).exports || {})['.']); if (f) r = path.resolve(d, f);
   }
   const t = browserMap(r);
@@ -75,10 +75,10 @@ function moduleText(file, ctx) {
   if (file.endsWith('.json')) return 'export default ' + src;
   try { new vm.Script('(function () {' + src + '\n})'); } catch { return src; }
   const deps = [...new Set([...src.matchAll(/\brequire\((["'])([^"']+)\1\)/g)].map(m => m[2]))];
-  if (deps.length) return deps.map((d, i) => `import * as __r${i} from ${JSON.stringify(d)};`).join('') + `const module = { exports: {} };\n(function (exports, require, module) {${src}\n}).call(module.exports, module.exports, n => { const r = { ${deps.map((d, i) => `${JSON.stringify(d)}: __r${i}`).join(', ')} }[n]; return r.default || r; }, module);\nexport default module.exports;\n` + [...new Set([...src.matchAll(/\bexports\.(\w+)\s*=/g)].map(m => m[1]))].filter(k => k !== 'default' && k !== '__esModule').map((k, i) => `const __${i} = module.exports.${k}; export { __${i} as ${k} };`).join('\n');
+  if (deps.length) return deps.map((d, i) => `import * as __r${i} from ${JSON.stringify(d)};`).join('') + `const module = { exports: {} };\n(0, eval)(${JSON.stringify('(function (exports, require, module) {' + src + '\n})')}).call(module.exports, module.exports, n => { const r = { ${deps.map((d, i) => `${JSON.stringify(d)}: __r${i}`).join(', ')} }[n]; return r.default || r; }, module);\nexport default module.exports;\n` + [...new Set([...src.matchAll(/\bexports\.(\w+)\s*=/g)].map(m => m[1]))].filter(k => k !== 'default' && k !== '__esModule').map((k, i) => `const __${i} = module.exports.${k}; export { __${i} as ${k} };`).join('\n');
   const m = { exports: {} }; vm.runInContext(`(function (exports, require, module) {${src}\n})`, ctx, { filename: file }).call(m.exports, m.exports, undefined, m);
   const names = Object.keys(m.exports).filter(k => k !== 'default' && /^[A-Za-z_$][\w$]*$/.test(k));
-  return `const module = { exports: {} };\n(function (exports, require, module) {${src}\n}).call(module.exports, module.exports, undefined, module);\nexport default module.exports;\n` + names.map((k, i) => `const __${i} = module.exports.${k}; export { __${i} as ${k} };`).join('\n');
+  return `const module = { exports: {} };\n(0, eval)(${JSON.stringify('(function (exports, require, module) {' + src + '\n})')}).call(module.exports, module.exports, undefined, module);\nexport default module.exports;\n` + names.map((k, i) => `const __${i} = module.exports.${k}; export { __${i} as ${k} };`).join('\n');
 }
 const isFile = f => fs.existsSync(f) && fs.statSync(f).isFile();
 function fileOf(f) {

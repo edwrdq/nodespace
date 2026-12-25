@@ -423,7 +423,7 @@ fn propget(o, k, hintp) {
   }
   return get(o, k);
 }
-fn tdz(name) { referr(name == "this" ? "Must call super constructor in derived class before accessing 'this' or returning from derived constructor" : concat("Cannot access '", concat(name ? name : "variable", "' before initialization"))); }
+fn tdz(name) { name = flat(name); if (name[4] == '!') referr(concat(substr(name, 1, name.slen), " is not defined")); referr(name == "this" ? "Must call super constructor in derived class before accessing 'this' or returning from derived constructor" : concat("Cannot access '", concat(name ? name : "variable", "' before initialization"))); }
 fn getglobal(name, cache, quiet) {
   var p = find(glex, name);
   if (p) {

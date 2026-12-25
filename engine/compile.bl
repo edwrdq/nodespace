@@ -170,9 +170,12 @@ fn upindex(f, v) {
   push(u, v); push(u, k);
   return u.llen / 2 - 1;
 }
+// Behind a with statement or a direct eval, V8 calls a variable in its dead zone "not defined": such names get a "!" in front.
+var dynname;
+fn dzname(v) { return dynname && v.viname != "this" ? concat("!", v.viname) : v.viname; }
 fn loadvar(v) {
-  if (v.vifs == fs) { if (v.viboxed) e2(OP_GETBOX, v.vislot, v.viname, 1); else e2(OP_GETLOC, v.vislot, v.viname, 1); }
-  else e2(OP_GETUP, upindex(fs, v), v.viname, 1);
+  if (v.vifs == fs) { if (v.viboxed) e2(OP_GETBOX, v.vislot, dzname(v), 1); else e2(OP_GETLOC, v.vislot, dzname(v), 1); }
+  else e2(OP_GETUP, upindex(fs, v), dzname(v), 1);
 }
 // store the top of the stack without popping it. init: first assignment of a declaration
 fn storevar(v, init) {
@@ -181,9 +184,9 @@ fn storevar(v, init) {
     if (v.vikind == D_FNAME) { if (fs.fsfd.fstrict) e2(OP_THROWERR, 1, v.viname, 0); return 0; }
   }
   if (v.vifs == fs) {
-    if (v.viboxed) e2(init ? OP_INITBOX : v.vikind == D_LET || v.vikind == D_CLASS ? OP_SETBOXC : OP_SETBOX, v.vislot, v.viname, 0);
-    else e2(!init && (v.vikind == D_LET || v.vikind == D_CLASS) ? OP_SETLOCC : OP_SETLOC, v.vislot, v.viname, 0);
-  } else e2(init ? OP_INITUP : v.vikind == D_LET || v.vikind == D_CLASS || v.viname == "this" ? OP_SETUPC : OP_SETUP, upindex(fs, v), v.viname, 0);
+    if (v.viboxed) e2(init ? OP_INITBOX : v.vikind == D_LET || v.vikind == D_CLASS ? OP_SETBOXC : OP_SETBOX, v.vislot, dzname(v), 0);
+    else e2(!init && (v.vikind == D_LET || v.vikind == D_CLASS) ? OP_SETLOCC : OP_SETLOC, v.vislot, dzname(v), 0);
+  } else e2(init ? OP_INITUP : v.vikind == D_LET || v.vikind == D_CLASS || v.viname == "this" ? OP_SETUPC : OP_SETUP, upindex(fs, v), dzname(v), 0);
 }
 fn genname(name, how) {
   // how: 0 value, 1 value and this for a call, 2 typeof
@@ -195,7 +198,7 @@ fn genname(name, how) {
       push(fs.fscode, how == 1 ? OP_WITHCALL : OP_WITHGET); push(fs.fscode, name); push(fs.fscode, how != 2 && fs.fsfd.fstrict); fixhere(l); fs.fsd -= 1;
     }
   }
-  if (v) loadvar(v);
+  if (v) { dynname = d; loadvar(v); dynname = 0; }
   else if (name == "this") e0(fs.fsfd.farrow || fs.fsfd.fkind >= FK_SCRIPT ? OP_GLOBALTHIS : OP_THIS, 1);
   else if (name == "new.target") { if (fs.fsfd.farrow || fs.fsfd.fkind >= FK_SCRIPT) e0(OP_UNDEF, 1); else e0(OP_NEWT, 1); }
   else if (name == "%home") e0(OP_HOME, 1);
@@ -215,7 +218,7 @@ fn setname(name, init) {
     l = newlab();
     for (i = 0; i < d.llen; i++) { loadvar(at(d, i)); push(fs.fscode, OP_WITHSET); push(fs.fscode, name); push(fs.fscode, fs.fsfd.fstrict); fixhere(l); fs.fsd -= 1; }
   }
-  if (v) storevar(v, init == 1);
+  if (v) { dynname = d; storevar(v, init == 1); dynname = 0; }
   else if (init == 1) e1(OP_INITLEX, name, 0);
   else e3(OP_SETGLOB, name, 0, fs.fsfd.fstrict, 0);
   if (d) setlab(l);
@@ -408,7 +411,7 @@ fn wget(name, s) {
   e2(OP_GETLOC, s - 1, 0, 1); ej(OP_JNULLISH, l, -1);
   e2(OP_GETLOC, s - 1, 0, 1); e2(OP_WITHVAL, name, fs.fsfd.fstrict, 0); ej(OP_JMP, m, 0); fs.fsd -= 1;
   setlab(l);
-  v = resolve(name); if (v) loadvar(v); else e2(OP_GETGLOB, name, 0, 1);
+  v = resolve(name); if (v) { dynname = 1; loadvar(v); dynname = 0; } else e2(OP_GETGLOB, name, 0, 1);
   setlab(m);
 }
 fn wset(name, s) {
@@ -420,7 +423,7 @@ fn wset(name, s) {
   push(fs.fscode, OP_WITHSET); push(fs.fscode, name); push(fs.fscode, fs.fsfd.fstrict + 2); fixhere(m); fs.fsd -= 1;
   setlab(l);
   v = resolve(name);
-  if (v) storevar(v, 0); else e3(OP_SETGLOB, name, 0, fs.fsfd.fstrict, 0);
+  if (v) { dynname = 1; storevar(v, 0); dynname = 0; } else e3(OP_SETGLOB, name, 0, fs.fsfd.fstrict, 0);
   setlab(m);
 }
 fn genupdate(n, want) {
@@ -1212,7 +1215,7 @@ fn stmt(n) {
         return 0;
       }
       if (n.na) gen(n.na); else e0(OP_UNDEF, 1);
-      if (n.na && fs.fsfd.fasync && (fs.fsfd.fgen || hasunwind(fs.fsctl))) genawait();
+      if (n.na && fs.fsfd.fasync && fs.fsfd.fgen) genawait();
       genreturn(fs.fsctl);
     case N_BREAK: genbreak(n.na, 0);
     case N_CONTINUE: genbreak(n.na, 1);

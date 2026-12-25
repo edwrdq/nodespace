@@ -1203,7 +1203,7 @@ fn statement(decl) {
       if (isfuncbody(n.nb)) unexpected();
       return n;
     }
-    if (k == "debugger") { next(); semi(); return node(N_EMPTY, 0, 0, 0); }
+    if (k == "debugger") { next(); semi(); return node(N_EMPTY, 1, 0, 0); }
     if (k == "import") { c = peekch(); if (c < 0) c = 0 - c; if (c != '(' && c != '.') synerr("Cannot use import statement outside a module"); }
     if (k == "export") unexpected();
   }

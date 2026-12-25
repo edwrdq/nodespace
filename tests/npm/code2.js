@@ -1,0 +1,7 @@
+// shims
+const recast = require('recast'), R = require('ramda-adjunct'), p = x => console.log(typeof x === 'string' ? x : JSON.stringify(x)), b = recast.types.builders;
+const src = 'function add(a, b) {\n    // sum\n    return a +  b; /* odd   spacing */\n}\n\nclass A { m( x ) { return x } }\nlet   z = { a, b: 1 };\n'; const ast = recast.parse(src); p(recast.print(ast).code === src);
+const add = ast.program.body[0]; ast.program.body[0] = b.variableDeclaration('const', [b.variableDeclarator(add.id, b.functionExpression(null, add.params, add.body))]); add.params.push(b.identifier('extra')); p(recast.print(ast).code); p(recast.prettyPrint(ast, { tabWidth: 2, quote: 'single' }).code);
+recast.visit(ast, { visitIdentifier(path) { if (path.node.name === 'x') path.node.name = 'renamed'; this.traverse(path); }, visitBinaryExpression(path) { path.replace(b.callExpression(b.identifier('plus'), [path.node.left, path.node.right])); return false; } }); p(recast.print(ast).code); const n = recast.types.namedTypes; p([n.Node.check(add), n.Function.check(add), n.Expression.check(add)]); try { b.identifier(5) } catch (e) { p(e.message) }
+p(recast.print(ast, { sourceMapName: 'map.json' }).map === null);
+p(Object.keys(R).slice(0, 40)); p([R.isNotNil(0), R.isPlainObj({}), R.isInteger(5), R.isNaturalNumber(-1), R.isPrimitive("x")]); p(R.compact([0, 1, "", null, 2])); p(R.list(1, 2, 3)); p(R.repeatStr("ab", 3));
