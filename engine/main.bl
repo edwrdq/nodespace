@@ -1,10 +1,11 @@
 // Start-up, input and the job loop.
 // Input: UTF-8 source text ended by a NUL character. A character U+0001 at the start of a
 // line separates scripts that run one after the other in the same realm.
-var evalfn, throwerfn;
+
 
 fn mknative(id, name, n) {
-  var f = alloc(T_NATIVE, 14);
+  var f = alloc(T_NATIVE, 16);
+  f.nrealm = realm;
   f.proto = FunctionProto; f.oflags = 2; f.d0 = id; f.d1 = name; f.d2 = n;
   return f;
 }
@@ -62,6 +63,8 @@ fn main() {
   var c = 1, b, ok = 1, bol, kind, name;
   sp = __heap; fp = 0; pc = 0;
   initnum();
+  realm = newrealm();
+  initshared();
   initrealm();
   msrcs = list(); mods = list();
   while (c > 0) {

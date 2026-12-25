@@ -311,7 +311,7 @@ fn ag_throw(this, n, a) { return agrequest(this, 1, a[0]); }
 fn ag_return(this, n, a) { return agrequest(this, 2, a[0]); }
 
 // ---- %AsyncFromSyncIterator%: d0 iterator, d1 next ----
-var AsyncFromSyncProto;
+
 fn asyncfromsync(it, nx) { var o = newobj(T_ITER, AsyncFromSyncProto, 10); o.d0 = it; o.d1 = nx; return o; }
 fn afs_done(this, n, a) { return iterresult(a[0], CALLEE.d4); }
 fn afs_close(this, n, a) { var o = CALLEE.d4, f, s = sp; try { f = get(o, "return"); if (!nullish(f)) call0(f, o); } catch { sp = s; } throw a[0]; }
@@ -361,7 +361,7 @@ fn async_dispose(this, n, a) {
 }
 fn initpromise() {
   var p = PromiseProto, c = mkctor("Promise", &p_ctor, 1, p);
-  PromiseCtor = c; jobs = list(); timers = list(); unhandled = list();
+  PromiseCtor = c; 
   defspecies(c); def(c, "all", &p_all, 1); def(c, "allSettled", &p_allsettled, 1); def(c, "any", &p_any, 1); def(c, "race", &p_race, 1); def(c, "resolve", &p_resolve, 1); def(c, "reject", &p_reject, 1);
   def(c, "withResolvers", &p_withres, 0); def(c, "try", &p_try, 1); def(c, "allKeyed", &p_allkeyed, 1); def(c, "allSettledKeyed", &p_allsettledkeyed, 1);
   def(p, "then", &pp_then, 2); def(p, "catch", &pp_catch, 1); def(p, "finally", &pp_finally, 1); tag(p, "Promise");

@@ -1,6 +1,6 @@
 // Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry.
 // d0 entries [next version, cleared, key, value, ...], d1 cells used, d2 live entries, d3 hash (positions)
-var MapProto, SetProto, WeakMapProto, WeakSetProto, WeakRefProto, FinRegProto, MapIteratorProto, SetIteratorProto;
+
 
 fn mapinit(o) { o.d0 = alloc(T_VEC, 24); o.d1 = 4; o.d2 = 0; o.d3 = alloc(T_RAW, 18); return o; }
 hot fn hashval(k) {

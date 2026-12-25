@@ -685,7 +685,7 @@ fn rxexec(x, s, i, sticky) {
 }
 
 // ---- RegExp objects: d0 source, d1 flags, d2 program ----
-var LASTIDX, RXEXEC;
+var LASTIDX;
 fn rxinit(o, pattern, flags) {
   o.d2 = rxcompile(pattern, flags); o.d0 = pattern; o.d1 = flags;
   put(o, "lastIndex", 1);
@@ -933,7 +933,7 @@ fn rl_setinput(this, n, a) { legacycheck(this); lastcap[22] = tostring(a[0]); re
 fn deflegacy(name, id) { addprop(RegExpCtor, name, mkpair(mknative(id, concat("get ", isint(name) ? "" : name), 0), UNDEF), F_ACC + F_C); }
 fn initregexp() {
   var p = RegExpProto, c = mkctor("RegExp", &rx_ctor, 2, p), i;
-  RegExpCtor = c; rxcache = newtable();
+  RegExpCtor = c; 
   def(c, "escape", &rx_escape, 1); defspecies(c);
   deflegacy("$1", &rl_1); deflegacy("$2", &rl_2); deflegacy("$3", &rl_3); deflegacy("$4", &rl_4); deflegacy("$5", &rl_5); deflegacy("$6", &rl_6); deflegacy("$7", &rl_7); deflegacy("$8", &rl_8); deflegacy("$9", &rl_9);
   deflegacy("lastMatch", &rl_match); deflegacy("$&", &rl_match); deflegacy("lastParen", &rl_paren); deflegacy("$+", &rl_paren); deflegacy("leftContext", &rl_left); deflegacy("$`", &rl_left); deflegacy("rightContext", &rl_right); deflegacy("$'", &rl_right);

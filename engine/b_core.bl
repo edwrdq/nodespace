@@ -1,6 +1,6 @@
 // Object, Function, Error, Symbol, Boolean, global functions, eval, console.
-var ObjectCtor, FunctionCtor, ArrayCtor, PromiseCtor, RegExpCtor, SymbolCtor, MapCtor, SetCtor, ErrorCtor, StringCtor;
-var symreg, objtostring;
+
+var symreg;
 
 fn mkctor(name, id, n, pr) {
   var f = mknative(id, name, n);
@@ -516,11 +516,23 @@ fn initglobals() {
   addprop(globalobj, "globalThis", globalobj, 5);
 }
 
+fn initshared() {
+  // what all realms have in common
+  UNDEF = prim(T_UNDEF); NULL = prim(T_NULL); TRUE = prim(T_BOOL); FALSE = prim(T_BOOL);
+  SYM_ITERATOR = newsym("Symbol.iterator", 0); SYM_ASYNCITERATOR = newsym("Symbol.asyncIterator", 0); SYM_HASINSTANCE = newsym("Symbol.hasInstance", 0); SYM_TOPRIMITIVE = newsym("Symbol.toPrimitive", 0);
+  SYM_TOSTRINGTAG = newsym("Symbol.toStringTag", 0); SYM_SPECIES = newsym("Symbol.species", 0); SYM_UNSCOPABLES = newsym("Symbol.unscopables", 0); SYM_ISCONCATSPREADABLE = newsym("Symbol.isConcatSpreadable", 0);
+  SYM_MATCH = newsym("Symbol.match", 0); SYM_MATCHALL = newsym("Symbol.matchAll", 0); SYM_REPLACE = newsym("Symbol.replace", 0); SYM_SEARCH = newsym("Symbol.search", 0); SYM_SPLIT = newsym("Symbol.split", 0);
+  SYM_DISPOSE = newsym("Symbol.dispose", 0); SYM_ASYNCDISPOSE = newsym("Symbol.asyncDispose", 0);
+  reserved = newtable();
+  word("break"); word("case"); word("catch"); word("class"); word("const"); word("continue"); word("debugger"); word("default"); word("delete"); word("do"); word("else"); word("enum"); word("export"); word("extends");
+  word("false"); word("finally"); word("for"); word("function"); word("if"); word("import"); word("in"); word("instanceof"); word("new"); word("null"); word("return"); word("super"); word("switch"); word("this");
+  word("throw"); word("true"); word("try"); word("typeof"); word("var"); word("void"); word("while"); word("with");
+  symreg = newtable(); joinstack = list(); jobs = list(); timers = list(); unhandled = list(); rxcache = newtable();
+}
 fn initrealm() {
   var l, i;
-  UNDEF = prim(T_UNDEF); NULL = prim(T_NULL); TRUE = prim(T_BOOL); FALSE = prim(T_BOOL);
   ObjectProto = newtable();
-  FunctionProto = alloc(T_NATIVE, 14); FunctionProto.proto = ObjectProto; FunctionProto.oflags = 2; 
+  FunctionProto = alloc(T_NATIVE, 16); FunctionProto.nrealm = realm; FunctionProto.proto = ObjectProto; FunctionProto.oflags = 2; 
   ArrayProto = newobj(T_ARRAY, ObjectProto, 10); ArrayProto.d0 = alloc(T_VEC, 6);
   StringProto = newobj(T_STRO, ObjectProto, 8); StringProto.d0 = "";
   NumberProto = newobj(T_NUMO, ObjectProto, 8); NumberProto.d0 = 1;
@@ -531,15 +543,7 @@ fn initrealm() {
   EvalErrorProto = newobj(T_OBJ, ErrorProto, 8); URIErrorProto = newobj(T_OBJ, ErrorProto, 8); AggregateErrorProto = newobj(T_OBJ, ErrorProto, 8);
   ArrayIteratorProto = newobj(T_OBJ, IteratorProto, 8); GeneratorProto = newobj(T_OBJ, IteratorProto, 8); AsyncGeneratorProto = newobj(T_OBJ, AsyncIteratorProto, 8);
   GeneratorFunctionProto = newobj(T_OBJ, FunctionProto, 8); AsyncFunctionProto = newobj(T_OBJ, FunctionProto, 8); AsyncGeneratorFunctionProto = newobj(T_OBJ, FunctionProto, 8);
-  SYM_ITERATOR = newsym("Symbol.iterator", 0); SYM_ASYNCITERATOR = newsym("Symbol.asyncIterator", 0); SYM_HASINSTANCE = newsym("Symbol.hasInstance", 0); SYM_TOPRIMITIVE = newsym("Symbol.toPrimitive", 0);
-  SYM_TOSTRINGTAG = newsym("Symbol.toStringTag", 0); SYM_SPECIES = newsym("Symbol.species", 0); SYM_UNSCOPABLES = newsym("Symbol.unscopables", 0); SYM_ISCONCATSPREADABLE = newsym("Symbol.isConcatSpreadable", 0);
-  SYM_MATCH = newsym("Symbol.match", 0); SYM_MATCHALL = newsym("Symbol.matchAll", 0); SYM_REPLACE = newsym("Symbol.replace", 0); SYM_SEARCH = newsym("Symbol.search", 0); SYM_SPLIT = newsym("Symbol.split", 0);
-  SYM_DISPOSE = newsym("Symbol.dispose", 0); SYM_ASYNCDISPOSE = newsym("Symbol.asyncDispose", 0);
-  globalobj = newplain(); glex = newtable(); symreg = newtable();
-  reserved = newtable();
-  word("break"); word("case"); word("catch"); word("class"); word("const"); word("continue"); word("debugger"); word("default"); word("delete"); word("do"); word("else"); word("enum"); word("export"); word("extends");
-  word("false"); word("finally"); word("for"); word("function"); word("if"); word("import"); word("in"); word("instanceof"); word("new"); word("null"); word("return"); word("super"); word("switch"); word("this");
-  word("throw"); word("true"); word("try"); word("typeof"); word("var"); word("void"); word("while"); word("with");
+  globalobj = newplain(); glex = newtable();
   initobject(); initfunction(); initerrors(); initsymbol(); initglobals();
   initlibrary();
 }

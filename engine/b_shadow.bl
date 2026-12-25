@@ -1,0 +1,75 @@
+// ShadowRealm: d0 = global object of its realm, d1 = the realm
+fn sr_ctor(this, n, a) {
+  var o, r, m = realm;
+  if (NT == UNDEF) typeerr("Constructor ShadowRealm requires 'new'");
+  o = newobj(T_SHADOW, protofrom(NT, ShadowProto), 10);
+  r = newrealm();
+  setrealm(r); initrealm(); o.d0 = globalobj; delete(globalobj, "$262"); delete(globalobj, "print"); setrealm(m);
+  o.d1 = r;
+  return o;
+}
+fn sr_need(o) { if (ty0(o) != T_SHADOW) typeerr("this is not a ShadowRealm object"); return o; }
+// GetWrappedValue for the current realm
+fn wrapvalue(v) {
+  var f, k, l, s = sp;
+  if (!isobj(v)) return v;
+  if (!callable(v)) typeerr("value passing between realms must be callable or primitive");
+  f = mknative(&wrapped_call, "", 0); f.d4 = v; f.oflags = 0;
+  l = 1; k = "";
+  try {
+    if (hasownprop(v, "length")) { l = get(v, "length"); if (!isnum(l)) l = 1; else if (l != INF && l != NINF) { l = tonumber(mknum(toint(l))); if (numless(l, 1)) l = 1; } else if (l == NINF) l = 1; }
+    k = get(v, "name"); if (!isstr(k)) k = "";
+  } catch { sp = s; typeerr("wrapped function: cannot read name or length"); }
+  addprop(f, "length", l, F_C); addprop(f, "name", k, F_C);
+  return f;
+}
+fn numless(a, b) { return less(a, b, 1) == 1; }
+fn hasownprop(o, k) { return getown(o, k) != 0; }
+fn wrapped_call(this, n, a) {
+  var f = CALLEE.d4, o = realm, r, l = list(), i, s = sp, bad = 0, t;
+  t = realmof(f);
+  setrealm(t);
+  try { this = wrapvalue(this); for (i = 0; i < n; i++) push(l, wrapvalue(a[i])); } catch { sp = s; setrealm(o); typeerr("cannot pass this value to another realm"); }
+  try { r = calllist(f, this, l); } catch (e) { sp = s; bad = 1; }
+  setrealm(o);
+  if (bad) typeerr("wrapped function threw");
+  return wrapvalue(r);
+}
+fn sr_evaluate(this, n, a) {
+  var o = realm, r, s = sp, bad = 0, fd, src;
+  sr_need(this);
+  if (!isstr(a[0])) typeerr("ShadowRealm.prototype.evaluate: source must be a string");
+  src = a[0];
+  try { evalctx = 0; fd = parseprogram(src, FK_EVAL, 0); } catch (e) { sp = s; synerr(tostring(get(e, "message"))); }
+  setrealm(this.d1);
+  try { r = call1(evalfn, UNDEF, src); } catch (e) { sp = s; bad = 1; }
+  setrealm(o);
+  if (bad) typeerr("ShadowRealm evaluation threw");
+  return wrapvalue(r);
+}
+fn sr_import(this, n, a) {
+  var o = realm, p, q = 0, s, spec, st;
+  sr_need(this);
+  spec = tostring(a[0]);
+  if (!isstr(a[1])) typeerr("ShadowRealm.prototype.importValue: export name must be a string");
+  p = newpromise();
+  setrealm(this.d1);
+  q = importcall(spec, UNDEF, 0, 0);
+  setrealm(o);
+  st = alloc(T_VEC, 6); st[2] = p; st[3] = tokey(a[1]); st[4] = o;
+  react(q, RX_NATIVE, &sr_imported, &sr_importbad, st);
+  return p;
+}
+fn sr_imported(st, ns) {
+  var s = sp, r, o = realm;
+  if (realm != st[4]) setrealm(st[4]);
+  try { if (!getown(ns, st[3])) typeerr("the module does not export this name"); resolvepromise(st[2], wrapvalue(get(ns, st[3]))); }
+  catch (e) { sp = s; rejectpromise(st[2], e); }
+}
+fn sr_importbad(st, e) { if (realm != st[4]) setrealm(st[4]); rejectpromise(st[2], mkerror(TypeErrorProto, "ShadowRealm import failed")); }
+fn initshadow() {
+  var p = newplain();
+  ShadowProto = p;
+  mkctor("ShadowRealm", &sr_ctor, 0, p); tag(p, "ShadowRealm");
+  def(p, "evaluate", &sr_evaluate, 1); def(p, "importValue", &sr_import, 2);
+}

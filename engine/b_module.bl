@@ -3,7 +3,7 @@
 enum { MS_NEW, MS_LINKED, MS_EVALUATING, MS_ASYNC, MS_DONE }
 // mfd 0: a synthetic module (JSON, text, bytes, module source)
 fields 2 { mname, mtype, mfd, mreqs, menv, mns, mdefns, mstatus, merr, mdfs, manc, mcycle, morder, mpend, mparents, mcap, mmeta, mbody, msource, mnames }
-var msrcs, mods, morderseq, mstack, ModuleSourceProto, AbsModSource;
+var msrcs, mods, morderseq, mstack;
 
 fn storemodule(name, src, kind) { push3(msrcs, name, src, kind); }
 fn dirpart(s) { var i = strrfind(s, "/", s.slen); return i < 0 ? "" : substr(s, 0, i + 1); }
@@ -51,7 +51,7 @@ fn getmodule(from, spec, type) {
   else if (type == "bytes") {
     if (k) { l = list(); for (i = 0; i + 1 < s.slen; i += 2) push(l, hexdigit2(s[i + 4]) * 16 + hexdigit2(s[i + 5])); }
     else l = utf8list(s);
-    s = newtyped(TA_U8, taprotos[TA_U8], l.llen); copychars(s.d0.d0 + 2, l.lvec + 2, l.llen); s.d0.d4 = 1;
+    s = newtyped(TA_U8, taproto(TA_U8), l.llen); copychars(s.d0.d0 + 2, l.lvec + 2, l.llen); s.d0.d4 = 1;
     synthetic(m, s);
   }
   else typeerr(concat("Unsupported module type '", concat(type, "'")));

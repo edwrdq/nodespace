@@ -938,6 +938,7 @@ fn genclass(n, name, dummy) {
 fn curfsrc() { return fs.fsfd.fsrc; }
 fn newfn2(kind) {
   var f = alloc(T_FDEF, 36);
+  f.frealm = realm;
   f.fparams = list(); f.fvars = list(); f.frefs = list(); f.finner = newtable(); f.fvarset = newtable(); f.fbody = list();
   f.fscope = alloc(T_SCOPE, 8); f.fscope.sset = newtable(); f.fscope.slex = list(); f.fscope.sfuncs = list();
   f.fkind = kind; f.fstrict = 1; f.fsimple = 1;

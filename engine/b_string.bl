@@ -1,5 +1,5 @@
 // String.
-var StringIteratorProto, RegExpStringIteratorProto, IteratorHelperProto, WrapIteratorProto;
+
 
 fn thisstr(v) { if (nullish(v)) typeerr("String.prototype method called on null or undefined"); return tostring(v); }
 fn st_ctor(this, n, a) {

@@ -1,7 +1,7 @@
 // Iterator: constructor, helpers, Iterator.from, concat, zip.
 // helper objects: T_ITER with d0 source, d1 state (0 fresh, 1 running, 2 finished), d2 kind, d3 IT_HELPER, d4 next, d5 function, d6 counter
 enum { IH_MAP, IH_FILTER, IH_TAKE, IH_DROP, IH_FLATMAP, IH_CONCAT, IH_ZIP }
-var IteratorCtor;
+
 fn it_ctor(this, n, a) { if (NT == UNDEF || NT == CALLEE) typeerr("Abstract class Iterator not directly constructable"); return newobj(T_OBJ, protofrom(NT, IteratorProto), 8); }
 fn needit(v) { if (!isobj(v)) typeerr("Iterator helper called on non-object"); }
 fn closeobj(o) { var f = get(o, "return"); if (nullish(f)) return 0; f = call0(f, o); if (!isobj(f)) typeerr("iterator.return() did not return an object"); }

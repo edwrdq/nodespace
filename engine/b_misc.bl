@@ -435,6 +435,13 @@ fn g_print(this, n, a) { var i; for (i = 0; i < n; i++) { if (i) putc(' '); puts
 fn h_eval(this, n, a) { return runscript(tostring(a[0])); }
 fn h_gc(this, n, a) { gc(); return UNDEF; }
 fn h_detach(this, n, a) { needty(a[0], T_ABUF, "detachArrayBuffer"); detach(a[0]); return NULL; }
+fn makerealm() {
+  // a new set of intrinsics and a global object; the current realm stays current
+  var o = realm, r = newrealm(), g;
+  setrealm(r); initrealm(); g = globalobj; setrealm(o);
+  return g;
+}
+fn h_realm(this, n, a) { return get(makerealm(), "$262"); }
 fn initmisc() {
   var o = newplain(), f;
   addprop(globalobj, "JSON", o, 5); tag(o, "JSON"); def(o, "parse", &j_parse, 2); def(o, "stringify", &j_stringify, 3); def(o, "rawJSON", &j_raw, 1); def(o, "isRawJSON", &j_israw, 1);
@@ -445,8 +452,8 @@ fn initmisc() {
   o = newplain(); addprop(globalobj, "console", o, 5); logindent = "";
   def(o, "log", &c_log, 0); def(o, "info", &c_log, 0); def(o, "debug", &c_log, 0); def(o, "error", &c_nop, 0); def(o, "warn", &c_nop, 0); def(o, "trace", &c_nop, 0); def(o, "group", &c_group, 0); def(o, "groupEnd", &c_groupend, 0); def(o, "assert", &c_assert, 0); def(o, "dir", &c_log, 0);
   gdef("print", &g_print, 1);
-  o = newplain(); addprop(globalobj, "$262", o, 5); def(o, "evalScript", &h_eval, 1); def(o, "gc", &h_gc, 0); def(o, "detachArrayBuffer", &h_detach, 1); addprop(o, "global", globalobj, 5);
-  initmodule(o);
+  o = newplain(); addprop(globalobj, "$262", o, 5); def(o, "evalScript", &h_eval, 1); def(o, "gc", &h_gc, 0); def(o, "detachArrayBuffer", &h_detach, 1); addprop(o, "global", globalobj, 5); def(o, "createRealm", &h_realm, 0);
+  initmodule(o); initshadow();
 }
 fn initlibrary() {
   initarray(); initstring(); inititer(); initnumber(); initpromise(); initcoll(); initregexp(); initmisc(); initdate(); inittyped();

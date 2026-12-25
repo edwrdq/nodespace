@@ -6,7 +6,7 @@ const LOC = 10;
 var NT, CALLEE;            // new.target and the running function, for native code
 var resmode;               // how a suspended function is resumed: 0 next, 1 throw, 2 return
 var itobj, itnext;         // result of getiterator
-var arrvalues, arritnext;  // original array iteration functions
+  // original array iteration functions
 
 fn stackcheck() { if (sp > H0 - 3000 || __sp > __shadow_end - 24000) rangeerr("Maximum call stack size exceeded"); }
 
@@ -31,6 +31,39 @@ fn listfrom(o) {
   for (i = 0; i < n; i++) push(l, get(o, ikey(i)));
   return l;
 }
+fields 14 { nrealm }        // T_NATIVE
+// ---- realms: a vector with the values of the realm variables while another realm is current ----
+fn setrealm(r) {
+  var a = &REALM0, n = &REALM1 - a;
+  copychars(realm + 2, a, n);
+  realm = r;
+  copychars(a, r + 2, n);
+}
+fn newrealm() { return alloc(T_VEC, even(&REALM1 - &REALM0 + 4)); }
+fn realmof(f) {
+  var t;
+  while (1) {
+    t = ty(f);
+    if (t == T_FUNC) return f.d0.frealm;
+    if (t == T_NATIVE) return f.nrealm;
+    if (t != T_BOUND && t != T_PROXY) return realm;
+    if (!f.d0) typeerr("Cannot perform 'get' on a proxy that has been revoked");
+    f = f.d0;
+  }
+}
+fn inrealm(r, v) {
+  // the counterpart in realm r of the current realm's intrinsic v
+  var a = &REALM0, n = &REALM1 - a, i;
+  if (r != realm) for (i = 0; i < n; i++) if (a[i] == v) return r[i + 2];
+  return v;
+}
+fn crossnative(base, n, nt) {
+  var o = realm, r;
+  setrealm(base[0].nrealm);
+  try { r = callnative(base, n, nt); } catch (e) { setrealm(o); throw e; }
+  setrealm(o);
+  return r;
+}
 macro ty0(v) = v % 2 ? 0 : v[0] % 64;
 fn notcallable(f) { typeerr(concat(describe(f), " is not a function")); }
 fn describe(v) {
@@ -44,8 +77,11 @@ fn invoke(n) {
   var base = sp - n - 2, f = base[0], i, l, t = ty0(f);
   if (t == T_FUNC) {
     if (f.d0.fkind == FK_CTOR || f.d0.fkind == FK_DERIVED) typeerr(concat("Class constructor ", concat(f.d0.fname, " cannot be invoked without 'new'")));
+    i = realm;
     pushframe(base, n, UNDEF, 1);
-    return run();
+    t = run();
+    if (realm != i) setrealm(i);
+    return t;
   }
   if (t == T_NATIVE) return callnative(base, n, UNDEF);
   if (t == T_BOUND) {
@@ -74,11 +110,14 @@ fn boundargs(base, n, l) {
 }
 fn callnative(base, n, nt) {
   var f = base[0], i, r;
+  if (f.nrealm != realm) return crossnative(base, n, nt);
   for (i = n; i < 5; i++) base[i + 2] = UNDEF;
   sp = base + 2 + (n < 5 ? 5 : n);
   stackcheck();
   NT = nt; CALLEE = f;
+  i = realm;
   r = icall(f.d0, base[1], n, base + 2);
+  if (realm != i) setrealm(i);
   sp = base;
   return r;
 }
@@ -87,6 +126,7 @@ hot fn pushframe(base, n, nt, flag) {
   if (sp + k.hfnloc > H0 - 3000 || __sp > __shadow_end - 24000) rangeerr("Maximum call stack size exceeded");
   p = sp;
   p.ffp = fp; p.fpc = pc; p.ffunc = f;
+  if (fd.frealm != realm) setrealm(fd.frealm);
   if (!fd.fstrict) { if (isint(t)) t = toobject(t); else if (ty(t) < T_OBJ) t = t == UNDEF || t == NULL ? globalobj : toobject(t); }
   p.fthis = t; p.fnt = nt; p.fflag = flag; p.fbase = base; p.fargc = n; p.fgenr = 0; p.fups = f.d1;
   p += LOC;
@@ -106,7 +146,7 @@ fn isctor(v) {
   if (t == T_PROXY) return v.d3;
   return 0;
 }
-fn protofrom(nt, dflt) { var p; if (nt == UNDEF) return dflt; p = get(nt, "prototype"); return isobj(p) ? p : dflt; }
+fn protofrom(nt, dflt) { var p; if (nt == UNDEF) return dflt; p = get(nt, "prototype"); return isobj(p) ? p : inrealm(realmof(nt), dflt); }
 // the stack holds the constructor, a free cell and n arguments
 fn construct(n, nt) {
   var base = sp - n - 2, f = base[0], t = ty0(f), l, r;
@@ -114,8 +154,11 @@ fn construct(n, nt) {
   if (t == T_FUNC) {
     base[1] = UNDEF;
     if (f.d0.fkind != FK_DERIVED) base[1] = newobj(T_OBJ, protofrom(nt, ObjectProto), 8);
+    l = realm;
     pushframe(base, n, nt, 3);
-    return run();
+    r = run();
+    if (realm != l) setrealm(l);
+    return r;
   }
   if (t == T_NATIVE) { base[1] = UNDEF; return callnative(base, n, nt); }
   if (t == T_BOUND) {
@@ -149,6 +192,7 @@ fn mkfunc(fd) {
 fn fnprops(o) {
   var fd, p;
   if (o.oflags < 2) return 0;
+  if (ty(o) == T_FUNC) if (o.d0.frealm != realm) { p = realm; setrealm(o.d0.frealm); fnprops(o); setrealm(p); return 0; }
   o.oflags -= 2;
   if (ty(o) == T_FUNC) {
     fd = o.d0;
@@ -195,7 +239,10 @@ fn resume(g, mode, val) {
   pc = g.d5;
   if (!first) { sp[0] = val; sp++; resmode = mode; }
   g.d1 = GS_RUN; g.d4 = 0; g.d0 = 0;
-  try { r = run(); } catch (e) { sp = s; g.d1 = GS_DONE; throw e; }
+  n = realm;
+  if (fp.ffunc.d0.frealm != n) setrealm(fp.ffunc.d0.frealm);
+  try { r = run(); } catch (e) { sp = s; g.d1 = GS_DONE; if (realm != n) setrealm(n); throw e; }
+  if (realm != n) setrealm(n);
   g.d1 = g.d4 ? GS_YIELD : GS_DONE;
   return r;
 }
@@ -595,6 +642,7 @@ fn unwind(e) {
     h = fp.ffunc.d0.fcode;
     p = h.hfhand;
     if (p) {
+      if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
       q = p + p[1] / 2;
       for (p += 2; p < q; p += 4) if (p[0]) if (pc >= p[0] && pc < p[1]) {
         sp = fp + LOC + h.hfnloc + p[3];
@@ -840,6 +888,7 @@ hot fn run() {
             if (t > 1) if (!isobj(r)) r = fp.fthis;
             sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
             if (t % 2) return r;
+            if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
             sp[0] = r; sp++; pc += 2;
           case OP_RETDERIVED: a = sp[-1]; if (isobj(a)) pc = pc[2]; else if (a != UNDEF) typeerr("Derived constructors may only return object or undefined"); else pc += 3;
           case OP_THROW: sp--; throw sp[0];

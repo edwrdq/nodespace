@@ -2,9 +2,7 @@
 // Buffers: d0 bytes (one cell each, from [2]), d1 byte length, d2 detached, d3 maximum length or -1
 // Typed arrays: d0 buffer, d1 byte offset, d2 length or -1 when it follows the buffer, d3 kind. DataView the same.
 enum { TA_I8, TA_U8, TA_U8C, TA_I16, TA_U16, TA_I32, TA_U32, TA_BI, TA_BU, TA_F16, TA_F32, TA_F64 }
-var ABufProto, SABufProto, TypedProto, TypedCtor, DataViewProto, ABufCtor, SABufCtor;
-array taprotos[12];
-array tactors[12];
+
 fn tasize(k) { switch (k) { case TA_I8, TA_U8, TA_U8C: return 1; case TA_I16, TA_U16, TA_F16: return 2; case TA_I32, TA_U32, TA_F32: return 4; default: return 8; } }
 fn taname(k) {
   switch (k) { case TA_I8: return "Int8Array"; case TA_U8: return "Uint8Array"; case TA_U8C: return "Uint8ClampedArray"; case TA_I16: return "Int16Array"; case TA_U16: return "Uint16Array"; case TA_I32: return "Int32Array"; case TA_U32: return "Uint32Array";
@@ -180,8 +178,8 @@ fn ta_abstract(this, n, a) { typeerr("Abstract class TypedArray not directly con
 fn ta_ctor(this, n, a) {
   var k = CALLEE.d4, pr, v = a[0], o, l, i, off, len, b, sz = tasize(k), f;
   if (NT == UNDEF) typeerr(concat("Constructor ", concat(taname(k), " requires 'new'")));
-  if (!isobj(v)) { len = toindex(v); pr = protofrom(NT, taprotos[k]); return newtyped(k, pr, len); }
-  pr = protofrom(NT, taprotos[k]);
+  if (!isobj(v)) { len = toindex(v); pr = protofrom(NT, taproto(k)); return newtyped(k, pr, len); }
+  pr = protofrom(NT, taproto(k));
   if (ty(v) == T_ABUF || ty(v) == T_SABUF) {
     off = toindex(a[1]);
     if (off % sz) rangeerr("start offset of typed array should be a multiple of the element size");
@@ -222,7 +220,7 @@ fn tacreate(c, len) {
   tacheckw(o); if (talen(o) < len) typeerr("Derived TypedArray constructor created an array which was too small");
   return o;
 }
-fn taspecies(o, len) { var c = speciesctor(o, tactors[o.d3]), r = tacreate(c, len); if (isbigkind(r.d3) != isbigkind(o.d3)) typeerr("Content type mismatch"); return r; }
+fn taspecies(o, len) { var c = speciesctor(o, tactor(o.d3)), r = tacreate(c, len); if (isbigkind(r.d3) != isbigkind(o.d3)) typeerr("Content type mismatch"); return r; }
 fn ta_of(this, n, a) { var o, i; if (!isctor(this)) typeerr("this is not a constructor"); o = tacreate(this, n); for (i = 0; i < n; i++) put(o, mkint(i), a[i]); return o; }
 fn ta_from(this, n, a) {
   var f = a[1], it, l, o, i, len, v, p;
@@ -344,18 +342,18 @@ fn ta_subarray(this, n, a) {
   var len, i, e, c, k, o;
   if (ty0(this) != T_TYPED) typeerr("this is not a typed array");
   len = talen(this); i = relindex(a[0], len, 0); e = relindex(a[1], len, len); k = e > i ? e - i : 0;
-  c = speciesctor(this, tactors[this.d3]);
+  c = speciesctor(this, tactor(this.d3));
   sp[0] = c; sp[1] = UNDEF; sp[2] = this.d0; sp[3] = mkint(this.d1 + i * tasize(this.d3)); sp[4] = mkint(k); sp += 5;
   if (this.d2 < 0 && a[1] == UNDEF) { sp -= 1; o = construct(2, c); } else o = construct(3, c);
   tacheck(o);
   if (isbigkind(o.d3) != isbigkind(this.d3)) typeerr("Content type mismatch");
   return o;
 }
-fn ta_toreversed(this, n, a) { var len, o, i; tacheck(this); len = talen(this); o = newtyped(this.d3, taprotos[this.d3], len); for (i = 0; i < len; i++) taput(o, i, taget(this, len - 1 - i)); return o; }
+fn ta_toreversed(this, n, a) { var len, o, i; tacheck(this); len = talen(this); o = newtyped(this.d3, taproto(this.d3), len); for (i = 0; i < len; i++) taput(o, i, taget(this, len - 1 - i)); return o; }
 fn ta_tosorted(this, n, a) {
   var l = list(), i, len, v, o;
   if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
-  tacheck(this); len = talen(this); o = newtyped(this.d3, taprotos[this.d3], len);
+  tacheck(this); len = talen(this); o = newtyped(this.d3, taproto(this.d3), len);
   for (i = 0; i < len; i++) push(l, taget(this, i));
   v = sortvec(l.lvec, len, a[0] == UNDEF ? 0 : a[0], 1);
   for (i = 0; i < len; i++) taput(o, i, v[i + 2]);
@@ -366,7 +364,7 @@ fn ta_with(this, n, a) {
   tacheck(this); len = talen(this); k = toint(a[0]); if (k < 0) k += len;
   v = convval(this.d3, a[1]);
   if (!tavalid(this, k)) rangeerr("Invalid typed array index");
-  o = newtyped(this.d3, taprotos[this.d3], len);
+  o = newtyped(this.d3, taproto(this.d3), len);
   for (i = 0; i < len; i++) taput(o, i, i == k ? v : get(this, mkint(i)) == UNDEF ? isbigkind(this.d3) ? mkbig(0) : NAN : get(this, mkint(i)));
   return o;
 }
@@ -441,7 +439,7 @@ fn hexdec(s, max) {
   while (i < s.slen && l.llen != max) { a = hexval(s[i + 4]); b = hexval(s[i + 5]); if (a > 15 || b > 15) { rderr = 1; return l; } push(l, a * 16 + b); i += 2; rdpos = i; }
   return l;
 }
-fn u8from(l) { var o = newtyped(TA_U8, taprotos[TA_U8], l.llen); if (rderr) synerr("Invalid string for Uint8Array decoding"); copychars(o.d0.d0 + 2, l.lvec + 2, l.llen); return o; }
+fn u8from(l) { var o = newtyped(TA_U8, taproto(TA_U8), l.llen); if (rderr) synerr("Invalid string for Uint8Array decoding"); copychars(o.d0.d0 + 2, l.lvec + 2, l.llen); return o; }
 fn needstring(v) { if (!isstr(v)) typeerr("argument must be a string"); }
 fn u8_fromb64(this, n, a) { var o; needstring(a[0]); o = b64opts(a[1], 1); return u8from(b64dec(a[0], o, -1)); }
 fn u8_fromhex(this, n, a) { needstring(a[0]); return u8from(hexdec(a[0], -1)); }
@@ -528,8 +526,8 @@ fn at_wait(this, n, a) {
 }
 fn at_pause(this, n, a) { if (a[0] != UNDEF) if (!isnum(a[0]) || !isintegral(a[0])) typeerr("Atomics.pause: argument must be an integral number"); return UNDEF; }
 fn tadef(kind, name, n) {
-  var pr = newobj(T_OBJ, TypedProto, 8), c = mkctor(name, &ta_ctor, 3, pr);
-  c.proto = TypedCtor; c.d4 = kind; taprotos[kind] = pr; tactors[kind] = c;
+  var p, pr = newobj(T_OBJ, TypedProto, 8), c = mkctor(name, &ta_ctor, 3, pr);
+  c.proto = TypedCtor; c.d4 = kind; p = &TAP0; p[kind] = pr; p[kind + 12] = c;
   defconst(c, "BYTES_PER_ELEMENT", mkint(n)); defconst(pr, "BYTES_PER_ELEMENT", mkint(n));
 }
 fn inittyped() {
@@ -548,7 +546,7 @@ fn inittyped() {
   def(p, "some", &ta_some, 1); def(p, "sort", &ta_sort, 1); def(p, "subarray", &ta_subarray, 2); def(p, "toReversed", &ta_toreversed, 0); def(p, "toSorted", &ta_tosorted, 1); def(p, "with", &ta_with, 2); def(p, "toLocaleString", &ta_tolocale, 0); addprop(p, "toString", arrtostring, 5);
   tadef(TA_I8, "Int8Array", 1); tadef(TA_U8, "Uint8Array", 1); tadef(TA_U8C, "Uint8ClampedArray", 1); tadef(TA_I16, "Int16Array", 2); tadef(TA_U16, "Uint16Array", 2); tadef(TA_I32, "Int32Array", 4); tadef(TA_U32, "Uint32Array", 4);
   tadef(TA_BI, "BigInt64Array", 8); tadef(TA_BU, "BigUint64Array", 8); tadef(TA_F16, "Float16Array", 2); tadef(TA_F32, "Float32Array", 4); tadef(TA_F64, "Float64Array", 8);
-  c = tactors[TA_U8]; p = taprotos[TA_U8]; def(c, "fromBase64", &u8_fromb64, 1); def(c, "fromHex", &u8_fromhex, 1); def(p, "toBase64", &u8_tob64, 0); def(p, "toHex", &u8_tohex, 0); def(p, "setFromBase64", &u8_setb64, 1); def(p, "setFromHex", &u8_sethex, 1);
+  c = tactor(TA_U8); p = taproto(TA_U8); def(c, "fromBase64", &u8_fromb64, 1); def(c, "fromHex", &u8_fromhex, 1); def(p, "toBase64", &u8_tob64, 0); def(p, "toHex", &u8_tohex, 0); def(p, "setFromBase64", &u8_setb64, 1); def(p, "setFromHex", &u8_sethex, 1);
   p = DataViewProto = newplain(); mkctor("DataView", &dv_ctor, 1, p); tag(p, "DataView"); defget(p, "buffer", &dv_buffer); defget(p, "byteLength", &dv_bytelen); defget(p, "byteOffset", &dv_byteoff);
   dvdef(p, "Int8", TA_I8); dvdef(p, "Uint8", TA_U8); dvdef(p, "Int16", TA_I16); dvdef(p, "Uint16", TA_U16); dvdef(p, "Int32", TA_I32); dvdef(p, "Uint32", TA_U32); dvdef(p, "BigInt64", TA_BI); dvdef(p, "BigUint64", TA_BU); dvdef(p, "Float16", TA_F16); dvdef(p, "Float32", TA_F32); dvdef(p, "Float64", TA_F64);
   o = newplain(); addprop(globalobj, "Atomics", o, 5); tag(o, "Atomics");

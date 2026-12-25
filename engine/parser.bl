@@ -19,7 +19,7 @@ enum { D_VAR = 1, D_PARAM, D_LET, D_CONST, D_CLASS, D_FUNC, D_CATCH, D_SCATCH, D
 
 // A function while and after parsing
 fields 2 { fname, fparams, fbody, fscope, fvars, fsrc, fstart, fend, frefs, finner, fparent, fflags, fvarset, flen,
-           farrow, fasync, fgen, fkind, fstrict, fsimple, feval, fcapall, fexpr, fnfuncs, fisdecl, fselfref, fclassfields, fhasuse, fcode, fmodule, fhastla, fmodinfo }
+           farrow, fasync, fgen, fkind, fstrict, fsimple, feval, fcapall, fexpr, fnfuncs, fisdecl, fselfref, fclassfields, fhasuse, fcode, fmodule, fhastla, fmodinfo, frealm }
 enum { FK_NORMAL, FK_METHOD, FK_GET, FK_SET, FK_CTOR, FK_DERIVED, FK_FIELD, FK_STATIC, FK_SCRIPT, FK_EVAL }
 
 // What direct eval code may refer to, taken from the calling function
@@ -34,7 +34,7 @@ fn newscope() { var s = alloc(T_SCOPE, 8); s.sparent = inscope; s.sfn = infn; s.
 fn newfn(kind) {
   var f = alloc(T_FDEF, 36);
   f.fparams = list(); f.fvars = list(); f.frefs = list(); f.finner = newtable(); f.fvarset = newtable();
-  f.fparent = infn; f.fkind = kind; f.fstrict = strict; f.fsimple = 1; f.fsrc = srcstr;
+  f.fparent = infn; f.fkind = kind; f.fstrict = strict; f.fsimple = 1; f.fsrc = srcstr; f.frealm = realm;
   return f;
 }
 fn ref(name) { push(infn.frefs, name); }

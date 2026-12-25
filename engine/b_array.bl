@@ -1,5 +1,5 @@
 // Array and array iterators. The *core functions are shared with typed arrays.
-var arrtostring, joinstack;
+var joinstack;
 
 fn callcheck(f) { if (!callable(f)) notcallable(f); }
 fn arrcreate(n) { if (n > 4294967295) rangeerr("Invalid array length"); return newarray(n); }
@@ -7,8 +7,10 @@ fn arrspecies(o, n) {
   var c;
   if (!isarray(o)) return arrcreate(n);
   c = get(o, "constructor");
+  if (isobj(c)) if (c != ArrayCtor) if (isctor(c)) if (realmof(c) != realm) if (c == inrealm(realmof(c), ArrayCtor)) c = UNDEF;
   if (isobj(c)) { c = get(c, SYM_SPECIES); if (c == NULL) c = UNDEF; }
   if (c == UNDEF || c == ArrayCtor) return arrcreate(n);
+
   if (!isctor(c)) typeerr("object.constructor[Symbol.species] is not a constructor");
   return new1(c, mknum(n));
 }
@@ -444,7 +446,7 @@ fn ai_next(this, n, a) {
 fn defspecies(c) { addprop(c, SYM_SPECIES, mkpair(mknative(&retthis, "get [Symbol.species]", 0), UNDEF), F_ACC + F_C); }
 fn initarray() {
   var p = ArrayProto, c = mkctor("Array", &a_ctor, 1, p), u, ks;
-  ArrayCtor = c; joinstack = list();
+  ArrayCtor = c; 
   def(c, "isArray", &a_isarray, 1); def(c, "from", &a_from, 1); def(c, "of", &a_of, 0); defspecies(c);
   def(p, "at", &ap_at, 1); def(p, "concat", &ap_concat, 1); def(p, "copyWithin", &ap_copywithin, 2); def(p, "fill", &ap_fill, 1); def(p, "find", &ap_find, 1); def(p, "findIndex", &ap_findindex, 1);
   def(p, "findLast", &ap_findlast, 1); def(p, "findLastIndex", &ap_findlastindex, 1); def(p, "lastIndexOf", &ap_lastindexof, 1); def(p, "pop", &ap_pop, 0); def(p, "push", &ap_push, 1); def(p, "reverse", &ap_reverse, 0);

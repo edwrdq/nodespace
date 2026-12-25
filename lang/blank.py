@@ -348,6 +348,7 @@ class Compiler:
                 return ('let', n, t[1], ('assign', ('load', ('local', n)), fold(e[1], ('load', ('local', n)), s.rx(e[3], sub))))
             return ('assign', t, fold(e[1], t, s.rx(e[3], sub)))
         if k == 'addr':
+            if e[1] in p.globals: return ('gaddr', e[1])
             if e[1] not in p.fns: s.err('unknown function %s' % e[1], e[2])
             if e[1] not in p.addrtaken: p.addrtaken.append(e[1])
             return ('addr', e[1])
@@ -382,7 +383,7 @@ class Compiler:
         if isinstance(e, list): return sum(s.uses(x, n) for x in e)
         return 0
     def pure_addr(s, e):
-        return e[0] in ('num', 'local', 'global', 'array') or e[0] == 'bin' and s.pure_addr(e[2]) and s.pure_addr(e[3])
+        return e[0] in ('num', 'local', 'global', 'array', 'gaddr') or e[0] == 'bin' and s.pure_addr(e[2]) and s.pure_addr(e[3])
     def rs(s, st):
         if st is None: return None
         k = st[0]
@@ -522,7 +523,7 @@ class Compiler:
             return
         seq, tmps = [], []
         for i, e in enumerate(es[:last + 1]):
-            if e[0] in ('num', 'str', 'addr', 'array') or e[0] == 'local' and not any(s.assigns(x, e[1]) for x in es[i + 1:last + 1]): seq.append(e)
+            if e[0] in ('num', 'str', 'addr', 'gaddr', 'array') or e[0] == 'local' and not any(s.assigns(x, e[1]) for x in es[i + 1:last + 1]): seq.append(e)
             else:
                 s.x(e); t = s.gctmp(); tmps.append(t); s.o('setl', t); seq.append(('local', t))
         for e in seq + es[last + 1:]: s.x(e); s.d += 1
@@ -550,6 +551,7 @@ class Compiler:
         elif k == 'array': s.o('push', ('a', e[1]))
         elif k == 'str': s.o('push', ('s', s.p.strings[e[1]])); s.o('load')
         elif k == 'addr': s.o('push', s.fid[e[1]])
+        elif k == 'gaddr': s.o('push', ('g', e[1]))
         elif k == 'load': s.x(e[1]); s.o('load')
         elif k == 'let':
             s.x(e[2]); s.o('setl', e[1]); s.x(e[3])
