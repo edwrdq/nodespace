@@ -1,0 +1,452 @@
+// JSON, Reflect, Proxy, console and inspection, $262.
+
+// ---- JSON.parse ----
+var js, jp, je, jrec;      // text, position, end, record source text for the reviver
+fn jerr() {
+  if (jp >= je) synerr("Unexpected end of JSON input");
+  synerr(concat("Unexpected token '", concat(charstr(js[jp]), concat("' in JSON at position ", inttostr(jp, 10)))));
+}
+fn jskip() { while (jp < je && (js[jp] == 32 || js[jp] == 10 || js[jp] == 13 || js[jp] == 9)) jp++; }
+fn jword(w, v) { var i; for (i = 0; i < w.slen; i++) { if (jp >= je || js[jp] != w[i + 4]) jerr(); jp++; } return v; }
+fn jstring() {
+  var st, b = 0, c, i, h, v, r;
+  jp++; st = jp;
+  while (1) {
+    if (jp >= je) synerr("Unterminated string in JSON");
+    c = js[jp];
+    if (c == '"') break;
+    if (c < 32) jerr();
+    if (c == '\\') {
+      if (!b) { b = list(); for (i = st; i < jp; i++) push(b, js[i]); }
+      jp++; if (jp >= je) jerr();
+      c = js[jp];
+      switch (c) {
+        case '"', '\\', '/': ;
+        case 'b': c = 8;
+        case 'f': c = 12;
+        case 'n': c = 10;
+        case 'r': c = 13;
+        case 't': c = 9;
+        case 'u': v = 0; for (i = 1; i <= 4; i++) { h = jp + i < je ? hexval(js[jp + i]) : 99; if (h > 15) { jp += i; jerr(); } v = v * 16 + h; } jp += 4; c = v;
+        default: jerr();
+      }
+    }
+    if (b) push(b, c);
+    jp++;
+  }
+  if (b) r = bufstr(b); else { r = newstr(jp - st); copychars(r + 4, js + st, jp - st); }
+  jp++;
+  return r;
+}
+fn jnumber() {
+  var st = jp, v;
+  if (js[jp] == '-') jp++;
+  if (jp >= je || !isdigit(js[jp])) jerr();
+  if (js[jp] == '0') jp++; else while (jp < je && isdigit(js[jp])) jp++;
+  if (jp < je && js[jp] == '.') { jp++; if (jp >= je || !isdigit(js[jp])) jerr(); while (jp < je && isdigit(js[jp])) jp++; }
+  if (jp < je && (js[jp] == 'e' || js[jp] == 'E')) { jp++; if (jp < je && (js[jp] == '+' || js[jp] == '-')) jp++; if (jp >= je || !isdigit(js[jp])) jerr(); while (jp < je && isdigit(js[jp])) jp++; }
+  if (js[st] == '-') { v = readdecimal(js + st + 1, js + jp); return numneg(v); }
+  return readdecimal(js + st, js + jp);
+}
+// With a reviver, jrec collects a tree of [value, source, children] so that context.source can be given.
+fn jvalue() {
+  var c, o, k, v, r = 0, rv2, i, st;
+  stackcheck();
+  jskip();
+  if (jp >= je) jerr();
+  c = js[jp]; st = jp;
+  if (jrec) r = alloc(T_VEC, 6);
+  switch (c) {
+    case '{':
+      o = newplain(); jp++; jskip();
+      if (r) r[4] = newtable();
+      if (jp < je && js[jp] == '}') jp++;
+      else while (1) {
+        jskip(); if (jp >= je || js[jp] != '"') jerr();
+        k = atomize(jstring()); jskip();
+        if (jp >= je || js[jp] != ':') jerr();
+        jp++; v = jvalue();
+        if (r) tput(r[4], k, jlast);
+        c = find(o, k); if (c) c[1] = v; else addprop(o, k, v, 7);
+        jskip(); if (jp >= je) jerr();
+        c = js[jp]; if (c == '}') { jp++; break; }
+        if (c != ',') jerr();
+        jp++;
+      }
+      v = o;
+    case '[':
+      o = list(); jp++; jskip();
+      if (r) r[4] = list();
+      if (jp < je && js[jp] == ']') jp++;
+      else while (1) {
+        push(o, jvalue()); if (r) push(r[4], jlast);
+        jskip(); if (jp >= je) jerr();
+        c = js[jp]; if (c == ']') { jp++; break; }
+        if (c != ',') jerr();
+        jp++;
+      }
+      v = arrfromlist(o);
+    case '"': v = jstring();
+    case 't': v = jword("true", TRUE);
+    case 'f': v = jword("false", FALSE);
+    case 'n': v = jword("null", NULL);
+    default: if (c == '-' || isdigit(c)) v = jnumber(); else jerr();
+  }
+  if (r) { r[2] = v; r[3] = 0; if (!isobj(v)) { o = newstr(jp - st); copychars(o + 4, js + st, jp - st); r[3] = o; } jlast = r; }
+  return v;
+}
+var jlast;
+fn revive(holder, k, f, rec) {
+  var v = get(holder, k), i, ks, n, x, c, sub2;
+  stackcheck();
+  if (rec) if (!sametest(rec[2], v)) rec = 0;
+  if (isobj(v)) {
+    if (isarray(v)) { n = lengthof(v); for (i = 0; i < n; i++) { x = revive(v, ikey(i), f, rec && rec[4] && ty(rec[4]) == T_LIST && i < rec[4].llen ? at(rec[4], i) : 0); if (x == UNDEF) delete(v, ikey(i)); else createdata(v, ikey(i), x); } }
+    else { ks = ownkeys(v, 1); for (i = 0; i < ks.llen; i++) { c = getown(v, at(ks, i)); if (!c) continue; if (c.dflags / 2 % 2 == 0) continue; sub2 = 0; if (rec) if (rec[4]) if (ty(rec[4]) == T_OBJ) { sub2 = find(rec[4], at(ks, i)); if (sub2) sub2 = sub2[1]; } x = revive(v, at(ks, i), f, sub2); if (x == UNDEF) delete(v, at(ks, i)); else createdata(v, at(ks, i), x); } }
+  }
+  c = newplain();
+  if (rec) if (rec[3]) addprop(c, "source", rec[3], 7);
+  return call3(f, holder, keyval(k), v, c);
+}
+fn jparse(s, rec) {
+  var v, r;
+  s = flat(s); js = s + 4; jp = 0; je = s.slen; jrec = rec;
+  v = jvalue(); jskip();
+  if (jp < je) jerr();
+  return v;
+}
+fn j_parse(this, n, a) {
+  var s = tostring(a[0]), v, o, f = callable(a[1]);
+  v = jparse(s, f); o = jlast;
+  if (f) { s = o; o = newplain(); addprop(o, "", v, 7); return revive(o, "", a[1], s); }
+  return v;
+}
+// ---- JSON.stringify ----
+var jb, jind, jgap, jfun, jkeys, jstack;
+fn jquote(b, s) {
+  var i, c, n;
+  s = flat(s); n = s.slen;
+  push(b, '"');
+  for (i = 0; i < n; i++) {
+    c = s[i + 4];
+    if (c == '"' || c == '\\') { push(b, '\\'); push(b, c); }
+    else if (c < 32) {
+      push(b, '\\');
+      switch (c) { case 8: push(b, 'b'); case 9: push(b, 't'); case 10: push(b, 'n'); case 12: push(b, 'f'); case 13: push(b, 'r'); default: push(b, 'u'); hex4(b, c); }
+    }
+    else if (c >= 0xD800 && c < 0xE000) { if (cpat(s, i) > 65535) { push(b, c); i++; push(b, s[i + 4]); } else { push(b, '\\'); push(b, 'u'); hex4(b, c); } }
+    else push(b, c);
+  }
+  push(b, '"');
+}
+fn jnl(b, ind) { if (jgap.slen) { push(b, 10); bufs(b, ind); } }
+// writes the value; returns 0 for undefined
+fn jser(holder, k, v, ind) {
+  var f, i, n, ks, any = 0, in2, m, b = jb;
+  stackcheck();
+  if (isobj(v) || ty0(v) == T_BIGINT) { f = get(v, "toJSON"); if (callable(f)) v = call1(f, v, keyval(k)); }
+  if (jfun) { if (!holder) { holder = newplain(); addprop(holder, "", v, 7); } v = call2(jfun, holder, keyval(k), v); }
+  if (isobj(v)) switch (ty(v)) {
+    case T_NUMO: v = tonumber(v);
+    case T_STRO: v = tostring(v);
+    case T_BOOLO, T_BIGO: v = v.d0;
+    default: ;
+  }
+  if (isint(v)) { bufs(b, inttostr(intval(v), 10)); return 1; }
+  switch (ty(v)) {
+    case T_NULL: bufs(b, "null"); return 1;
+    case T_BOOL: bufs(b, v == TRUE ? "true" : "false"); return 1;
+    case T_STR, T_ROPE: jquote(b, v); return 1;
+    case T_FLOAT: bufs(b, finite(v) ? tostring(v) : "null"); return 1;
+    case T_BIGINT: typeerr("Do not know how to serialize a BigInt");
+    case T_RAWJSON: bufs(b, get(v, "rawJSON")); return 1;
+    case T_UNDEF, T_SYM: return 0;
+  }
+  if (callable(v)) return 0;
+  for (i = 0; i < jstack.llen; i++) if (at(jstack, i) == v) typeerr("Converting circular structure to JSON");
+  push(jstack, v);
+  in2 = concat(ind, jgap);
+  if (isarray(v)) {
+    push(b, '['); n = lengthof(v);
+    for (i = 0; i < n; i++) { if (i) push(b, ','); jnl(b, in2); if (!jser(v, ikey(i), get(v, ikey(i)), in2)) bufs(b, "null"); }
+    if (n) jnl(b, ind);
+    push(b, ']');
+  } else {
+    push(b, '{');
+    if (jkeys) ks = jkeys; else ks = ownkeys(v, 1);
+    for (i = 0; i < ks.llen; i++) {
+      k = at(ks, i);
+      if (!jkeys) { f = getown(v, k); if (!f) continue; if (f.dflags / 2 % 2 == 0) continue; }
+      m = b.llen;
+      f = get(v, k);
+      if (any) push(b, ',');
+      jnl(b, in2); jquote(b, keystr(k)); push(b, ':'); if (jgap.slen) push(b, ' ');
+      if (jser(v, k, f, in2)) any = 1; else b.llen = m;
+    }
+    if (any) jnl(b, ind);
+    push(b, '}');
+  }
+  jstack.llen -= 1;
+  return 1;
+}
+fn j_stringify(this, n, a) {
+  var r = a[1], sp2 = a[2], i, len, v, l, k, j, sv0 = jb, sv1 = jgap, sv2 = jfun, sv3 = jkeys, sv4 = jstack, res;
+  jfun = 0; jkeys = 0;
+  if (callable(r)) jfun = r;
+  else if (isobj(r)) if (isarray(r)) {
+    l = list(); len = lengthof(r);
+    for (i = 0; i < len; i++) {
+      v = get(r, ikey(i)); k = 0;
+      if (isstr(v)) k = v; else if (isnum(v)) k = tostring(v); else if (isobj(v)) if (ty(v) == T_NUMO || ty(v) == T_STRO) k = tostring(v);
+      if (k) { k = atomize(flat(k)); for (j = 0; j < l.llen; j++) if (at(l, j) == k) break; if (j == l.llen) push(l, k); }
+    }
+    jkeys = l;
+  }
+  k = jfun; l = jkeys;
+  if (isobj(sp2)) { if (ty(sp2) == T_NUMO) sp2 = tonumber(sp2); else if (ty(sp2) == T_STRO) sp2 = tostring(sp2); }
+  if (isnum(sp2)) { i = toint(sp2); if (i > 10) i = 10; sp2 = i > 0 ? substr("          ", 0, i) : ""; }
+  else if (isstr(sp2)) sp2 = substr(sp2, 0, sp2.slen < 10 ? sp2.slen : 10); else sp2 = "";
+  jfun = k; jkeys = l; jgap = sp2; jb = list(); jstack = list();
+  try { res = jser(0, "", a[0], "") ? bufstr(jb) : UNDEF; } catch (e) { jb = sv0; jgap = sv1; jfun = sv2; jkeys = sv3; jstack = sv4; throw e; }
+  jb = sv0; jgap = sv1; jfun = sv2; jkeys = sv3; jstack = sv4;
+  return res;
+}
+fn j_raw(this, n, a) {
+  var s = flat(tostring(a[0])), c, d, o;
+  if (s.slen == 0) synerr("Invalid value for JSON.rawJSON");
+  c = s[4]; d = s[s.slen + 3];
+  if (c == 9 || c == 10 || c == 13 || c == 32 || d == 9 || d == 10 || d == 13 || d == 32) synerr("Invalid value for JSON.rawJSON");
+  if (c == '{' || c == '[') synerr("Invalid value for JSON.rawJSON");
+  jparse(s, 0);
+  o = newobj(T_RAWJSON, 0, 8); addprop(o, "rawJSON", s, 2); o.oflags = 1;
+  return o;
+}
+fn j_israw(this, n, a) { return mkbool(ty0(a[0]) == T_RAWJSON); }
+
+// ---- Reflect ----
+fn r_need(v) { if (!isobj(v)) typeerr("Reflect method called on non-object"); }
+fn r_apply(this, n, a) { if (!callable(a[0])) notcallable(a[0]); return calllist(a[0], a[1], listfrom(a[2])); }
+fn r_construct(this, n, a) { var nt = n > 2 ? a[2] : a[0]; if (!isctor(a[0])) typeerr(concat(describe(a[0]), " is not a constructor")); if (!isctor(nt)) typeerr(concat(describe(nt), " is not a constructor")); return newlist(a[0], listfrom(a[1]), nt); }
+fn r_defprop(this, n, a) { var k; r_need(a[0]); k = tokey(a[1]); return mkbool(defown(a[0], k, todesc(a[2]))); }
+fn r_delete(this, n, a) { r_need(a[0]); return mkbool(delete(a[0], tokey(a[1]))); }
+fn r_get(this, n, a) { r_need(a[0]); return getfrom(a[0], tokey(a[1]), n > 2 ? a[2] : a[0]); }
+fn r_set(this, n, a) { r_need(a[0]); return mkbool(setprop(a[0], tokey(a[1]), a[2], n > 3 ? a[3] : a[0])); }
+fn r_getdesc(this, n, a) { r_need(a[0]); return fromdesc(getown(a[0], tokey(a[1]))); }
+fn r_getproto(this, n, a) { r_need(a[0]); return getproto(a[0]); }
+fn r_setproto(this, n, a) { r_need(a[0]); if (a[1] != NULL && !isobj(a[1])) typeerr("Object prototype may only be an Object or null"); return mkbool(setproto(a[0], a[1])); }
+fn r_has(this, n, a) { r_need(a[0]); return mkbool(hasprop(a[0], tokey(a[1]))); }
+fn r_isext(this, n, a) { r_need(a[0]); return mkbool(isextensible(a[0])); }
+fn r_prevent(this, n, a) { r_need(a[0]); return mkbool(prevent(a[0])); }
+fn r_ownkeys(this, n, a) { r_need(a[0]); return keyarray(ownkeys(a[0], 3)); }
+
+// ---- Proxy ----
+fn mkproxy(t, h) {
+  var p;
+  if (!isobj(t) || !isobj(h)) typeerr("Cannot create proxy with a non-object as target or handler");
+  p = newobj(T_PROXY, 0, 12); p.d0 = t; p.d1 = h; p.d2 = callable(t); p.d3 = isctor(t);
+  return p;
+}
+fn px_ctor(this, n, a) { if (NT == UNDEF) typeerr("Constructor Proxy requires 'new'"); return mkproxy(a[0], a[1]); }
+fn px_revoke(this, n, a) { var c = CALLEE, p = c.d4; if (p) { c.d4 = 0; p.d0 = 0; p.d1 = 0; } return UNDEF; }
+fn px_revocable(this, n, a) { var o, f, p = mkproxy(a[0], a[1]); o = newplain(); f = mknative(&px_revoke, "", 0); f.d4 = p; addprop(o, "proxy", p, 7); addprop(o, "revoke", f, 7); return o; }
+
+// ---- inspection, in the style of node ----
+var inseen;
+fn isident(s) { var i; if (!s.slen) return 0; if (!idstart(cpat(s, 0))) return 0; for (i = 1; i < s.slen; i++) if (!idpart(s[i + 4])) return 0; return 1; }
+fn quote(s) {
+  var b = list(), i, c, q = 39;
+  s = flat(s);
+  if (strfind(s, "'", 0) >= 0) { if (strfind(s, "\"", 0) < 0) q = '"'; else if (strfind(s, "`", 0) < 0) q = '`'; }
+  push(b, q);
+  for (i = 0; i < s.slen; i++) {
+    c = s[i + 4];
+    if (c == 10) { push(b, '\\'); push(b, 'n'); } else if (c == 9) { push(b, '\\'); push(b, 't'); } else if (c == 13) { push(b, '\\'); push(b, 'r'); } else if (c == 8) { push(b, '\\'); push(b, 'b'); } else if (c == 12) { push(b, '\\'); push(b, 'f'); } else if (c == 11) { push(b, '\\'); push(b, 'v'); }
+    else if (c == q || c == '\\') { push(b, '\\'); push(b, c); }
+    else if (c < 32 || c == 127) { push(b, '\\'); push(b, 'x'); push(b, uphex(c / 16)); push(b, uphex(c % 16)); }
+    else push(b, c);
+  }
+  push(b, q);
+  return bufstr(b);
+}
+fn ctorname(o) { var p = o, d; while (p) { if (ty(p) == T_PROXY) return "Object"; if (p.oflags > 1) fnprops(p); d = find(p, "constructor"); if (d) if (d[2] < F_ACC) if (isobj(d[1])) { if (d[1].oflags > 1) fnprops(d[1]); d = find(d[1], "name"); if (d) if (d[2] < F_ACC) if (isstr(d[1])) if (d[1].slen) return d[1]; } p = p.proto; } return 0; }
+fn inspectkey(k) { if (isint(k)) return concat("'", concat(keystr(k), "'")); if (ty(k) == T_SYM) return concat("[", concat(symstr(k), "]")); return isident(k) ? k : quote(k); }
+fn inspectv(v, depth, ind) {
+  var t, l, i, j, n, c, pre, open, close, k, d, s, holes, circ, total, multi, isarr, ks, w;
+  if (isint(v)) return tostring(v);
+  t = ty(v);
+  if (t == T_STR || t == T_ROPE) return quote(v);
+  if (t == T_SYM) return symstr(v);
+  if (t == T_BIGINT) return concat(tostring(v), "n");
+  if (v == NZERO) return "-0";
+  if (t < T_OBJ) return tostring(v);
+  for (i = 0; i < inseen.llen; i++) if (at(inseen, i) == v) return "[Circular *1]";
+  if (t == T_PROXY) { if (!v.d0) return "<Revoked Proxy>"; return inspectv(v.d0, depth, ind); }
+  c = ctorname(v); pre = ""; open = "{"; close = "}"; isarr = 0; l = list();
+  if (t == T_ARRAY) { isarr = 1; open = "["; close = "]"; if (c) { if (c != "Array") pre = concat(c, concat("(", concat(inttostr(v.d1, 10), ") "))); } }
+  else if (t == T_ARGS) { isarr = 1; open = "["; close = "]"; pre = "[Arguments] "; }
+  else if (t == T_TYPED) { isarr = 1; open = "["; close = "]"; pre = concat(c ? c : "TypedArray", concat("(", concat(inttostr(talen(v), 10), ") "))); }
+  else if (callable(v)) {
+    if (v.oflags > 1) fnprops(v);
+    d = find(v, "name"); s = d ? d[2] < F_ACC && isstr(d[1]) ? d[1] : "" : "";
+    n = 0;
+    if (t == T_FUNC) n = v.d0.fkind == FK_CTOR || v.d0.fkind == FK_DERIVED;
+    if (n) { pre = concat("[class ", s.slen ? s : "(anonymous)"); if (v.proto != FunctionProto && v.proto) { d = isobj(v.proto) ? find(v.proto, "name") : 0; if (d) if (isstr(d[1])) pre = concat(pre, concat(" extends ", d[1])); } pre = concat(pre, "]"); }
+    else { pre = t == T_FUNC && v.d0.fasync ? v.d0.fgen ? "[AsyncGeneratorFunction" : "[AsyncFunction" : t == T_FUNC && v.d0.fgen ? "[GeneratorFunction" : "[Function"; pre = concat(pre, s.slen ? concat(": ", concat(s, "]")) : " (anonymous)]"); }
+  }
+  else if (t == T_ERROR) { s = finddata(v, "stack"); pre = s && isstr(s) ? s : call0(find(ErrorProto, "toString")[1], v); if (depth) pre = concat("[", concat(pre, "]")); }
+  else if (t == T_REGEXP) pre = concat("/", concat(rx_source(v, 0, 0), concat("/", v.d1)));
+  else if (t == T_DATE) pre = datetext(v);
+  else if (t == T_NUMO || t == T_BOOLO || t == T_STRO || t == T_SYMO || t == T_BIGO) pre = concat("[", concat(t == T_NUMO ? "Number" : t == T_BOOLO ? "Boolean" : t == T_STRO ? "String" : t == T_SYMO ? "Symbol" : "BigInt", concat(": ", concat(inspectv(v.d0, depth, ind), "]"))));
+  else if (t == T_MAP || t == T_SET) pre = concat(c ? c : "Map", concat("(", concat(inttostr(v.d2, 10), ") ")));
+  else if (t == T_PROMISE) pre = "Promise ";
+  else if (t == T_GEN) pre = "Object [Generator] ";
+  else if (t == T_AGEN) pre = "Object [AsyncGenerator] ";
+  else if (t == T_WEAKMAP) { return "WeakMap { <items unknown> }"; }
+  else if (t == T_WEAKSET) { return "WeakSet { <items unknown> }"; }
+  else {
+    if (!c) pre = "[Object: null prototype] "; else if (c != "Object") pre = concat(c, " ");
+    d = finddata(v, SYM_TOSTRINGTAG);
+    if (d) if (isstr(d)) if (!c || !streq(d, c)) pre = concat(c ? c : "[Object: null prototype]", concat(" [", concat(d, "] ")));
+  }
+  ks = ownkeys(v, 1);
+  n = 0; for (i = 0; i < ks.llen; i++) if (isenum(v, at(ks, i))) n++;
+  if (depth > 2 && (n || t == T_MAP || t == T_SET)) return isarr ? "[Array]" : pre.slen && t != T_MAP && t != T_SET && c != "Object" ? concat("[", concat(c ? c : "Object: null prototype", "]")) : "[Object]";
+  push(inseen, v);
+  w = concat(ind, "  ");
+  if (isarr) {
+    n = t == T_TYPED ? talen(v) : t == T_ARRAY ? v.d1 : v.d1; holes = 0;
+    for (i = 0; i < n && l.llen < 100; i++) {
+      d = getown(v, mkint(i));
+      if (!d) { holes++; continue; }
+      if (holes) { push(l, concat("<", concat(inttostr(holes, 10), holes > 1 ? " empty items>" : " empty item>"))); holes = 0; }
+      push(l, isaccessor(d) ? "[Getter]" : inspectv(d.dval, depth + 1, w));
+    }
+    if (holes) push(l, concat("<", concat(inttostr(holes, 10), holes > 1 ? " empty items>" : " empty item>")));
+    if (i < n) push(l, concat("... ", concat(inttostr(n - i, 10), n - i > 1 ? " more items" : " more item")));
+  }
+  j = l.llen;
+  if (t == T_MAP || t == T_SET) for (i = 4; i < v.d1; i += 2) if (v.d0[i]) push(l, t == T_SET ? inspectv(v.d0[i], depth + 1, w) : concat(inspectv(v.d0[i], depth + 1, w), concat(" => ", inspectv(v.d0[i + 1], depth + 1, w))));
+  if (t == T_PROMISE) push(l, v.d0 == 0 ? "<pending>" : v.d0 == 1 ? inspectv(v.d1, depth + 1, w) : concat("<rejected> ", inspectv(v.d1, depth + 1, w)));
+  ks = ownkeys(v, 3);
+  for (i = 0; i < ks.llen; i++) {
+    k = at(ks, i);
+    if (isarr && isint(k)) continue;
+    if (t == T_STRO && isint(k)) continue;
+    d = getown(v, k);
+    if (!d) continue;
+    if (d.dflags / 2 % 2 == 0) continue;
+    if (isaccessor(d)) s = d.dget != UNDEF && d.dget ? d.dset != UNDEF && d.dset ? "[Getter/Setter]" : "[Getter]" : "[Setter]"; else s = inspectv(d.dval, depth + 1, w);
+    push(l, concat(inspectkey(k), concat(": ", s)));
+  }
+  inseen.llen -= 1;
+  if (l.llen == 0) {
+    if (callable(v) || t == T_ERROR || t == T_REGEXP || t == T_DATE || (t >= T_BOOLO && t <= T_BIGO)) return pre;
+    return concat(pre, concat(open, close));
+  }
+  if (callable(v) || t == T_ERROR || t == T_REGEXP || t == T_DATE || (t >= T_BOOLO && t <= T_BIGO)) pre = concat(pre, " ");
+  // layout: one line if short enough, numbers in columns, otherwise one entry per line
+  total = l.llen + pre.slen; multi = 0;
+  for (i = 0; i < l.llen; i++) { total += at(l, i).slen; if (strfind(at(l, i), "\n", 0) >= 0) multi = 1; }
+  if (isarr && l.llen > 6 && !multi) l = columns(l, v, j);
+  n = l.llen;
+  if (!multi && ((isarr && n == j && j <= 6) || !isarr || n > 0) && total + n <= 72 + 4 && l.lvec && !grouped) {
+    s = concat(pre, concat(open, " "));
+    for (i = 0; i < n; i++) { if (i) s = concat(s, ", "); s = concat(s, at(l, i)); }
+    grouped = 0;
+    if (total + n < 76) return concat(s, concat(" ", close));
+  }
+  grouped = 0;
+  s = concat(pre, concat(open, concat("\n", w)));
+  for (i = 0; i < n; i++) { if (i) s = concat(s, concat(",\n", w)); s = concat(s, at(l, i)); }
+  return concat(s, concat("\n", concat(ind, close)));
+}
+var grouped;
+fn columns(l, v, cnt) {
+  // node's groupArrayElements
+  var n = l.llen, i, j, tot = 0, maxl = 0, len, act, bias, cols, r, w, s, start, x, padl, extra = 0, k;
+  if (cnt < n) return l;
+  if (n > 6 && v) { x = at(l, n - 1); if (x.slen > 4) if (flat(x)[4] == '.') extra = 1; }
+  k = n - extra;
+  for (i = 0; i < k; i++) { len = at(l, i).slen + 2; tot += len; if (len > maxl) maxl = len; }
+  act = maxl;
+  if (!(act * 3 + 0 < 80 && (tot * 5 > act * k * 1 && 1 && (tot * 1000 / act > 5000 || maxl <= 8)))) return l;
+  // columns = min(round(sqrt(2.5 * biasedMax * entries) / biasedMax), floor(80 / actualMax), compact * 4, 15)
+  bias = act - 2 > 1 ? act - 2 : 1;
+  cols = (isqrt(250 * bias * k * 10000) / bias + 500) / 1000;
+  if (80 / act < cols) cols = 80 / act;
+  if (12 < cols) cols = 12;
+  if (cols <= 1) return l;
+  r = list(); w = list();
+  for (i = 0; i < cols; i++) { len = 0; for (j = i; j < k; j += cols) if (at(l, j).slen > len) len = at(l, j).slen; push(w, len + 2); }
+  padl = 1;
+  for (i = 0; i < k; i++) if (at(l, i).slen) { x = flat(at(l, i))[4]; if (!(isdigit(x) || x == '-')) padl = 0; }
+  for (i = 0; i < k; i += cols) {
+    s = ""; x = i + cols < k ? i + cols : k;
+    for (j = i; j < x; j++) {
+      start = at(l, j);
+      if (j < x - 1) { start = concat(start, ", "); len = at(w, j - i) - start.slen; s = padl ? concat(concat(s, spaces(len)), start) : concat(concat(s, start), spaces(len)); }
+      else s = padl ? concat(concat(s, spaces(at(w, j - i) - 2 - start.slen)), start) : concat(s, start);
+    }
+    push(r, s);
+  }
+  if (extra) push(r, at(l, n - 1));
+  grouped = r.llen > 1 || 1;
+  return r;
+}
+fn spaces(n) { var s, i; if (n <= 0) return ""; s = newstr(n); for (i = 0; i < n; i++) s[i + 4] = ' '; return s; }
+fn inspect(v) { var b = sp, r; inseen = list(); grouped = 0; try { r = inspectv(v, 0, ""); } catch { sp = b; r = "[object]"; } return r; }
+var logindent;
+fn logline(n, a) {
+  var i, s = "", f, j, c, k = 0, b;
+  if (n) if (isstr(a[0])) if (strfind(a[0], "%", 0) >= 0 && n > 1) {
+    f = flat(a[0]); b = list(); k = 1;
+    for (j = 0; j < f.slen; j++) {
+      c = f[j + 4];
+      if (c == '%' && j + 1 < f.slen) {
+        c = f[j + 5];
+        if (c == '%') { push(b, '%'); j++; continue; }
+        if (k < n) {
+          if (c == 's') { bufs(b, isstr(a[k]) ? a[k] : inspect(a[k])); k++; j++; continue; }
+          if (c == 'd' || c == 'i') { bufs(b, isobj(a[k]) ? "NaN" : tostring(c == 'i' ? m_trunc(UNDEF, 1, a + k) : tonumber(a[k]))); k++; j++; continue; }
+          if (c == 'f') { bufs(b, tostring(tonumber(a[k]))); k++; j++; continue; }
+          if (c == 'o' || c == 'O' || c == 'j') { bufs(b, inspect(a[k])); k++; j++; continue; }
+          if (c == 'c') { k++; j++; continue; }
+        }
+        c = '%';
+      }
+      push(b, c);
+    }
+    s = bufstr(b);
+  }
+  for (i = k; i < n; i++) { if (i) s = concat(s, " "); s = concat(s, isstr(a[i]) ? a[i] : inspect(a[i])); }
+  if (logindent.slen) { bufprintindent(s); return UNDEF; }
+  puts(s); putc('\n');
+  return UNDEF;
+}
+fn bufprintindent(s) { var i; s = flat(s); puts(logindent); for (i = 0; i < s.slen; i++) { putu(s[i + 4]); if (s[i + 4] == 10) puts(logindent); } putc('\n'); }
+fn c_log(this, n, a) { return logline(n, a); }
+fn c_group(this, n, a) { if (n) logline(n, a); logindent = concat(logindent, "  "); return UNDEF; }
+fn c_groupend(this, n, a) { logindent = substr(logindent, 0, logindent.slen > 2 ? logindent.slen - 2 : 0); return UNDEF; }
+fn c_assert(this, n, a) { if (truthy(a[0])) return UNDEF; puts("Assertion failed"); if (n > 1) { putc(':'); putc(' '); logline(n - 1, a + 1); } else putc('\n'); return UNDEF; }
+fn c_nop(this, n, a) { return UNDEF; }
+fn g_print(this, n, a) { var i; for (i = 0; i < n; i++) { if (i) putc(' '); puts(tostring(a[i])); } putc('\n'); return UNDEF; }
+
+// ---- $262, the host hooks test262 asks for ----
+fn h_eval(this, n, a) { return runscript(tostring(a[0])); }
+fn h_gc(this, n, a) { gc(); return UNDEF; }
+fn h_detach(this, n, a) { needty(a[0], T_ABUF, "detachArrayBuffer"); detach(a[0]); return NULL; }
+fn initmisc() {
+  var o = newplain(), f;
+  addprop(globalobj, "JSON", o, 5); tag(o, "JSON"); def(o, "parse", &j_parse, 2); def(o, "stringify", &j_stringify, 3); def(o, "rawJSON", &j_raw, 1); def(o, "isRawJSON", &j_israw, 1);
+  o = newplain(); addprop(globalobj, "Reflect", o, 5); tag(o, "Reflect");
+  def(o, "apply", &r_apply, 3); def(o, "construct", &r_construct, 2); def(o, "defineProperty", &r_defprop, 3); def(o, "deleteProperty", &r_delete, 2); def(o, "get", &r_get, 2); def(o, "set", &r_set, 3); def(o, "getOwnPropertyDescriptor", &r_getdesc, 2);
+  def(o, "getPrototypeOf", &r_getproto, 1); def(o, "setPrototypeOf", &r_setproto, 2); def(o, "has", &r_has, 2); def(o, "isExtensible", &r_isext, 1); def(o, "preventExtensions", &r_prevent, 1); def(o, "ownKeys", &r_ownkeys, 1);
+  f = mkctor("Proxy", &px_ctor, 2, 0); def(f, "revocable", &px_revocable, 2);
+  o = newplain(); addprop(globalobj, "console", o, 5); logindent = "";
+  def(o, "log", &c_log, 0); def(o, "info", &c_log, 0); def(o, "debug", &c_log, 0); def(o, "error", &c_nop, 0); def(o, "warn", &c_nop, 0); def(o, "trace", &c_nop, 0); def(o, "group", &c_group, 0); def(o, "groupEnd", &c_groupend, 0); def(o, "assert", &c_assert, 0); def(o, "dir", &c_log, 0);
+  gdef("print", &g_print, 1);
+  o = newplain(); addprop(globalobj, "$262", o, 5); def(o, "evalScript", &h_eval, 1); def(o, "gc", &h_gc, 0); def(o, "detachArrayBuffer", &h_detach, 1); addprop(o, "global", globalobj, 5);
+}
+fn initlibrary() {
+  initarray(); initstring(); inititer(); initnumber(); initpromise(); initcoll(); initregexp(); initmisc(); initdate(); inittyped();
+}

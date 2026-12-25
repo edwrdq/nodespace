@@ -1,0 +1,557 @@
+// ArrayBuffer, SharedArrayBuffer, typed arrays, DataView, Atomics.
+// Buffers: d0 bytes (one cell each, from [2]), d1 byte length, d2 detached, d3 maximum length or -1
+// Typed arrays: d0 buffer, d1 byte offset, d2 length or -1 when it follows the buffer, d3 kind. DataView the same.
+enum { TA_I8, TA_U8, TA_U8C, TA_I16, TA_U16, TA_I32, TA_U32, TA_BI, TA_BU, TA_F16, TA_F32, TA_F64 }
+var ABufProto, SABufProto, TypedProto, TypedCtor, DataViewProto, ABufCtor, SABufCtor;
+array taprotos[12];
+array tactors[12];
+fn tasize(k) { switch (k) { case TA_I8, TA_U8, TA_U8C: return 1; case TA_I16, TA_U16, TA_F16: return 2; case TA_I32, TA_U32, TA_F32: return 4; default: return 8; } }
+fn taname(k) {
+  switch (k) { case TA_I8: return "Int8Array"; case TA_U8: return "Uint8Array"; case TA_U8C: return "Uint8ClampedArray"; case TA_I16: return "Int16Array"; case TA_U16: return "Uint16Array"; case TA_I32: return "Int32Array"; case TA_U32: return "Uint32Array";
+    case TA_BI: return "BigInt64Array"; case TA_BU: return "BigUint64Array"; case TA_F16: return "Float16Array"; case TA_F32: return "Float32Array"; default: return "Float64Array"; }
+}
+fn isbigkind(k) { return k == TA_BI || k == TA_BU; }
+// ---- numbers as bytes ----
+fn floatbits(v, mb, eb) {
+  // IEEE bits of a number: mb mantissa bits, eb exponent bits
+  var s = 0, m, e, k, bias = P2[eb - 1] - 1;
+  if (v == NAN) return (P2[eb] - 1) * P2[mb] + P2[mb - 1];
+  if (v == INF) return (P2[eb] - 1) * P2[mb];
+  if (v == NINF) return (P2[eb + 1] - 1) * P2[mb];
+  if (v == NZERO) return P2[mb + eb];
+  if (v == 1) return 0;
+  v = roundto(v, mb + 1, 1 - bias - mb, bias + 1);
+  if (isspec(v) || v == 1) return floatbits(v, mb, eb);
+  unpack(v); m = um; e = ue;
+  if (m < 0) { s = 1; m = 0 - m; }
+  k = bitlen(m) + e - 1;                        // exponent of the leading bit
+  if (k < 1 - bias) { m = e + bias + mb - 1 >= 0 ? m * P2[e + bias + mb - 1] : m / P2[1 - e - bias - mb]; return s * P2[mb + eb] + m; }
+  k = mb + 1 - bitlen(m);
+  m = k >= 0 ? m * P2[k] : m / P2[0 - k];
+  e -= k;
+  return s * P2[mb + eb] + (e + mb + bias) * P2[mb] + m - P2[mb];
+}
+fn bitsfloat(b, mb, eb) {
+  var s = b / P2[mb + eb], e, m, bias = P2[eb - 1] - 1;
+  b = b % P2[mb + eb]; e = b / P2[mb]; m = b % P2[mb];
+  if (e == P2[eb] - 1) return m ? NAN : s ? NINF : INF;
+  if (e == 0) { if (m == 0) return s ? NZERO : 1; return mkfloat(s ? 0 - m : m, 1 - bias - mb); }
+  return mkfloat(s ? 0 - m - P2[mb] : m + P2[mb], e - bias - mb);
+}
+fn readval(p, kind, le) {
+  var n = tasize(kind), v = 0, i;
+  if (n == 1) v = p[0];
+  else if (le) for (i = n - 1; i >= 0; i -= 1) v = v * 256 + p[i];
+  else for (i = 0; i < n; i++) v = v * 256 + p[i];
+  switch (kind) {
+    case TA_I8: return mkint(v > 127 ? v - 256 : v);
+    case TA_I16: return mkint(v > 32767 ? v - 65536 : v);
+    case TA_I32: return mkint(v > 2147483647 ? v - 4294967296 : v);
+    case TA_BI: return mkbig(v >= p2(63) ? v - p2(64) : v);
+    case TA_BU: return mkbig(v);
+    case TA_F16: return bitsfloat(v, 10, 5);
+    case TA_F32: return bitsfloat(v, 23, 8);
+    case TA_F64: return bitsfloat(v, 52, 11);
+    default: return mkint(v);
+  }
+}
+fn convval(kind, v) { return isbigkind(kind) ? tobigint(v) : tonumber(v); }
+fn valbits(kind, v) {
+  // converted value to an unsigned integer
+  switch (kind) {
+    case TA_BI, TA_BU: return fmodi(v.bigv, p2(64));
+    case TA_F16: return floatbits(v, 10, 5);
+    case TA_F32: return floatbits(v, 23, 8);
+    case TA_F64: return floatbits(v, 52, 11);
+    case TA_U8C:
+      if (isint(v)) { v = intval(v); return v < 0 ? 0 : v > 255 ? 255 : v; }
+      if (v == NAN || isneg(v)) return 0;
+      if (v == INF || v.fe >= 0) return 255;
+      kind = trunc(v); if (kind > 255) return 255;
+      le = 2 * (v.fm - kind * p2(0 - v.fe)) - p2(0 - v.fe);
+      return le > 0 || (le == 0 && kind % 2) ? kind + 1 > 255 ? 255 : kind + 1 : kind;
+    default: return fmodi(toint32(v), p2(8 * tasize(kind)));
+  }
+}
+var le;
+fn writeval(p, kind, v, little) {
+  var n = tasize(kind), i;
+  v = valbits(kind, v);
+  if (n == 1) { p[0] = v; return 0; }
+  if (little) for (i = 0; i < n; i++) { p[i] = v % 256; v = v / 256; } else for (i = n - 1; i >= 0; i -= 1) { p[i] = v % 256; v = v / 256; }
+}
+// ---- access used by the object model ----
+fn numerickey(k) {
+  // -2: not a numeric string, -1: numeric but never a valid index
+  var c;
+  if (isint(k)) return intval(k);
+  if (ty(k) == T_SYM) return -2;
+  if (!k.slen) return -2;
+  c = k[4];
+  if (!(isdigit(c) || c == '-' || c == 'I' || c == 'N')) return -2;
+  if (streq(k, "-0")) return -1;
+  return streq(tostring(strtonum(k)), k) ? -1 : -2;
+}
+fn taoob(o) { var b = o.d0; if (b.d2) return 1; if (o.d1 > b.d1) return 1; if (o.d2 >= 0) return o.d1 + o.d2 * (ty(o) == T_TYPED ? tasize(o.d3) : 1) > b.d1; return 0; }
+hot fn talen(o) { if (taoob(o)) return 0; if (o.d2 >= 0) return o.d2; return (o.d0.d1 - o.d1) / tasize(o.d3); }
+fn tavalid(o, i) { return i >= 0 && i < talen(o); }
+fn taget(o, i) { var k = o.d3; return readval(o.d0.d0 + 2 + o.d1 + i * tasize(k), k, 1); }
+fn taput(o, i, v) { v = convval(o.d3, v); if (tavalid(o, i)) if (!o.d0.d4) writeval(o.d0.d0 + 2 + o.d1 + i * tasize(o.d3), o.d3, v, 1); }
+fn talengthtracking(o) { return o.d2 < 0 || (o.d0.d3 >= 0 && ty(o.d0) == T_ABUF); }
+fn tacheck(o) { if (ty0(o) != T_TYPED) typeerr("this is not a typed array"); if (taoob(o)) typeerr("Cannot perform the operation on a detached or out of bounds ArrayBuffer"); return o; }
+fn tacheckw(o) { tacheck(o); if (o.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); return o; }
+
+// ---- ArrayBuffer ----
+fn newabuf(t, pr, n, max) {
+  var o = newobj(t, pr, 14), c = max > n ? max : n;
+  if (c > 200000000) rangeerr("Array buffer allocation failed");
+  o.d0 = alloc(T_RAW, even(c + 2)); o.d1 = n; o.d3 = max;
+  return o;
+}
+fn abufctor(a, t, dflt) {
+  var n, m = -1, o;
+  if (NT == UNDEF) typeerr("Constructor ArrayBuffer requires 'new'");
+  o = NT;
+  n = toindex(a[0]);
+  if (isobj(a[1])) { m = get(a[1], "maxByteLength"); m = m == UNDEF ? -1 : toindex(m); }
+  o = protofrom(o, dflt);
+  if (m >= 0 && n > m) rangeerr("Invalid array buffer max length");
+  return newabuf(t, o, n, m);
+}
+fn ab_ctor(this, n, a) { return abufctor(a, T_ABUF, ABufProto); }
+fn sab_ctor(this, n, a) { return abufctor(a, T_SABUF, SABufProto); }
+fn ab_isview(this, n, a) { return mkbool(ty0(a[0]) == T_TYPED || ty0(a[0]) == T_DATAVIEW); }
+fn ab_need(v) { return needty(v, T_ABUF, "ArrayBuffer.prototype method"); }
+fn ab_live(b) { if (b.d2) typeerr("Cannot perform the operation on a detached ArrayBuffer"); return b; }
+fn ab_len(this, n, a) { ab_need(this); return mkint(this.d2 ? 0 : this.d1); }
+fn ab_max(this, n, a) { ab_need(this); return mkint(this.d2 ? 0 : this.d3 >= 0 ? this.d3 : this.d1); }
+fn ab_resizable(this, n, a) { ab_need(this); return mkbool(this.d3 >= 0); }
+fn ab_detached(this, n, a) { ab_need(this); return mkbool(this.d2); }
+fn ab_immutable(this, n, a) { ab_need(this); return mkbool(this.d4); }
+fn detach(b) { if (b.d4) typeerr("Cannot detach an immutable ArrayBuffer"); b.d2 = 1; b.d1 = 0; b.d0 = alloc(T_RAW, 4); }
+fn ab_resize(this, n, a) {
+  var k, i;
+  ab_need(this); if (this.d3 < 0) typeerr("Method ArrayBuffer.prototype.resize called on a fixed-length buffer");
+  k = toindex(a[0]); ab_live(this);
+  if (k > this.d3) rangeerr("ArrayBuffer.prototype.resize: Invalid length parameter");
+  for (i = k; i < this.d1; i++) this.d0[i + 2] = 0;
+  this.d1 = k;
+  return UNDEF;
+}
+fn sliceof(this, a, t, ctor) {
+  var len, i, e, c, o, k;
+  len = this.d1; i = relindex(a[0], len, 0); e = relindex(a[1], len, len); k = e > i ? e - i : 0;
+  c = speciesctor(this, ctor); o = new1(c, mkint(k));
+  needty(o, t, "species constructor"); 
+  if (t == T_ABUF) { ab_live(o); if (o.d4) typeerr("species constructor returned an immutable buffer"); }
+  if (o == this || (t == T_SABUF && o.d0 == this.d0)) typeerr("ArrayBuffer subclass returned this from species constructor");
+  if (o.d1 < k) typeerr("Species constructor returned a too small ArrayBuffer");
+  if (t == T_ABUF) ab_live(this);
+  if (i + k > this.d1) k = this.d1 > i ? this.d1 - i : 0;
+  copychars(o.d0 + 2, this.d0 + 2 + i, k);
+  return o;
+}
+fn ab_slice(this, n, a) { ab_need(this); ab_live(this); return sliceof(this, a, T_ABUF, ABufCtor); }
+fn ab_slicetoimm(this, n, a) { var i, e, o, len; ab_need(this); ab_live(this); len = this.d1; i = relindex(a[0], len, 0); e = relindex(a[1], len, len); ab_live(this); if (e < i) e = i; if (e > this.d1) rangeerr("ArrayBuffer was resized"); o = newabuf(T_ABUF, ABufProto, e - i, -1); copychars(o.d0 + 2, this.d0 + 2 + i, e - i); o.d4 = 1; return o; }
+fn transfer(this, a, mode) {
+  var k, o, c;
+  ab_need(this); k = a[0] == UNDEF ? this.d1 : toindex(a[0]); ab_live(this);
+  if (this.d4) typeerr("Cannot transfer an immutable ArrayBuffer");
+  o = newabuf(T_ABUF, ABufProto, k, mode == 0 ? this.d3 : -1);
+  if (o.d3 >= 0 && k > o.d3) rangeerr("Invalid array buffer length");
+  c = k < this.d1 ? k : this.d1; copychars(o.d0 + 2, this.d0 + 2, c);
+  detach(this); if (mode == 2) o.d4 = 1;
+  return o;
+}
+fn ab_transfer(this, n, a) { return transfer(this, a, 0); }
+fn ab_transferfixed(this, n, a) { return transfer(this, a, 1); }
+fn ab_transferimm(this, n, a) { return transfer(this, a, 2); }
+fn sab_need(v) { return needty(v, T_SABUF, "SharedArrayBuffer.prototype method"); }
+fn sab_len(this, n, a) { sab_need(this); return mkint(this.d1); }
+fn sab_max(this, n, a) { sab_need(this); return mkint(this.d3 >= 0 ? this.d3 : this.d1); }
+fn sab_growable(this, n, a) { sab_need(this); return mkbool(this.d3 >= 0); }
+fn sab_grow(this, n, a) { var k; sab_need(this); if (this.d3 < 0) typeerr("SharedArrayBuffer.prototype.grow called on a fixed-length buffer"); k = toindex(a[0]); if (k > this.d3 || k < this.d1) rangeerr("SharedArrayBuffer.prototype.grow: Invalid length parameter"); this.d1 = k; return UNDEF; }
+fn sab_slice(this, n, a) { sab_need(this); return sliceof(this, a, T_SABUF, SABufCtor); }
+
+// ---- typed array constructors ----
+fn mktyped(kind, pr, buf, off, len) { var o = newobj(T_TYPED, pr, 12); o.d0 = buf; o.d1 = off; o.d2 = len; o.d3 = kind; return o; }
+fn newtyped(kind, pr, n) { if (n * tasize(kind) > 200000000) rangeerr("Invalid typed array length"); return mktyped(kind, pr, newabuf(T_ABUF, ABufProto, n * tasize(kind), -1), 0, n); }
+fn ta_abstract(this, n, a) { typeerr("Abstract class TypedArray not directly constructable"); }
+fn ta_ctor(this, n, a) {
+  var k = CALLEE.d4, pr, v = a[0], o, l, i, off, len, b, sz = tasize(k), f;
+  if (NT == UNDEF) typeerr(concat("Constructor ", concat(taname(k), " requires 'new'")));
+  if (!isobj(v)) { len = toindex(v); pr = protofrom(NT, taprotos[k]); return newtyped(k, pr, len); }
+  pr = protofrom(NT, taprotos[k]);
+  if (ty(v) == T_ABUF || ty(v) == T_SABUF) {
+    off = toindex(a[1]);
+    if (off % sz) rangeerr("start offset of typed array should be a multiple of the element size");
+    len = a[2] == UNDEF ? -1 : toindex(a[2]);
+    if (ty(v) == T_ABUF) ab_live(v);
+    if (len < 0) {
+      if (v.d3 >= 0) { if (off > v.d1) rangeerr("Start offset is outside the bounds of the buffer"); return mktyped(k, pr, v, off, -1); }
+      if (v.d1 % sz) rangeerr("byte length of typed array should be a multiple of the element size");
+      if (off > v.d1) rangeerr("Start offset is outside the bounds of the buffer");
+      return mktyped(k, pr, v, off, (v.d1 - off) / sz);
+    }
+    if (off + len * sz > v.d1) rangeerr("Invalid typed array length");
+    return mktyped(k, pr, v, off, len);
+  }
+  if (ty(v) == T_TYPED) {
+    if (taoob(v)) typeerr("Cannot construct from an out of bounds typed array");
+    len = talen(v); if (isbigkind(k) != isbigkind(v.d3)) typeerr("Cannot mix BigInt and other types, use explicit conversions");
+    o = newtyped(k, pr, len);
+    for (i = 0; i < len; i++) taput(o, i, taget(v, i));
+    return o;
+  }
+  f = get(v, SYM_ITERATOR);
+  if (!nullish(f)) {
+    callcheck(f);
+    if (f == arrvalues && plainiter(v)) l = iterlist(v);
+    else { b = sp; sp += 3; b[0] = call0(f, v); if (!isobj(b[0])) typeerr("Result of the Symbol.iterator method is not an object"); b[1] = UNDEF; b[2] = FALSE; b[1] = get(b[0], "next"); l = list(); while (1) { i = iterstep(b); if (!i) break; push(l, i); } sp = b; }
+    o = newtyped(k, pr, l.llen);
+    for (i = 0; i < l.llen; i++) taput(o, i, at(l, i));
+    return o;
+  }
+  len = lengthof(v); o = newtyped(k, pr, len);
+  for (i = 0; i < len; i++) put(o, mkint(i), get(v, mkint(i)));
+  return o;
+}
+fn tacreate(c, len) {
+  // construct and validate; len -1 = not checked
+  var o = new1(c, mknum(len));
+  tacheckw(o); if (talen(o) < len) typeerr("Derived TypedArray constructor created an array which was too small");
+  return o;
+}
+fn taspecies(o, len) { var c = speciesctor(o, tactors[o.d3]), r = tacreate(c, len); if (isbigkind(r.d3) != isbigkind(o.d3)) typeerr("Content type mismatch"); return r; }
+fn ta_of(this, n, a) { var o, i; if (!isctor(this)) typeerr("this is not a constructor"); o = tacreate(this, n); for (i = 0; i < n; i++) put(o, mkint(i), a[i]); return o; }
+fn ta_from(this, n, a) {
+  var f = a[1], it, l, o, i, len, v, p;
+  if (!isctor(this)) typeerr("this is not a constructor");
+  if (f != UNDEF) callcheck(f);
+  it = get(a[0], SYM_ITERATOR);
+  if (!nullish(it)) {
+    callcheck(it);
+    p = sp; sp += 3; p[1] = UNDEF; p[2] = FALSE; p[0] = UNDEF; p[0] = call0(it, a[0]); if (!isobj(p[0])) typeerr("Result of the Symbol.iterator method is not an object"); p[1] = get(p[0], "next");
+    l = list(); while (1) { v = iterstep(p); if (!v) break; push(l, v); } sp = p;
+    p = arrfromlist(l); len = l.llen;
+  } else { p = toobject(a[0]); len = lengthof(p); }
+  o = tacreate(this, len);
+  for (i = 0; i < len; i++) { v = get(p, ikey(i)); if (f != UNDEF) v = call2(f, a[2], v, mkint(i)); put(o, ikey(i), v); }
+  return o;
+}
+fn ta_buffer(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return this.d0; }
+fn ta_bytelen(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return mkint(talen(this) * tasize(this.d3)); }
+fn ta_byteoff(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return mkint(taoob(this) ? 0 : this.d1); }
+fn ta_length(this, n, a) { if (ty0(this) != T_TYPED) typeerr("not a typed array"); return mkint(talen(this)); }
+fn ta_tag(this, n, a) { return ty0(this) == T_TYPED ? taname(this.d3) : UNDEF; }
+fn ta_at(this, n, a) { var len, i; tacheck(this); len = talen(this); i = toint(a[0]); if (i < 0) i += len; return i < 0 || i >= len ? UNDEF : get(this, mkint(i)); }
+fn ta_copywithin(this, n, a) {
+  var len, to, from, fin, c, sz, l2, p, d;
+  tacheckw(this); len = talen(this);
+  to = relindex(a[0], len, 0); from = relindex(a[1], len, 0); fin = relindex(a[2], len, len); c = fin - from; if (len - to < c) c = len - to;
+  if (c > 0) {
+    tacheck(this); l2 = talen(this); sz = tasize(this.d3);
+    if (from + c > l2) c = l2 - from; if (to + c > l2) c = l2 - to;
+    p = this.d0.d0 + 2 + this.d1; c *= sz; from *= sz; to *= sz;
+    if (from < to) for (d = c - 1; d >= 0; d -= 1) p[to + d] = p[from + d]; else if (c > 0) copychars(p + to, p + from, c);
+  }
+  return this;
+}
+fn ta_fill(this, n, a) {
+  var len, v, i, e;
+  tacheckw(this); len = talen(this); v = convval(this.d3, a[0]); i = relindex(a[1], len, 0); e = relindex(a[2], len, len);
+  tacheck(this); if (e > talen(this)) e = talen(this);
+  for (; i < e; i++) taput(this, i, v);
+  return this;
+}
+fn ta_every(this, n, a) { tacheck(this); return tacore(this, a, 2); }
+fn ta_some(this, n, a) { tacheck(this); return tacore(this, a, 1); }
+fn ta_foreach(this, n, a) { tacheck(this); return tacore(this, a, 0); }
+fn tacore(o, a, mode) {
+  var i, len = talen(o), v;
+  callcheck(a[0]);
+  for (i = 0; i < len; i++) { v = call3(a[0], a[1], get(o, mkint(i)), mkint(i), o); if (mode) if (truthy(v) == (mode == 1)) return mkbool(mode == 1); }
+  return mode ? mkbool(mode == 2) : UNDEF;
+}
+fn ta_find(this, n, a) { tacheck(this); return findcore(this, talen(this), a, 0); }
+fn ta_findindex(this, n, a) { tacheck(this); return findcore(this, talen(this), a, 1); }
+fn ta_findlast(this, n, a) { tacheck(this); return findcore(this, talen(this), a, 2); }
+fn ta_findlastindex(this, n, a) { tacheck(this); return findcore(this, talen(this), a, 3); }
+fn ta_filter(this, n, a) {
+  var len, i, v, l = list(), o;
+  tacheck(this); callcheck(a[0]); len = talen(this);
+  for (i = 0; i < len; i++) { v = get(this, mkint(i)); if (truthy(call3(a[0], a[1], v, mkint(i), this))) push(l, v); }
+  o = taspecies(this, l.llen);
+  for (i = 0; i < l.llen; i++) put(o, mkint(i), at(l, i));
+  return o;
+}
+fn ta_map(this, n, a) { var len, i, o; tacheck(this); callcheck(a[0]); len = talen(this); o = taspecies(this, len); for (i = 0; i < len; i++) put(o, mkint(i), call3(a[0], a[1], get(this, mkint(i)), mkint(i), this)); return o; }
+fn ta_includes(this, n, a) { tacheck(this); return indexcore(this, talen(this), a, 1); }
+fn ta_indexof(this, n, a) { tacheck(this); return indexcore(this, talen(this), a, 0); }
+fn ta_lastindexof(this, n, a) { tacheck(this); return lastindexcore(this, talen(this), n, a); }
+fn ta_join(this, n, a) { var len; tacheck(this); len = talen(this); return joincore(this, len, a[0] == UNDEF ? "," : tostring(a[0]), 0); }
+fn ta_tolocale(this, n, a) { tacheck(this); return joincore(this, talen(this), ",", 1); }
+fn ta_reduce(this, n, a) { tacheck(this); return tareduce(this, n, a, 0); }
+fn ta_reduceright(this, n, a) { tacheck(this); return tareduce(this, n, a, 1); }
+fn tareduce(o, n, a, right) {
+  var len = talen(o), i = right ? len - 1 : 0, d = right ? -1 : 1, acc;
+  callcheck(a[0]);
+  if (n > 1) acc = a[1]; else { if (!len) typeerr("Reduce of empty array with no initial value"); acc = get(o, mkint(i)); i += d; }
+  for (; i >= 0 && i < len; i += d) acc = call4(a[0], UNDEF, acc, get(o, mkint(i)), mkint(i), o);
+  return acc;
+}
+fn ta_reverse(this, n, a) { var i, j, x, len; tacheckw(this); len = talen(this); for (i = 0; i < len / 2; i++) { j = len - 1 - i; x = taget(this, i); taput(this, i, taget(this, j)); taput(this, j, x); } return this; }
+fn ta_set(this, n, a) {
+  var off, s, len, i, tl, l;
+  if (ty0(this) != T_TYPED) typeerr("this is not a typed array");
+  if (this.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer");
+  off = toint(a[1]); if (off < 0) rangeerr("offset is out of bounds");
+  s = a[0];
+  if (ty0(s) == T_TYPED) {
+    tacheck(this); tl = talen(this); tacheck(s); len = talen(s);
+    if (isbigkind(this.d3) != isbigkind(s.d3)) typeerr("Cannot mix BigInt and other types, use explicit conversions");
+    if (len + off > tl) rangeerr("offset is out of bounds");
+    if (s.d0 == this.d0 || 1) { l = list(); if (s.d3 == this.d3) { tl = tasize(s.d3) * len; i = s.d0.d0 + 2 + s.d1; l = alloc(T_RAW, even(tl + 2)); copychars(l + 2, i, tl); copychars(this.d0.d0 + 2 + this.d1 + off * tasize(s.d3), l + 2, tl); return UNDEF; } for (i = 0; i < len; i++) push(l, taget(s, i)); for (i = 0; i < len; i++) taput(this, off + i, at(l, i)); }
+    return UNDEF;
+  }
+  tacheck(this); tl = talen(this);
+  s = toobject(s); len = lengthof(s);
+  if (len + off > tl) rangeerr("offset is out of bounds");
+  for (i = 0; i < len; i++) taput(this, off + i, get(s, ikey(i)));
+  return UNDEF;
+}
+fn ta_slice(this, n, a) {
+  var len, i, e, k, o, j, sz;
+  tacheck(this); len = talen(this); i = relindex(a[0], len, 0); e = relindex(a[1], len, len); k = e > i ? e - i : 0;
+  o = taspecies(this, k);
+  if (k > 0) {
+    tacheck(this); if (e > talen(this)) e = talen(this);
+    if (o.d3 == this.d3) { sz = tasize(o.d3); k = (e - i) * sz; j = talen(o) * sz; if (k > j) k = j; if (k > 0) for (j = 0; j < k; j++) o.d0.d0[2 + o.d1 + j] = this.d0.d0[2 + this.d1 + i * sz + j]; }
+    else for (j = 0; i < e; i++) { taput(o, j, taget(this, i)); j++; }
+  }
+  return o;
+}
+fn ta_sort(this, n, a) {
+  var l = list(), i, len, v;
+  if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
+  tacheckw(this); len = talen(this);
+  for (i = 0; i < len; i++) push(l, taget(this, i));
+  v = sortvec(l.lvec, len, a[0] == UNDEF ? 0 : a[0], 1);
+  for (i = 0; i < len; i++) if (tavalid(this, i)) taput(this, i, v[i + 2]);
+  return this;
+}
+fn ta_subarray(this, n, a) {
+  var len, i, e, c, k, o;
+  if (ty0(this) != T_TYPED) typeerr("this is not a typed array");
+  len = talen(this); i = relindex(a[0], len, 0); e = relindex(a[1], len, len); k = e > i ? e - i : 0;
+  c = speciesctor(this, tactors[this.d3]);
+  sp[0] = c; sp[1] = UNDEF; sp[2] = this.d0; sp[3] = mkint(this.d1 + i * tasize(this.d3)); sp[4] = mkint(k); sp += 5;
+  if (this.d2 < 0 && a[1] == UNDEF) { sp -= 1; o = construct(2, c); } else o = construct(3, c);
+  tacheck(o);
+  if (isbigkind(o.d3) != isbigkind(this.d3)) typeerr("Content type mismatch");
+  return o;
+}
+fn ta_toreversed(this, n, a) { var len, o, i; tacheck(this); len = talen(this); o = newtyped(this.d3, taprotos[this.d3], len); for (i = 0; i < len; i++) taput(o, i, taget(this, len - 1 - i)); return o; }
+fn ta_tosorted(this, n, a) {
+  var l = list(), i, len, v, o;
+  if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
+  tacheck(this); len = talen(this); o = newtyped(this.d3, taprotos[this.d3], len);
+  for (i = 0; i < len; i++) push(l, taget(this, i));
+  v = sortvec(l.lvec, len, a[0] == UNDEF ? 0 : a[0], 1);
+  for (i = 0; i < len; i++) taput(o, i, v[i + 2]);
+  return o;
+}
+fn ta_with(this, n, a) {
+  var len, k, v, o, i;
+  tacheck(this); len = talen(this); k = toint(a[0]); if (k < 0) k += len;
+  v = convval(this.d3, a[1]);
+  if (!tavalid(this, k)) rangeerr("Invalid typed array index");
+  o = newtyped(this.d3, taprotos[this.d3], len);
+  for (i = 0; i < len; i++) taput(o, i, i == k ? v : get(this, mkint(i)) == UNDEF ? isbigkind(this.d3) ? mkbig(0) : NAN : get(this, mkint(i)));
+  return o;
+}
+fn ta_keys(this, n, a) { tacheck(this); return newiter(this, 0, IT_ARRAY, ArrayIteratorProto); }
+fn ta_values(this, n, a) { tacheck(this); return newiter(this, 1, IT_ARRAY, ArrayIteratorProto); }
+fn ta_entries(this, n, a) { tacheck(this); return newiter(this, 2, IT_ARRAY, ArrayIteratorProto); }
+
+// ---- Uint8Array base64 and hex ----
+fn needu8(o) { if (ty0(o) != T_TYPED || o.d3 != TA_U8) typeerr("this is not a Uint8Array"); return o; }
+fn b64opts(v, dec) {
+  // bit 0 url alphabet, bit 1 omit padding; decoding: bits 1-2 last chunk handling
+  var r = 0, s;
+  if (v == UNDEF) return 0;
+  if (!isobj(v)) typeerr("options must be an object");
+  s = get(v, "alphabet");
+  if (s != UNDEF) { if (!isstr(s)) typeerr("alphabet must be a string"); if (streq(s, "base64url")) r = 1; else if (!streq(s, "base64")) typeerr("alphabet must be 'base64' or 'base64url'"); }
+  if (dec) { s = get(v, "lastChunkHandling"); if (s != UNDEF) { if (!isstr(s)) typeerr("lastChunkHandling must be a string"); if (streq(s, "strict")) r += 2; else if (streq(s, "stop-before-partial")) r += 4; else if (!streq(s, "loose")) typeerr("invalid lastChunkHandling"); } }
+  else if (truthy(get(v, "omitPadding"))) r += 2;
+  return r;
+}
+fn b64ch(v, url) { return v < 26 ? 'A' + v : v < 52 ? 'a' + v - 26 : v < 62 ? '0' + v - 52 : v == 62 ? url ? '-' : '+' : url ? '_' : '/'; }
+fn u8_tob64(this, n, a) {
+  var o, b = list(), i, len, p, v, u;
+  needu8(this); o = b64opts(a[0], 0); tacheck(this); len = talen(this); p = this.d0.d0 + 2 + this.d1; u = o % 2;
+  for (i = 0; i + 2 < len; i += 3) { v = p[i] * 65536 + p[i + 1] * 256 + p[i + 2]; push(b, b64ch(v / 262144, u)); push(b, b64ch(v / 4096 % 64, u)); push(b, b64ch(v / 64 % 64, u)); push(b, b64ch(v % 64, u)); }
+  if (len - i == 1) { v = p[i] * 16; push(b, b64ch(v / 64, u)); push(b, b64ch(v % 64, u)); if (o < 2) { push(b, '='); push(b, '='); } }
+  else if (len - i == 2) { v = (p[i] * 256 + p[i + 1]) * 4; push(b, b64ch(v / 4096, u)); push(b, b64ch(v / 64 % 64, u)); push(b, b64ch(v % 64, u)); if (o < 2) push(b, '='); }
+  return bufstr(b);
+}
+fn u8_tohex(this, n, a) { var b = list(), i, len, p; needu8(this); tacheck(this); len = talen(this); p = this.d0.d0 + 2 + this.d1; for (i = 0; i < len; i++) { push(b, digitch(p[i] / 16)); push(b, digitch(p[i] % 16)); } return bufstr(b); }
+var rdpos, rderr;
+fn b64val(c, u) { if (c >= 'A' && c <= 'Z') return c - 'A'; if (c >= 'a' && c <= 'z') return c - 'a' + 26; if (isdigit(c)) return c - '0' + 52; if (u ? c == '-' : c == '+') return 62; if (u ? c == '_' : c == '/') return 63; return -1; }
+fn b64ws(s, i) { while (i < s.slen && (s[i + 4] == 32 || s[i + 4] == 9 || s[i + 4] == 10 || s[i + 4] == 12 || s[i + 4] == 13)) i++; return i; }
+fn b64dec(s, o, max) {
+  // decoded bytes as a list; rdpos = characters read, rderr = syntax error found
+  var l = list(), u = o % 2, mode = o / 2, i = 0, ch = 0, k = 0, v, c;
+  s = flat(s); rdpos = 0; rderr = 0;
+  if (max == 0) return l;
+  while (1) {
+    i = b64ws(s, i);
+    if (i == s.slen) {
+      if (k) {
+        if (mode == 2) return l;
+        if (mode == 1 || k == 1) { rderr = 1; return l; }
+        if (k == 2) push(l, ch / 16); else { push(l, ch / 1024); push(l, ch / 4 % 256); }
+      }
+      rdpos = s.slen;
+      return l;
+    }
+    c = s[i + 4]; i++;
+    if (c == '=') {
+      if (k < 2) { rderr = 1; return l; }
+      i = b64ws(s, i);
+      if (k == 2) { if (i == s.slen) { if (mode == 2) return l; rderr = 1; return l; } if (s[i + 4] == '=') i = b64ws(s, i + 1); else { rderr = 1; return l; } }
+      if (i < s.slen) { rderr = 1; return l; }
+      if (mode == 1) if (k == 2 ? ch % 16 : ch % 4) { rderr = 1; return l; }
+      if (k == 2) push(l, ch / 16); else { push(l, ch / 1024); push(l, ch / 4 % 256); }
+      rdpos = s.slen;
+      return l;
+    }
+    v = b64val(c, u);
+    if (v < 0) { rderr = 1; return l; }
+    if (max >= 0) if ((max - l.llen == 1 && k == 2) || (max - l.llen == 2 && k == 3)) return l;
+    ch = ch * 64 + v; k++;
+    if (k == 4) { push(l, ch / 65536); push(l, ch / 256 % 256); push(l, ch % 256); ch = 0; k = 0; rdpos = i; if (l.llen == max) return l; }
+  }
+}
+fn hexdec(s, max) {
+  var l = list(), i = 0, a, b;
+  s = flat(s); rdpos = 0; rderr = s.slen % 2;
+  if (rderr) return l;
+  while (i < s.slen && l.llen != max) { a = hexval(s[i + 4]); b = hexval(s[i + 5]); if (a > 15 || b > 15) { rderr = 1; return l; } push(l, a * 16 + b); i += 2; rdpos = i; }
+  return l;
+}
+fn u8from(l) { var o = newtyped(TA_U8, taprotos[TA_U8], l.llen); if (rderr) synerr("Invalid string for Uint8Array decoding"); copychars(o.d0.d0 + 2, l.lvec + 2, l.llen); return o; }
+fn needstring(v) { if (!isstr(v)) typeerr("argument must be a string"); }
+fn u8_fromb64(this, n, a) { var o; needstring(a[0]); o = b64opts(a[1], 1); return u8from(b64dec(a[0], o, -1)); }
+fn u8_fromhex(this, n, a) { needstring(a[0]); return u8from(hexdec(a[0], -1)); }
+fn u8into(o, l) { var r = newplain(); copychars(o.d0.d0 + 2 + o.d1, l.lvec + 2, l.llen); if (rderr) synerr("Invalid string for Uint8Array decoding"); addprop(r, "read", mkint(rdpos), 7); addprop(r, "written", mkint(l.llen), 7); return r; }
+fn u8_setb64(this, n, a) { var o; needu8(this); if (this.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); needstring(a[0]); o = b64opts(a[1], 1); tacheck(this); return u8into(this, b64dec(a[0], o, talen(this))); }
+fn u8_sethex(this, n, a) { needu8(this); if (this.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); needstring(a[0]); tacheck(this); return u8into(this, hexdec(a[0], talen(this))); }
+
+// ---- DataView ----
+fn dv_ctor(this, n, a) {
+  var b = a[0], off, len, pr, o;
+  if (NT == UNDEF) typeerr("Constructor DataView requires 'new'");
+  if (ty0(b) != T_ABUF && ty0(b) != T_SABUF) typeerr("First argument to DataView constructor must be an ArrayBuffer");
+  off = toindex(a[1]); if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
+  if (off > b.d1) rangeerr("Start offset is outside the bounds of the buffer");
+  if (a[2] == UNDEF) len = b.d3 >= 0 ? -1 : b.d1 - off; else { len = toindex(a[2]); if (off + len > b.d1) rangeerr("Invalid DataView length"); }
+  pr = protofrom(NT, DataViewProto);
+  if (b.d2) typeerr("Cannot perform DataView on a detached ArrayBuffer");
+  if (off > b.d1 || (a[2] != UNDEF && off + len > b.d1)) rangeerr("Invalid DataView length");
+  o = newobj(T_DATAVIEW, pr, 12); o.d0 = b; o.d1 = off; o.d2 = len;
+  return o;
+}
+fn dv_need(v) { if (ty0(v) != T_DATAVIEW) typeerr("this is not a DataView"); return v; }
+fn dv_live(v) { if (taoob(v)) typeerr("DataView is detached or out of bounds"); return v.d2 >= 0 ? v.d2 : v.d0.d1 - v.d1; }
+fn dv_buffer(this, n, a) { return dv_need(this).d0; }
+fn dv_bytelen(this, n, a) { dv_need(this); return mkint(dv_live(this)); }
+fn dv_byteoff(this, n, a) { dv_need(this); dv_live(this); return mkint(this.d1); }
+fn dvget(this, a, kind) { var i, l; dv_need(this); i = toindex(a[0]); l = truthy(a[1]); if (i + tasize(kind) > dv_live(this)) rangeerr("Offset is outside the bounds of the DataView"); return readval(this.d0.d0 + 2 + this.d1 + i, kind, l); }
+fn dvset(this, a, kind) { var i, v, l; dv_need(this); if (this.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = toindex(a[0]); v = convval(kind, a[1]); l = truthy(a[2]); if (i + tasize(kind) > dv_live(this)) rangeerr("Offset is outside the bounds of the DataView"); writeval(this.d0.d0 + 2 + this.d1 + i, kind, v, l); return UNDEF; }
+fn dv_get(this, n, a) { return dvget(this, a, CALLEE.d4); }
+fn dv_set(this, n, a) { return dvset(this, a, CALLEE.d4); }
+fn dvdef(p, name, kind) { var f = def(p, concat2("get", name), &dv_get, 1); f.d4 = kind; f = def(p, concat2("set", name), &dv_set, 2); f.d4 = kind; }
+fn concat2(a, b) { return atomize(flat(concat(a, b))); }
+
+// ---- Atomics ----
+fn atcheck(o, wait) {
+  var k;
+  if (ty0(o) != T_TYPED) typeerr("[object Object] is not an integer typed array.");
+  k = o.d3;
+  if (wait ? k != TA_I32 && k != TA_BI : k == TA_U8C || k >= TA_F16) typeerr("[object Array] is not an integer typed array.");
+  tacheck(o);
+}
+fn atindex(o, v) { var len = talen(o), i = toindex(v); if (i >= len) rangeerr("Invalid atomic access index"); return i; }
+fn atrmw(a, op) {
+  var o = a[0], i, v, old, x, y, r, m;
+  atcheck(o, 0); if (o.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = atindex(o, a[1]);
+  v = isbigkind(o.d3) ? tobigint(a[2]) : integral(tonumber(a[2]));
+  tacheck(o); if (!tavalid(o, i)) rangeerr("Invalid atomic access index");
+  old = taget(o, i);
+  if (op == 5) { taput(o, i, v); return old; }
+  m = p2(8 * tasize(o.d3)); x = valbits(o.d3, old); y = valbits(o.d3, v);
+  r = op == 0 ? x + y : op == 1 ? x - y : op == 2 ? bigand(x, y) : op == 3 ? x + y - bigand(x, y) : x + y - 2 * bigand(x, y);
+  r = fmodi(r, m);
+  taput(o, i, isbigkind(o.d3) ? mkbig(r) : mknum(r));
+  return old;
+}
+fn integral(v) { if (isint(v)) return v; if (v == NAN || v == NZERO) return 1; if (v == INF || v == NINF) return v; return mknum(trunc(v)); }
+fn at_add(this, n, a) { return atrmw(a, 0); }
+fn at_sub(this, n, a) { return atrmw(a, 1); }
+fn at_and(this, n, a) { return atrmw(a, 2); }
+fn at_or(this, n, a) { return atrmw(a, 3); }
+fn at_xor(this, n, a) { return atrmw(a, 4); }
+fn at_exchange(this, n, a) { return atrmw(a, 5); }
+fn at_load(this, n, a) { var i; atcheck(a[0], 0); i = atindex(a[0], a[1]); tacheck(a[0]); if (!tavalid(a[0], i)) rangeerr("Invalid atomic access index"); return taget(a[0], i); }
+fn at_store(this, n, a) { var i, v; atcheck(a[0], 0); if (a[0].d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = atindex(a[0], a[1]); v = isbigkind(a[0].d3) ? tobigint(a[2]) : integral(tonumber(a[2])); tacheck(a[0]); if (tavalid(a[0], i)) taput(a[0], i, v); return v; }
+fn at_cmpxchg(this, n, a) {
+  var o = a[0], i, x, v, old;
+  atcheck(o, 0); if (o.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = atindex(o, a[1]);
+  if (isbigkind(o.d3)) { x = tobigint(a[2]); v = tobigint(a[3]); } else { x = integral(tonumber(a[2])); v = integral(tonumber(a[3])); }
+  tacheck(o); if (!tavalid(o, i)) rangeerr("Invalid atomic access index");
+  old = taget(o, i);
+  if (valbits(o.d3, old) == valbits(o.d3, x)) taput(o, i, v);
+  return old;
+}
+fn at_lockfree(this, n, a) { var k = toint(a[0]); return mkbool(k == 1 || k == 2 || k == 4 || k == 8); }
+fn at_notify(this, n, a) { var c; atcheck(a[0], 1); atindex(a[0], a[1]); if (a[2] != UNDEF) toint(a[2]); return 1; }
+fn at_wait(this, n, a) {
+  var i, v, t;
+  atcheck(a[0], 1); if (ty(a[0].d0) != T_SABUF) typeerr("Atomics.wait needs a shared typed array");
+  i = atindex(a[0], a[1]); v = a[0].d3 == TA_BI ? tobigint(a[2]) : mkint(toint32(tonumber(a[2]))); t = tonumber(a[3]);
+  if (!sametest(taget(a[0], i), v)) return "not-equal";
+  // nobody else can run, so waiting can only time out
+  if (t == NAN || t == INF) typeerr("Atomics.wait would block forever");
+  return "timed-out";
+}
+fn at_pause(this, n, a) { if (a[0] != UNDEF) if (!isnum(a[0]) || !isintegral(a[0])) typeerr("Atomics.pause: argument must be an integral number"); return UNDEF; }
+fn tadef(kind, name, n) {
+  var pr = newobj(T_OBJ, TypedProto, 8), c = mkctor(name, &ta_ctor, 3, pr);
+  c.proto = TypedCtor; c.d4 = kind; taprotos[kind] = pr; tactors[kind] = c;
+  defconst(c, "BYTES_PER_ELEMENT", mkint(n)); defconst(pr, "BYTES_PER_ELEMENT", mkint(n));
+}
+fn inittyped() {
+  var p, c, f, o;
+  p = ABufProto = newplain(); c = mkctor("ArrayBuffer", &ab_ctor, 1, p); ABufCtor = c; defspecies(c); def(c, "isView", &ab_isview, 1); tag(p, "ArrayBuffer");
+  defget(p, "byteLength", &ab_len); defget(p, "maxByteLength", &ab_max); defget(p, "resizable", &ab_resizable); defget(p, "detached", &ab_detached); defget(p, "immutable", &ab_immutable);
+  def(p, "slice", &ab_slice, 2); def(p, "resize", &ab_resize, 1); def(p, "transfer", &ab_transfer, 0); def(p, "transferToFixedLength", &ab_transferfixed, 0); def(p, "transferToImmutable", &ab_transferimm, 0); def(p, "sliceToImmutable", &ab_slicetoimm, 2);
+  p = SABufProto = newplain(); c = mkctor("SharedArrayBuffer", &sab_ctor, 1, p); SABufCtor = c; defspecies(c); tag(p, "SharedArrayBuffer");
+  defget(p, "byteLength", &sab_len); defget(p, "maxByteLength", &sab_max); defget(p, "growable", &sab_growable); def(p, "slice", &sab_slice, 2); def(p, "grow", &sab_grow, 1);
+  p = TypedProto = newplain(); c = mknative(&ta_abstract, "TypedArray", 0); c.d3 = 1; TypedCtor = c; addprop(c, "prototype", p, 0); addprop(p, "constructor", c, 5); defspecies(c);
+  def(c, "of", &ta_of, 0); def(c, "from", &ta_from, 1);
+  defget(p, "buffer", &ta_buffer); defget(p, "byteLength", &ta_bytelen); defget(p, "byteOffset", &ta_byteoff); defget(p, "length", &ta_length); defget(p, SYM_TOSTRINGTAG, &ta_tag);
+  def(p, "entries", &ta_entries, 0); def(p, "keys", &ta_keys, 0); f = def(p, "values", &ta_values, 0); addprop(p, SYM_ITERATOR, f, 5); def(p, "at", &ta_at, 1); def(p, "copyWithin", &ta_copywithin, 2); def(p, "every", &ta_every, 1); def(p, "fill", &ta_fill, 1);
+  def(p, "filter", &ta_filter, 1); def(p, "find", &ta_find, 1); def(p, "findIndex", &ta_findindex, 1); def(p, "findLast", &ta_findlast, 1); def(p, "findLastIndex", &ta_findlastindex, 1); def(p, "forEach", &ta_foreach, 1); def(p, "includes", &ta_includes, 1); def(p, "indexOf", &ta_indexof, 1);
+  def(p, "join", &ta_join, 1); def(p, "lastIndexOf", &ta_lastindexof, 1); def(p, "map", &ta_map, 1); def(p, "reverse", &ta_reverse, 0); def(p, "reduce", &ta_reduce, 1); def(p, "reduceRight", &ta_reduceright, 1); def(p, "set", &ta_set, 1); def(p, "slice", &ta_slice, 2);
+  def(p, "some", &ta_some, 1); def(p, "sort", &ta_sort, 1); def(p, "subarray", &ta_subarray, 2); def(p, "toReversed", &ta_toreversed, 0); def(p, "toSorted", &ta_tosorted, 1); def(p, "with", &ta_with, 2); def(p, "toLocaleString", &ta_tolocale, 0); addprop(p, "toString", arrtostring, 5);
+  tadef(TA_I8, "Int8Array", 1); tadef(TA_U8, "Uint8Array", 1); tadef(TA_U8C, "Uint8ClampedArray", 1); tadef(TA_I16, "Int16Array", 2); tadef(TA_U16, "Uint16Array", 2); tadef(TA_I32, "Int32Array", 4); tadef(TA_U32, "Uint32Array", 4);
+  tadef(TA_BI, "BigInt64Array", 8); tadef(TA_BU, "BigUint64Array", 8); tadef(TA_F16, "Float16Array", 2); tadef(TA_F32, "Float32Array", 4); tadef(TA_F64, "Float64Array", 8);
+  c = tactors[TA_U8]; p = taprotos[TA_U8]; def(c, "fromBase64", &u8_fromb64, 1); def(c, "fromHex", &u8_fromhex, 1); def(p, "toBase64", &u8_tob64, 0); def(p, "toHex", &u8_tohex, 0); def(p, "setFromBase64", &u8_setb64, 1); def(p, "setFromHex", &u8_sethex, 1);
+  p = DataViewProto = newplain(); mkctor("DataView", &dv_ctor, 1, p); tag(p, "DataView"); defget(p, "buffer", &dv_buffer); defget(p, "byteLength", &dv_bytelen); defget(p, "byteOffset", &dv_byteoff);
+  dvdef(p, "Int8", TA_I8); dvdef(p, "Uint8", TA_U8); dvdef(p, "Int16", TA_I16); dvdef(p, "Uint16", TA_U16); dvdef(p, "Int32", TA_I32); dvdef(p, "Uint32", TA_U32); dvdef(p, "BigInt64", TA_BI); dvdef(p, "BigUint64", TA_BU); dvdef(p, "Float16", TA_F16); dvdef(p, "Float32", TA_F32); dvdef(p, "Float64", TA_F64);
+  o = newplain(); addprop(globalobj, "Atomics", o, 5); tag(o, "Atomics");
+  def(o, "add", &at_add, 3); def(o, "and", &at_and, 3); def(o, "compareExchange", &at_cmpxchg, 4); def(o, "exchange", &at_exchange, 3); def(o, "isLockFree", &at_lockfree, 1); def(o, "load", &at_load, 2); def(o, "notify", &at_notify, 3); def(o, "or", &at_or, 3);
+  def(o, "pause", &at_pause, 0); def(o, "store", &at_store, 3); def(o, "sub", &at_sub, 3); def(o, "wait", &at_wait, 4); def(o, "xor", &at_xor, 3);
+}

@@ -1,0 +1,461 @@
+// Array and array iterators. The *core functions are shared with typed arrays.
+var arrtostring, joinstack;
+
+fn callcheck(f) { if (!callable(f)) notcallable(f); }
+fn arrcreate(n) { if (n > 4294967295) rangeerr("Invalid array length"); return newarray(n); }
+fn arrspecies(o, n) {
+  var c;
+  if (!isarray(o)) return arrcreate(n);
+  c = get(o, "constructor");
+  if (isobj(c)) { c = get(c, SYM_SPECIES); if (c == NULL) c = UNDEF; }
+  if (c == UNDEF || c == ArrayCtor) return arrcreate(n);
+  if (!isctor(c)) typeerr("object.constructor[Symbol.species] is not a constructor");
+  return new1(c, mknum(n));
+}
+fn speciesctor(o, dflt) {
+  var c = get(o, "constructor");
+  if (c == UNDEF) return dflt;
+  if (!isobj(c)) typeerr("The .constructor property is not an object");
+  c = get(c, SYM_SPECIES);
+  if (nullish(c)) return dflt;
+  if (!isctor(c)) typeerr("object.constructor[Symbol.species] is not a constructor");
+  return c;
+}
+fn setlen(o, n) { if (ty(o) == T_ARRAY) if (o.oflags % 2 == 0 && !o.d2) { setarrlen2(o, n); return 0; } put(o, "length", mknum(n)); }
+fn setarrlen2(o, n) { if (n > 4294967295) rangeerr("Invalid array length"); if (!setarrlen(o, n)) typeerr("Cannot delete property of array"); }
+fn delthrow(o, k) { if (!delete(o, k)) typeerr(concat("Cannot delete property '", concat(keystr(k), "'"))); }
+// an array whose elements can be moved directly: dense, extensible, no holes in from..to
+fn densearr(o, n) {
+  var p, e;
+  if (ty(o) != T_ARRAY) return 0;
+  if (!o.d0 || o.oflags || o.d2 || o.d1 != n) return 0;
+  if (n > acap(o.d0)) return 0;
+  e = o.d0 + 2 + n;
+  for (p = o.d0 + 2; p < e; p++) if (!p[0]) return 0;
+  return 1;
+}
+fn a_ctor(this, n, a) {
+  var o, i;
+  if (n == 1) if (isnum(a[0])) {
+    if (!isint(a[0]) || a[0] < 0 || a[0] > 8589934591) rangeerr("Invalid array length");
+    o = arrcreate(intval(a[0]));
+  } else o = arrfrom(a, 1);
+  else o = arrfrom(a, n);
+  o.proto = protofrom(NT == UNDEF ? CALLEE : NT, ArrayProto);
+  return o;
+}
+fn a_isarray(this, n, a) { return mkbool(isarray(a[0])); }
+fn a_of(this, n, a) {
+  var o, i;
+  o = isctor(this) ? new1(this, mkint(n)) : newarray(n);
+  for (i = 0; i < n; i++) createdatathrow(o, mkint(i), a[i]);
+  put(o, "length", mkint(n));
+  return o;
+}
+fn a_from(this, n, a) {
+  var f = a[1], o, it, p, v, i = 0, len, src2;
+  if (f != UNDEF) callcheck(f);
+  it = get(a[0], SYM_ITERATOR);
+  if (!nullish(it)) {
+    if (!callable(it)) notcallable(it);
+    if (isctor(this) && this != ArrayCtor) { sp[0] = this; sp[1] = UNDEF; sp += 2; o = construct(0, this); } else o = newarray(0);
+    p = sp; sp += 3; p[2] = FALSE;
+    if (it == arrvalues && plainiter(a[0])) { p[0] = a[0]; p[1] = 1; }
+    else { v = call0(it, a[0]); if (!isobj(v)) typeerr("Result of the Symbol.iterator method is not an object"); p[0] = v; p[1] = UNDEF; p[1] = get(v, "next"); }
+    while (1) {
+      v = iterstep(p);
+      if (!v) break;
+      try { if (f != UNDEF) v = call2(f, a[2], v, mkint(i)); createdatathrow(o, ikey(i), v); } catch (e) { iterclosequiet(p); throw e; }
+      i++;
+    }
+    sp = p;
+    put(o, "length", mkint(i));
+    return o;
+  }
+  src2 = toobject(a[0]); len = lengthof(src2);
+  o = isctor(this) && this != ArrayCtor ? new1(this, mknum(len)) : arrcreate(len);
+  for (i = 0; i < len; i++) {
+    v = get(src2, ikey(i));
+    if (f != UNDEF) v = call2(f, a[2], v, mkint(i));
+    createdatathrow(o, ikey(i), v);
+  }
+  put(o, "length", mknum(len));
+  return o;
+}
+fn ap_at(this, n, a) { var o = toobject(this), len = lengthof(o), i = toint(a[0]); if (i < 0) i += len; return i < 0 || i >= len ? UNDEF : get(o, ikey(i)); }
+fn spreadable(v) { var s; if (!isobj(v)) return 0; s = get(v, SYM_ISCONCATSPREADABLE); return s != UNDEF ? truthy(s) : isarray(v); }
+fn ap_concat(this, n, a) {
+  var o = toobject(this), r = arrspecies(o, 0), k = 0, i, j, e = o, len;
+  for (i = -1; i < n; i++) {
+    if (i >= 0) e = a[i];
+    if (spreadable(e)) {
+      len = lengthof(e);
+      if (k + len > MAXSAFE - 1) typeerr("Array length exceeds the supported maximum");
+      if (ty(e) == T_ARRAY) if (!e.d0) { concatsparse(r, e, k); k += len; continue; }
+      for (j = 0; j < len; j++) if (hasprop(e, ikey(j))) createdatathrow(r, ikey(k + j), get(e, ikey(j)));
+      k += len;
+    } else {
+      if (k >= MAXSAFE - 1) typeerr("Array length exceeds the supported maximum");
+      createdatathrow(r, ikey(k), e); k++;
+    }
+  }
+  put(r, "length", mknum(k));
+  return r;
+}
+fn concatsparse(r, e, k) {
+  var ks = ownkeys(e, 1), i, x;
+  for (i = 0; i < ks.llen; i++) { x = at(ks, i); if (isint(x)) createdatathrow(r, ikey(k + intval(x)), get(e, x)); }
+}
+fn copywithin(o, len, a) {
+  var to = relindex(a[0], len, 0), from = relindex(a[1], len, 0), fin = relindex(a[2], len, len), c = fin - from, d = 1;
+  if (len - to < c) c = len - to;
+  if (from < to && to < from + c) { d = -1; from += c - 1; to += c - 1; }
+  for (; c > 0; c -= 1) {
+    if (hasprop(o, ikey(from))) put(o, ikey(to), get(o, ikey(from))); else delthrow(o, ikey(to));
+    from += d; to += d;
+  }
+  return o;
+}
+fn ap_copywithin(this, n, a) { var o = toobject(this); return copywithin(o, lengthof(o), a); }
+fn ap_fill(this, n, a) {
+  var o = toobject(this), len = lengthof(o), i = relindex(a[1], len, 0), e = relindex(a[2], len, len);
+  for (; i < e; i++) put(o, ikey(i), a[0]);
+  return o;
+}
+// mode: 0 forEach, 1 some, 2 every
+fn eachcore(o, len, a, mode) {
+  var i, v, f = a[0];
+  callcheck(f);
+  for (i = 0; i < len; i++) {
+    if (ty(o) == T_ARRAY && o.d0 && i < acap(o.d0) && o.d0[i + 2]) v = o.d0[i + 2];
+    else { if (!hasprop(o, ikey(i))) continue; v = get(o, ikey(i)); }
+    v = call3(f, a[1], v, ikey2(i), o);
+    if (mode) if (truthy(v) == (mode == 1)) return mkbool(mode == 1);
+  }
+  return mode ? mkbool(mode == 2) : UNDEF;
+}
+fn ikey2(i) { return mknum(i); }
+fn ap_foreach(this, n, a) { var o = toobject(this); return eachcore(o, lengthof(o), a, 0); }
+fn ap_some(this, n, a) { var o = toobject(this); return eachcore(o, lengthof(o), a, 1); }
+fn ap_every(this, n, a) { var o = toobject(this); return eachcore(o, lengthof(o), a, 2); }
+fn ap_map(this, n, a) {
+  var o = toobject(this), len = lengthof(o), r, i, v;
+  callcheck(a[0]);
+  r = arrspecies(o, len);
+  for (i = 0; i < len; i++) if (hasprop(o, ikey(i))) { v = call3(a[0], a[1], get(o, ikey(i)), mknum(i), o); createdatathrow(r, ikey(i), v); }
+  return r;
+}
+fn ap_filter(this, n, a) {
+  var o = toobject(this), len = lengthof(o), r, i, v, k = 0;
+  callcheck(a[0]);
+  r = arrspecies(o, 0);
+  for (i = 0; i < len; i++) if (hasprop(o, ikey(i))) { v = get(o, ikey(i)); if (truthy(call3(a[0], a[1], v, mknum(i), o))) { createdatathrow(r, ikey(k), v); k++; } }
+  return r;
+}
+// mode: 0 find, 1 findIndex, +2 from the end
+fn findcore(o, len, a, mode) {
+  var i, v, d = mode > 1 ? -1 : 1;
+  callcheck(a[0]);
+  for (i = d > 0 ? 0 : len - 1; d > 0 ? i < len : i >= 0; i += d) {
+    v = get(o, ikey(i));
+    if (truthy(call3(a[0], a[1], v, mknum(i), o))) return mode % 2 ? mknum(i) : v;
+  }
+  return mode % 2 ? -1 : UNDEF;
+}
+fn ap_find(this, n, a) { var o = toobject(this); return findcore(o, lengthof(o), a, 0); }
+fn ap_findindex(this, n, a) { var o = toobject(this); return findcore(o, lengthof(o), a, 1); }
+fn ap_findlast(this, n, a) { var o = toobject(this); return findcore(o, lengthof(o), a, 2); }
+fn ap_findlastindex(this, n, a) { var o = toobject(this); return findcore(o, lengthof(o), a, 3); }
+fn reducecore(o, len, n, a, right) {
+  var i = right ? len - 1 : 0, d = right ? -1 : 1, acc = 0, c;
+  callcheck(a[0]);
+  if (n > 1) acc = a[1];
+  else {
+    for (c = len; c > 0; c -= 1) { if (hasprop(o, ikey(i))) { acc = get(o, ikey(i)); i += d; break; } i += d; }
+    if (!acc) typeerr("Reduce of empty array with no initial value");
+  }
+  for (; i >= 0 && i < len; i += d) if (hasprop(o, ikey(i))) acc = call4(a[0], UNDEF, acc, get(o, ikey(i)), mknum(i), o);
+  return acc;
+}
+fn ap_reduce(this, n, a) { var o = toobject(this); return reducecore(o, lengthof(o), n, a, 0); }
+fn ap_reduceright(this, n, a) { var o = toobject(this); return reducecore(o, lengthof(o), n, a, 1); }
+fn samezero(a, b) { if (a == NZERO) a = 1; if (b == NZERO) b = 1; return sametest(a, b); }
+// mode: 0 indexOf, 1 includes
+fn indexcore(o, len, a, mode) {
+  var i, v, k;
+  if (len == 0) return mode ? FALSE : -1;
+  i = toint(a[1]);
+  if (i < 0) { i += len; if (i < 0) i = 0; }
+  for (; i < len; i++) {
+    k = ikey(i);
+    if (mode) { if (samezero(get(o, k), a[0])) return TRUE; }
+    else if (hasprop(o, k)) if (stricteq(get(o, k), a[0])) return mknum(i);
+  }
+  return mode ? FALSE : -1;
+}
+fn ap_indexof(this, n, a) { var o = toobject(this); return indexcore(o, lengthof(o), a, 0); }
+fn ap_includes(this, n, a) { var o = toobject(this); return indexcore(o, lengthof(o), a, 1); }
+fn lastindexcore(o, len, n, a) {
+  var i, k;
+  if (len == 0) return -1;
+  i = n > 1 ? toint(a[1]) : len - 1;
+  if (i < 0) i += len; else if (i > len - 1) i = len - 1;
+  for (; i >= 0; i -= 1) { k = ikey(i); if (hasprop(o, k)) if (stricteq(get(o, k), a[0])) return mknum(i); }
+  return -1;
+}
+fn ap_lastindexof(this, n, a) { var o = toobject(this); return lastindexcore(o, lengthof(o), n, a); }
+fn joincore(o, len, sep, locale) {
+  var b, i, v, depth = joinstack.llen;
+  for (i = 0; i < depth; i++) if (at(joinstack, i) == o) return "";
+  if (sep.slen * len > 536870888) rangeerr("Invalid string length");
+  push(joinstack, o);
+  b = list();
+  try {
+    for (i = 0; i < len; i++) {
+      if (i) if (sep.slen) bufs(b, sep);
+      v = get(o, ikey(i));
+      if (nullish(v)) continue;
+      if (locale) v = call0(get(v, "toLocaleString"), v);
+      bufs(b, tostring(v));
+    }
+  } catch (e) { joinstack.llen = depth; throw e; }
+  joinstack.llen = depth;
+  return bufstr(b);
+}
+fn ap_join(this, n, a) { var o = toobject(this), len = lengthof(o); return joincore(o, len, a[0] == UNDEF ? "," : tostring(a[0]), 0); }
+fn ap_tolocale(this, n, a) { var o = toobject(this); return joincore(o, lengthof(o), ",", 1); }
+fn ap_tostring(this, n, a) {
+  var o = toobject(this), f = get(o, "join");
+  if (callable(f)) return call0(f, o);
+  return op_tostring(o, 0, a);
+}
+fn ap_pop(this, n, a) {
+  var o = toobject(this), len = lengthof(o), v;
+  if (len == 0) { put(o, "length", 1); return UNDEF; }
+  if (ty(o) == T_ARRAY) if (o.d0 && !o.oflags && !o.d2 && len <= acap(o.d0)) if (o.d0[len + 1]) { v = o.d0[len + 1]; o.d0[len + 1] = 0; o.d1 = len - 1; return v; }
+  v = get(o, ikey(len - 1)); delthrow(o, ikey(len - 1)); put(o, "length", mknum(len - 1));
+  return v;
+}
+fn ap_push(this, n, a) {
+  var o = toobject(this), len, i;
+  if (ty(o) == T_ARRAY) if (o.d0 && !o.oflags && !o.d2 && o.d1 + n < 4294967295 && ArrayProto.np < 60) {
+    for (i = 0; i < n; i++) arrput(o, o.d1, a[i]);
+    return mkint(o.d1);
+  }
+  len = lengthof(o);
+  if (len + n > MAXSAFE - 1) typeerr("Pushing elements past the maximum array length");
+  for (i = 0; i < n; i++) put(o, ikey(len + i), a[i]);
+  put(o, "length", mknum(len + n));
+  return mknum(len + n);
+}
+fn ap_reverse(this, n, a) {
+  var o = toobject(this), len = lengthof(o), i, j, x, y, hx, hy;
+  for (i = 0; i < len / 2; i++) {
+    j = len - 1 - i; x = y = 0;
+    hx = hasprop(o, ikey(i)); if (hx) x = get(o, ikey(i));
+    hy = hasprop(o, ikey(j)); if (hy) y = get(o, ikey(j));
+    if (hy) { put(o, ikey(i), y); if (hx) put(o, ikey(j), x); else delthrow(o, ikey(j)); }
+    else if (hx) { delthrow(o, ikey(i)); put(o, ikey(j), x); }
+  }
+  return o;
+}
+fn moverange(o, from, to, c) {
+  // move c elements, holes included
+  var d = 1;
+  if (from < to) { d = -1; from += c - 1; to += c - 1; }
+  for (; c > 0; c -= 1) {
+    if (hasprop(o, ikey(from))) put(o, ikey(to), get(o, ikey(from))); else delthrow(o, ikey(to));
+    from += d; to += d;
+  }
+}
+fn ap_shift(this, n, a) {
+  var o = toobject(this), len = lengthof(o), v, p;
+  if (len == 0) { put(o, "length", 1); return UNDEF; }
+  if (densearr(o, len)) { p = o.d0 + 2; v = p[0]; copychars(p, p + 1, len - 1); p[len - 1] = 0; o.d1 = len - 1; return v; }
+  v = get(o, 1);
+  moverange(o, 1, 0, len - 1);
+  delthrow(o, ikey(len - 1)); put(o, "length", mknum(len - 1));
+  return v;
+}
+fn ap_unshift(this, n, a) {
+  var o = toobject(this), len = lengthof(o), i, p;
+  if (n) {
+    if (len + n > MAXSAFE - 1) typeerr("Array length exceeds the supported maximum");
+    if (densearr(o, len)) {
+      if (growelems(o, len + n - 1)) { p = o.d0 + 2; for (i = len - 1; i >= 0; i -= 1) p[i + n] = p[i]; copychars(p, a, n); o.d1 = len + n; return mkint(len + n); }
+    }
+    moverange(o, 0, n, len);
+    for (i = 0; i < n; i++) put(o, ikey(i), a[i]);
+  }
+  put(o, "length", mknum(len + n));
+  return mknum(len + n);
+}
+fn ap_slice(this, n, a) {
+  var o = toobject(this), len = lengthof(o), i = relindex(a[0], len, 0), e = relindex(a[1], len, len), r, k = 0;
+  r = arrspecies(o, e > i ? e - i : 0);
+  if (ty(r) == T_ARRAY) if (r.np == 0 && r.d0 && densearr(o, len) && e - i < 1000000 && r.oflags == 0) { if (e > i) { if (growelems(r, e - i)) { copychars(r.d0 + 2, o.d0 + 2 + i, e - i); r.d1 = e - i; return r; } } }
+  for (; i < e; i++) { if (hasprop(o, ikey(i))) createdatathrow(r, ikey(k), get(o, ikey(i))); k++; }
+  put(r, "length", mknum(k));
+  return r;
+}
+fn ap_splice(this, n, a) {
+  var o = toobject(this), len = lengthof(o), st = relindex(a[0], len, 0), del, r, i, ins = n > 2 ? n - 2 : 0;
+  if (n == 0) del = 0; else if (n == 1) del = len - st; else { del = toint(a[1]); del = del < 0 ? 0 : del > len - st ? len - st : del; }
+  if (len + ins - del > MAXSAFE - 1) typeerr("Array length exceeds the supported maximum");
+  r = arrspecies(o, del);
+  for (i = 0; i < del; i++) if (hasprop(o, ikey(st + i))) createdatathrow(r, ikey(i), get(o, ikey(st + i)));
+  put(r, "length", mknum(del));
+  if (ins != del) {
+    moverange(o, st + del, st + ins, len - st - del);
+    for (i = len; i > len - del + ins; i -= 1) delthrow(o, ikey(i - 1));
+  }
+  for (i = 0; i < ins; i++) put(o, ikey(st + i), a[i + 2]);
+  put(o, "length", mknum(len - del + ins));
+  return r;
+}
+fn cmpvals(f, x, y) {
+  var v;
+  if (f) { v = tonumber(call2(f, UNDEF, x, y)); if (isint(v)) return v < 0 ? -1 : v > 1; return v == NAN || v == NZERO ? 0 : isneg(v) ? -1 : 1; }
+  if (isint(x) && isint(y)) if (x > 0 && y > 0) if (x < 20 && y < 20) return x < y ? -1 : x > y;
+  x = tostring(x);
+  return strcmp(x, tostring(y));
+}
+// stable merge sort of the n cells at v + 2; numeric: compare as numbers (typed arrays)
+fn sortvec(v, n, f, numeric) {
+  var w = alloc(T_VEC, even(n + 2)), run2 = 1, i, j, k, m, e, x, y, c;
+  // insertion sort in blocks of 8
+  for (i = 0; i < n; i += 8) {
+    e = i + 8 < n ? i + 8 : n;
+    for (j = i + 1; j < e; j++) {
+      x = v[j + 2];
+      for (k = j - 1; k >= i; k -= 1) { c = numeric && !f ? numorder(v[k + 2], x) : cmpvals(f, v[k + 2], x); if (c <= 0) break; v[k + 3] = v[k + 2]; }
+      v[k + 3] = x;
+    }
+  }
+  run2 = 8;
+  while (run2 < n) {
+    for (i = 0; i < n; i += 2 * run2) {
+      m = i + run2 < n ? i + run2 : n; e = i + 2 * run2 < n ? i + 2 * run2 : n;
+      j = i; k = m; x = i;
+      while (j < m && k < e) {
+        c = numeric && !f ? numorder(v[j + 2], v[k + 2]) : cmpvals(f, v[j + 2], v[k + 2]);
+        if (c <= 0) { w[x + 2] = v[j + 2]; j++; } else { w[x + 2] = v[k + 2]; k++; }
+        x++;
+      }
+      while (j < m) { w[x + 2] = v[j + 2]; j++; x++; }
+      while (k < e) { w[x + 2] = v[k + 2]; k++; x++; }
+    }
+    c = v; v = w; w = c;
+    run2 *= 2;
+  }
+  return v;
+}
+fn numorder(x, y) {
+  // -0 before +0, NaN last
+  if (isint(x) && isint(y)) return x < y ? -1 : x > y;
+  if (ty2(x) == T_BIGINT) return x.bigv < y.bigv ? -1 : x.bigv > y.bigv;
+  if (x == NAN) return y == NAN ? 0 : 1;
+  if (y == NAN) return -1;
+  if (x == NZERO && y == 1) return -1;
+  if (x == 1 && y == NZERO) return 1;
+  return numcmp(x, y);
+}
+fn sortlist(l, f) {
+  // undefined goes to the end
+  var i, k = 0, u = 0, v = l.lvec;
+  for (i = 0; i < l.llen; i++) if (v[i + 2] == UNDEF) u++; else { v[k + 2] = v[i + 2]; k++; }
+  for (i = 0; i < u; i++) v[k + i + 2] = UNDEF;
+  l.lvec = 0;
+  v = sortvec(v, k, f, 0);
+  for (i = 0; i < u; i++) v[k + i + 2] = UNDEF;
+  l.lvec = v;
+  return l;
+}
+fn ap_sort(this, n, a) {
+  var o, len, l = list(), i;
+  if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
+  o = toobject(this); len = lengthof(o);
+  for (i = 0; i < len; i++) if (hasprop(o, ikey(i))) push(l, get(o, ikey(i)));
+  sortlist(l, a[0] == UNDEF ? 0 : a[0]);
+  for (i = 0; i < l.llen; i++) put(o, ikey(i), at(l, i));
+  for (; i < len; i++) if (hasprop(o, ikey(i))) delthrow(o, ikey(i));
+  return o;
+}
+fn flatten(r, o, len, k, depth, f, t) {
+  var i, v;
+  stackcheck();
+  for (i = 0; i < len; i++) if (hasprop(o, ikey(i))) {
+    v = get(o, ikey(i));
+    if (f) v = call3(f, t, v, mknum(i), o);
+    if (depth > 0 && isarray(v)) k = flatten(r, v, lengthof(v), k, depth - 1, 0, 0);
+    else { createdatathrow(r, ikey(k), v); k++; }
+  }
+  return k;
+}
+fn ap_flat(this, n, a) { var o = toobject(this), len = lengthof(o), d = a[0] == UNDEF ? 1 : toint(a[0]), r = arrspecies(o, 0); flatten(r, o, len, 0, d, 0, 0); return r; }
+fn ap_flatmap(this, n, a) { var o = toobject(this), len = lengthof(o), r; callcheck(a[0]); r = arrspecies(o, 0); flatten(r, o, len, 0, 1, a[0], a[1]); return r; }
+fn ap_toreversed(this, n, a) { var o = toobject(this), len = lengthof(o), r = arrcreate(len), i; for (i = 0; i < len; i++) arrput(r, i, get(o, ikey(len - 1 - i))); return r; }
+fn ap_tosorted(this, n, a) {
+  var o, len, l = list(), i;
+  if (a[0] != UNDEF) if (!callable(a[0])) typeerr("The comparison function must be either a function or undefined");
+  o = toobject(this); len = lengthof(o);
+  if (len > 4294967295) rangeerr("Invalid array length");
+  for (i = 0; i < len; i++) push(l, get(o, ikey(i)));
+  return arrfromlist(sortlist(l, a[0] == UNDEF ? 0 : a[0]));
+}
+fn ap_tospliced(this, n, a) {
+  var o = toobject(this), len = lengthof(o), st = relindex(a[0], len, 0), del, i, l = list(), ins = n > 2 ? n - 2 : 0;
+  if (n == 0) del = 0; else if (n == 1) del = len - st; else { del = toint(a[1]); del = del < 0 ? 0 : del > len - st ? len - st : del; }
+  if (len + ins - del > MAXSAFE - 1) typeerr("Array length exceeds the supported maximum");
+  if (len + ins - del > 4294967295) rangeerr("Invalid array length");
+  for (i = 0; i < st; i++) push(l, get(o, ikey(i)));
+  for (i = 0; i < ins; i++) push(l, a[i + 2]);
+  for (i = st + del; i < len; i++) push(l, get(o, ikey(i)));
+  return arrfromlist(l);
+}
+fn ap_with(this, n, a) {
+  var o = toobject(this), len = lengthof(o), k = toint(a[0]), r, i;
+  if (k < 0) k += len;
+  if (k < 0 || k >= len) rangeerr("Invalid index");
+  r = arrcreate(len);
+  for (i = 0; i < len; i++) arrput(r, i, i == k ? a[1] : get(o, ikey(i)));
+  return r;
+}
+// ---- iterator objects: d0 source, d1 position, d2 kind (0 keys, 1 values, 2 entries), d3 class ----
+enum { IT_ARRAY, IT_STRING, IT_MAP, IT_SET, IT_REGEX, IT_HELPER, IT_WRAP }
+fn newiter(src, kind, cls, pr) { var i = newobj(T_ITER, pr, 14); i.d0 = src; i.d2 = kind; i.d3 = cls; return i; }
+fn needgiter(v, cls) { if (ty0(v) == T_ITER) if (v.d3 == cls) return v; typeerr("next method called on incompatible receiver"); }
+fn ap_keys(this, n, a) { return newiter(toobject(this), 0, IT_ARRAY, ArrayIteratorProto); }
+fn ap_values(this, n, a) { return newiter(toobject(this), 1, IT_ARRAY, ArrayIteratorProto); }
+fn ap_entries(this, n, a) { return newiter(toobject(this), 2, IT_ARRAY, ArrayIteratorProto); }
+fn ai_next(this, n, a) {
+  var o, i, len;
+  needgiter(this, IT_ARRAY);
+  o = this.d0;
+  if (!o) return iterresult(UNDEF, 1);
+  if (ty(o) == T_TYPED) { tacheck(o); len = talen(o); } else len = lengthof(o);
+  i = this.d1;
+  if (i >= len) { this.d0 = 0; return iterresult(UNDEF, 1); }
+  this.d1 = i + 1;
+  if (this.d2 == 0) return iterresult(mknum(i), 0);
+  o = get(o, ikey(i));
+  return iterresult(this.d2 == 1 ? o : pairarr(mknum(i), o), 0);
+}
+fn defspecies(c) { addprop(c, SYM_SPECIES, mkpair(mknative(&retthis, "get [Symbol.species]", 0), UNDEF), F_ACC + F_C); }
+fn initarray() {
+  var p = ArrayProto, c = mkctor("Array", &a_ctor, 1, p), u, ks;
+  ArrayCtor = c; joinstack = list();
+  def(c, "isArray", &a_isarray, 1); def(c, "from", &a_from, 1); def(c, "of", &a_of, 0); defspecies(c);
+  def(p, "at", &ap_at, 1); def(p, "concat", &ap_concat, 1); def(p, "copyWithin", &ap_copywithin, 2); def(p, "fill", &ap_fill, 1); def(p, "find", &ap_find, 1); def(p, "findIndex", &ap_findindex, 1);
+  def(p, "findLast", &ap_findlast, 1); def(p, "findLastIndex", &ap_findlastindex, 1); def(p, "lastIndexOf", &ap_lastindexof, 1); def(p, "pop", &ap_pop, 0); def(p, "push", &ap_push, 1); def(p, "reverse", &ap_reverse, 0);
+  def(p, "shift", &ap_shift, 0); def(p, "unshift", &ap_unshift, 1); def(p, "slice", &ap_slice, 2); def(p, "sort", &ap_sort, 1); def(p, "splice", &ap_splice, 2); def(p, "includes", &ap_includes, 1); def(p, "indexOf", &ap_indexof, 1);
+  def(p, "join", &ap_join, 1); def(p, "keys", &ap_keys, 0); def(p, "entries", &ap_entries, 0); arrvalues = def(p, "values", &ap_values, 0); def(p, "forEach", &ap_foreach, 1); def(p, "filter", &ap_filter, 1);
+  def(p, "flat", &ap_flat, 0); def(p, "flatMap", &ap_flatmap, 1); def(p, "map", &ap_map, 1); def(p, "every", &ap_every, 1); def(p, "some", &ap_some, 1); def(p, "reduce", &ap_reduce, 1); def(p, "reduceRight", &ap_reduceright, 1);
+  def(p, "toReversed", &ap_toreversed, 0); def(p, "toSorted", &ap_tosorted, 1); def(p, "toSpliced", &ap_tospliced, 2); def(p, "toLocaleString", &ap_tolocale, 0); arrtostring = def(p, "toString", &ap_tostring, 0); def(p, "with", &ap_with, 2);
+  addprop(p, SYM_ITERATOR, arrvalues, 5);
+  u = newtable();
+  tput(u, "at", TRUE); tput(u, "copyWithin", TRUE); tput(u, "entries", TRUE); tput(u, "fill", TRUE); tput(u, "find", TRUE); tput(u, "findIndex", TRUE); tput(u, "findLast", TRUE); tput(u, "findLastIndex", TRUE);
+  tput(u, "flat", TRUE); tput(u, "flatMap", TRUE); tput(u, "includes", TRUE); tput(u, "keys", TRUE); tput(u, "toReversed", TRUE); tput(u, "toSorted", TRUE); tput(u, "toSpliced", TRUE); tput(u, "values", TRUE);
+  addprop(p, SYM_UNSCOPABLES, u, F_C);
+  arritnext = def(ArrayIteratorProto, "next", &ai_next, 0); tag(ArrayIteratorProto, "Array Iterator");
+}

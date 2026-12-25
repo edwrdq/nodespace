@@ -1,0 +1,276 @@
+// Iterator: constructor, helpers, Iterator.from, concat, zip.
+// helper objects: T_ITER with d0 source, d1 state (0 fresh, 1 running, 2 finished), d2 kind, d3 IT_HELPER, d4 next, d5 function, d6 counter
+enum { IH_MAP, IH_FILTER, IH_TAKE, IH_DROP, IH_FLATMAP, IH_CONCAT, IH_ZIP }
+var IteratorCtor;
+fn it_ctor(this, n, a) { if (NT == UNDEF || NT == CALLEE) typeerr("Abstract class Iterator not directly constructable"); return newobj(T_OBJ, protofrom(NT, IteratorProto), 8); }
+fn needit(v) { if (!isobj(v)) typeerr("Iterator helper called on non-object"); }
+fn closeobj(o) { var f = get(o, "return"); if (nullish(f)) return 0; f = call0(f, o); if (!isobj(f)) typeerr("iterator.return() did not return an object"); }
+fn closequiet(o) { var s = sp; try { closeobj(o); } catch { sp = s; } }
+// next value of a plain iterator record, or 0 at the end
+fn stepit(o, nx) { var r = call0(nx, o); if (!isobj(r)) typeerr("Iterator result is not an object"); if (truthy(get(r, "done"))) return 0; return get(r, "value"); }
+fn mkhelper(this, kind, f) { var h = newiter(this, kind, IT_HELPER, IteratorHelperProto); h.d5 = f; h.d4 = get(this, "next"); return h; }
+fn fnarg(this, f) { needit(this); if (!callable(f)) { closequiet(this); notcallable(f); } }
+fn ip_map(this, n, a) { fnarg(this, a[0]); return mkhelper(this, IH_MAP, a[0]); }
+fn ip_filter(this, n, a) { fnarg(this, a[0]); return mkhelper(this, IH_FILTER, a[0]); }
+fn ip_flatmap(this, n, a) { fnarg(this, a[0]); return mkhelper(this, IH_FLATMAP, a[0]); }
+fn limitarg(this, v) {
+  var k, s = sp;
+  needit(this);
+  try { k = tonumber(v); } catch (e) { sp = s; closequiet(this); throw e; }
+  if (k == NAN) { closequiet(this); rangeerr(concat(tostring(v), " must be positive")); }
+  s = toint(k);
+  if (s < 0) { closequiet(this); rangeerr(concat(tostring(k), " must be positive")); }
+  return k == INF ? -1 : s;
+}
+fn ip_take(this, n, a) { var k = limitarg(this, a[0]), h = mkhelper(this, IH_TAKE, 0); h.d6 = k; return h; }
+fn ip_drop(this, n, a) { var k = limitarg(this, a[0]), h = mkhelper(this, IH_DROP, 0); h.d6 = k; return h; }
+fn helpernext(h) {
+  var v, r, s = sp, l;
+  switch (h.d2) {
+    case IH_MAP:
+      v = stepit(h.d0, h.d4); if (!v) return 0;
+      try { r = call2(h.d5, UNDEF, v, mknum(h.d6)); } catch (e) { sp = s; closequiet(h.d0); throw e; }
+      h.d6 += 1; return r;
+    case IH_FILTER:
+      while (1) {
+        v = stepit(h.d0, h.d4); if (!v) return 0;
+        try { r = truthy(call2(h.d5, UNDEF, v, mknum(h.d6))); } catch (e) { sp = s; closequiet(h.d0); throw e; }
+        h.d6 += 1; if (r) return v;
+      }
+    case IH_TAKE:
+      if (h.d6 == 0) { closeobj(h.d0); return 0; }
+      if (h.d6 > 0) h.d6 -= 1;
+      return stepit(h.d0, h.d4);
+    case IH_DROP: while (h.d6) { if (h.d6 > 0) h.d6 -= 1; if (!stepit(h.d0, h.d4)) return 0; } return stepit(h.d0, h.d4);
+    case IH_FLATMAP:
+      // d6: [counter, inner iterator, inner next]
+      l = h.d6; if (!l) { l = alloc(T_VEC, 6); h.d6 = l; }
+      while (1) {
+        if (!l[3]) {
+          v = stepit(h.d0, h.d4); if (!v) return 0;
+          try { r = call2(h.d5, UNDEF, v, mknum(l[2])); getflat(r, 0); } catch (e) { sp = s; closequiet(h.d0); throw e; }
+          l[3] = itobj; l[4] = itnext; l[2] = l[2] + 1;
+        }
+        try { v = stepit(l[3], l[4]); } catch (e) { sp = s; closequiet(h.d0); throw e; }
+        if (v) return v;
+        l[3] = 0;
+      }
+    case IH_CONCAT:
+      // d5: list of iterable, method; d6: [index, iterator, next]
+      l = h.d6;
+      while (1) {
+        if (!l[3]) {
+          if (l[2] >= h.d5.llen) return 0;
+          r = call0(at(h.d5, l[2] + 1), at(h.d5, l[2])); if (!isobj(r)) typeerr("iterator is not an object");
+          l[4] = get(r, "next"); l[3] = r; l[2] = l[2] + 2;
+        }
+        v = stepit(l[3], l[4]);
+        if (v) return v;
+        l[3] = 0;
+      }
+    default: return zipnext(h);
+  }
+}
+// GetIteratorFlattenable
+fn getflat(v, strings) {
+  var f, i;
+  if (!isobj(v)) if (!(strings && isstr(v))) typeerr(concat(describe(v), " is not an object"));
+  f = get(v, SYM_ITERATOR);
+  if (nullish(f)) i = v; else { callcheck(f); i = call0(f, v); }
+  if (!isobj(i)) typeerr("iterator is not an object");
+  itnext = get(i, "next"); itobj = i;
+}
+fn ih_next(this, n, a) {
+  var r, s = sp;
+  if (ty0(this) != T_ITER || this.d3 != IT_HELPER) typeerr("Iterator Helper.next called on incompatible receiver");
+  if (this.d1 == 1) typeerr("Generator is already running");
+  if (this.d1 == 2) return iterresult(UNDEF, 1);
+  this.d1 = 1;
+  try { r = helpernext(this); } catch (e) { sp = s; this.d1 = 2; throw e; }
+  this.d1 = r ? 3 : 2;
+  return iterresult(r ? r : UNDEF, !r);
+}
+fn ih_return(this, n, a) {
+  var st, k, s = sp;
+  if (ty0(this) != T_ITER || this.d3 != IT_HELPER) typeerr("Iterator Helper.return called on incompatible receiver");
+  st = this.d1; k = this.d2;
+  if (st == 1) typeerr("Generator is already running");
+  if (st == 2) return iterresult(UNDEF, 1);
+  this.d1 = 1;
+  try {
+    if (k == IH_CONCAT) { if (this.d6[3]) closeobj(this.d6[3]); }
+    else if (k == IH_ZIP) closeall(this.d5, 0);
+    else {
+      if (k == IH_FLATMAP && this.d6) if (this.d6[3]) { try { closeobj(this.d6[3]); } catch (e) { sp = s; closequiet(this.d0); throw e; } }
+      closeobj(this.d0);
+    }
+  } catch (e) { sp = s; this.d1 = 2; throw e; }
+  this.d1 = 2;
+  return iterresult(UNDEF, 1);
+}
+// mode: 0 forEach, 1 some, 2 every, 3 find, 4 toArray
+fn consume(this, a, mode) {
+  var nx, v, i = 0, l, r, s = sp;
+  if (mode == 4) needit(this); else fnarg(this, a[0]);
+  nx = get(this, "next");
+  if (mode == 4) l = list();
+  while (1) {
+    v = stepit(this, nx);
+    if (!v) return mode == 0 || mode == 3 ? UNDEF : mode == 4 ? arrfromlist(l) : mkbool(mode == 2);
+    if (mode == 4) { push(l, v); continue; }
+    try { r = truthy(call2(a[0], UNDEF, v, mknum(i))); } catch (e) { sp = s; closequiet(this); throw e; }
+    if (mode == 1 && r) { closeobj(this); return TRUE; }
+    if (mode == 2 && !r) { closeobj(this); return FALSE; }
+    if (mode == 3 && r) { closeobj(this); return v; }
+    i++;
+  }
+}
+fn ip_foreach(this, n, a) { return consume(this, a, 0); }
+fn ip_some(this, n, a) { return consume(this, a, 1); }
+fn ip_every(this, n, a) { return consume(this, a, 2); }
+fn ip_find(this, n, a) { return consume(this, a, 3); }
+fn ip_toarray(this, n, a) { return consume(this, a, 4); }
+fn ip_reduce(this, n, a) {
+  var nx, acc, i = 0, v, s = sp;
+  fnarg(this, a[0]); nx = get(this, "next");
+  if (n > 1) acc = a[1]; else { acc = stepit(this, nx); if (!acc) typeerr("Reduce of a done iterator with no initial value"); i = 1; }
+  while (1) {
+    v = stepit(this, nx); if (!v) return acc;
+    try { acc = call3(a[0], UNDEF, acc, v, mknum(i)); } catch (e) { sp = s; closequiet(this); throw e; }
+    i++;
+  }
+}
+fn it_from(this, n, a) {
+  var w, p;
+  getflat(a[0], 1);
+  p = itobj; w = itnext;
+  if (ordinst(p, IteratorCtor)) return p;
+  p = newiter(p, 0, IT_WRAP, WrapIteratorProto); p.d4 = w;
+  return p;
+}
+fn wi_next(this, n, a) { needgiter(this, IT_WRAP); return call0(this.d4, this.d0); }
+fn wi_return(this, n, a) { var f; needgiter(this, IT_WRAP); f = get(this.d0, "return"); if (nullish(f)) return iterresult(UNDEF, 1); return call0(f, this.d0); }
+fn it_concat(this, n, a) {
+  var l = list(), i, f, h;
+  for (i = 0; i < n; i++) { if (!isobj(a[i])) typeerr(concat(describe(a[i]), " is not an object")); f = get(a[i], SYM_ITERATOR); if (!callable(f)) typeerr(concat(describe(a[i]), " is not iterable")); push(l, a[i]); push(l, f); }
+  h = newiter(0, IH_CONCAT, IT_HELPER, IteratorHelperProto); h.d5 = l; h.d6 = alloc(T_VEC, 6);
+  return h;
+}
+// ---- zip: d5 = list of iterator, next, padding; d6 = [mode, keys] ----
+fn closeall(l, err) {
+  // close in reverse order; the first error wins
+  var i, s = sp;
+  for (i = l.llen - 3; i >= 0; i -= 3) if (at(l, i)) { try { closeobj(at(l, i)); } catch (e) { sp = s; if (!err) err = e; } l.lvec[i + 2] = 0; }
+  if (err) throw err;
+}
+fn zipnext(h) {
+  var l = h.d5, mode = h.d6[2], ks = h.d6[3], r = list(), i, v, s = sp, live = 0, o, j;
+  if (l.llen == 0) return 0;
+  for (i = 0; i < l.llen; i += 3) {
+    if (!at(l, i)) { push(r, at(l, i + 2)); continue; }
+    try { v = stepit(at(l, i), at(l, i + 1)); } catch (e) { sp = s; l.lvec[i + 2] = 0; closeall(l, e); }
+    if (!v) {
+      l.lvec[i + 2] = 0;
+      if (mode == 0) { closeall(l, 0); return 0; }
+      if (mode == 2) {
+        if (i) closeall(l, mkerror(TypeErrorProto, "Iterators do not have the same length"));
+        for (j = 3; j < l.llen; j += 3) {
+          try { v = stepit(at(l, j), at(l, j + 1)); } catch (e) { sp = s; l.lvec[j + 2] = 0; closeall(l, e); }
+          if (v) closeall(l, mkerror(TypeErrorProto, "Iterators do not have the same length"));
+          l.lvec[j + 2] = 0;
+        }
+        return 0;
+      }
+      push(r, at(l, i + 2));
+      for (j = 0; j < l.llen; j += 3) if (at(l, j)) live = 1;
+      if (!live) return 0;
+      live = 0;
+      continue;
+    }
+    push(r, v);
+  }
+  if (!ks) return arrfromlist(r);
+  o = newtable();
+  for (i = 0; i < ks.llen; i++) addprop(o, at(ks, i), at(r, i), 7);
+  return o;
+}
+fn zipopts(v) {
+  // returns the mode; the padding option is left in zippad
+  var m, o = v;
+  zippad = UNDEF;
+  if (v != UNDEF && !isobj(v)) typeerr("options must be an object");
+  if (v == UNDEF) return 0;
+  m = get(v, "mode");
+  if (m == UNDEF) return 0;
+  if (!isstr(m)) typeerr("mode must be a string");
+  m = streq(m, "shortest") ? 0 : streq(m, "longest") ? 1 : streq(m, "strict") ? 2 : 3;
+  if (m == 3) typeerr("mode must be 'shortest', 'longest' or 'strict'");
+  if (m == 1) { zippad = get(o, "padding"); if (zippad != UNDEF && !isobj(zippad)) typeerr("padding must be an object"); }
+  return m;
+}
+var zippad;
+fn ziphelper(l, mode, ks) { var h = newiter(0, IH_ZIP, IT_HELPER, IteratorHelperProto); h.d5 = l; h.d6 = alloc(T_VEC, 4); h.d6[2] = mode; h.d6[3] = ks; return h; }
+fn it_zip(this, n, a) {
+  var m, pad, l = list(), p, v, s = sp, i, q;
+  if (!isobj(a[0])) typeerr("iterables is not an object");
+  m = zipopts(a[1]); pad = zippad;
+  p = iteropen(a[0]);
+  while (1) {
+    try { v = iterstep(p); } catch (e) { sp = s; closeall(l, e); }
+    if (!v) break;
+    try { getflat(v, 0); } catch (e) { sp = p + 3; closelist2(l, p, e); }
+    push(l, itobj); push(l, itnext); push(l, UNDEF);
+  }
+  sp = p;
+  if (m == 1 && pad != UNDEF) {
+    try { q = iteropen(pad); } catch (e) { sp = s; closeall(l, e); }
+    v = 1;
+    for (i = 0; i < l.llen; i += 3) { if (v) { try { v = iterstep(q); } catch (e) { sp = s; closeall(l, e); } } if (v) l.lvec[i + 4] = v; }
+    if (v) { try { iterclose(q); } catch (e) { sp = s; closeall(l, e); } }
+    sp = q;
+  }
+  return ziphelper(l, m, 0);
+}
+fn closelist2(l, p, e) { var s = sp; try { closeall(l, e); } catch (x) { sp = s; iterclosequiet(p); throw x; } }
+fn it_zipkeyed(this, n, a) {
+  var m, pad, l = list(), ks, out = list(), i, d, v, s = sp;
+  if (!isobj(a[0])) typeerr("iterables is not an object");
+  m = zipopts(a[1]); pad = zippad;
+  ks = ownkeys(a[0], 3);
+  for (i = 0; i < ks.llen; i++) {
+    try {
+      d = getown(a[0], at(ks, i));
+      if (!d || d.dflags / 2 % 2 == 0) continue;
+      v = get(a[0], at(ks, i));
+      if (v == UNDEF) continue;
+      getflat(v, 0);
+    } catch (e) { sp = s; closeall(l, e); }
+    push(out, at(ks, i)); push(l, itobj); push(l, itnext); push(l, UNDEF);
+  }
+  if (m == 1 && pad != UNDEF) for (i = 0; i < out.llen; i++) { try { v = get(pad, at(out, i)); } catch (e) { sp = s; closeall(l, e); } l.lvec[i * 3 + 4] = v; }
+  return ziphelper(l, m, out);
+}
+// accessors that behave like data properties for ordinary receivers
+fn weirdset(this, k, v) {
+  needobj(this, "Iterator.prototype setter");
+  if (this == IteratorProto) typeerr("Cannot assign to this property of Iterator.prototype");
+  if (getown(this, k)) put(this, k, v); else createdatathrow(this, k, v);
+  return UNDEF;
+}
+fn ip_gettag(this, n, a) { return "Iterator"; }
+fn ip_settag(this, n, a) { return weirdset(this, SYM_TOSTRINGTAG, a[0]); }
+fn ip_getctor(this, n, a) { return IteratorCtor; }
+fn ip_setctor(this, n, a) { return weirdset(this, "constructor", a[0]); }
+fn ip_dispose(this, n, a) { var f = get(this, "return"); if (!nullish(f)) call0(f, this); return UNDEF; }
+fn inititer() {
+  var p = IteratorProto, c = mkctor("Iterator", &it_ctor, 0, 0);
+  IteratorCtor = c; addprop(c, "prototype", p, 0);
+  def(c, "from", &it_from, 1); def(c, "concat", &it_concat, 0); def(c, "zip", &it_zip, 1); def(c, "zipKeyed", &it_zipkeyed, 1);
+  defsym(p, SYM_ITERATOR, "[Symbol.iterator]", &retthis, 0); defsym(p, SYM_DISPOSE, "[Symbol.dispose]", &ip_dispose, 0);
+  def(p, "map", &ip_map, 1); def(p, "filter", &ip_filter, 1); def(p, "take", &ip_take, 1); def(p, "drop", &ip_drop, 1); def(p, "flatMap", &ip_flatmap, 1); def(p, "reduce", &ip_reduce, 1);
+  def(p, "toArray", &ip_toarray, 0); def(p, "forEach", &ip_foreach, 1); def(p, "some", &ip_some, 1); def(p, "every", &ip_every, 1); def(p, "find", &ip_find, 1);
+  addprop(p, SYM_TOSTRINGTAG, mkpair(mknative(&ip_gettag, "get [Symbol.toStringTag]", 0), mknative(&ip_settag, "set [Symbol.toStringTag]", 1)), F_ACC + F_C);
+  addprop(p, "constructor", mkpair(mknative(&ip_getctor, "get constructor", 0), mknative(&ip_setctor, "set constructor", 1)), F_ACC + F_C);
+  p = IteratorHelperProto = newobj(T_OBJ, IteratorProto, 8); def(p, "next", &ih_next, 0); def(p, "return", &ih_return, 0); tag(p, "Iterator Helper");
+  p = WrapIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(p, "next", &wi_next, 0); def(p, "return", &wi_return, 0);
+}

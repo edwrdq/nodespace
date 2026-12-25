@@ -40,17 +40,9 @@ fn setsource(s) {
 }
 macro isnl(c) = c == 10 || c == 13 || c == 0x2028 || c == 0x2029;
 fn idstart(c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '$' || c == '_' || (c >= 128 && uniid(c)); }
-fn idpart(c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '$' || c == '_' || (c >= 128 && (uniid(c) || c == 0x200C || c == 0x200D || c == 0xB7)); }
-// Approximation: every non-ASCII character that is not a space or common punctuation can be in a name.
-fn uniid(c) {
-  if (isspace(c)) return 0;
-  if (c < 0xC0) return c == 0xAA || c == 0xB5 || c == 0xBA;
-  if (c == 0xD7 || c == 0xF7) return 0;
-  if (c >= 0x2000 && c < 0x2070) return 0;
-  if (c >= 0x2190 && c < 0x2C00) return 0;
-  if (c == 0x2E2F || c == 0x180E || (c >= 0x3000 && c <= 0x3004)) return 0;
-  return 1;
-}
+fn idpart(c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '$' || c == '_' || (c >= 128 && (uniidpart(c) || c == 0x200C || c == 0x200D)); }
+// code point at the read position
+fn curcp() { var c = src[cur], d; if (c >= 0xD800) if (c < 0xDC00) { d = src[cur + 1]; if (d >= 0xDC00) if (d < 0xE000) return 65536 + (c - 0xD800) * 1024 + d - 0xDC00; } return c; }
 fn skipspace() {
   var c;
   tnl = 0;
@@ -83,11 +75,12 @@ fn next() {
   tpos = cur; tesc = 0; toct = 0;
   if (cur >= srclen) { tk = TK_EOF; tv = 0; tend = cur; return 0; }
   c = src[cur];
+  if (c >= 0xD800) c = curcp();
   if (idstart(c) || c == '\\') { tv = readident(); tk = TK_ID; }
   else if (isdigit(c) || (c == '.' && isdigit(src[cur + 1]))) readnumber();
   else if (c == '"' || c == '\'') readstring(c);
   else if (c == '`') { cur++; readtemplate(); }
-  else if (c == '#') { cur++; if (!idstart(src[cur]) && src[cur] != '\\') synerr("Invalid or unexpected token"); tv = atomize(concat("#", readident())); tk = TK_PRIV; }
+  else if (c == '#') { cur++; if (!idstart(curcp()) && src[cur] != '\\') synerr("Invalid or unexpected token"); tv = atomize(concat("#", readident())); tk = TK_PRIV; }
   else {
     tk = TK_P; tv = c; d = src[cur + 1]; e = src[cur + 2]; n = 1;
     switch (c) {
@@ -116,15 +109,15 @@ fn next() {
 fn readident() {
   var b = 0, s = cur, c;
   while (1) {
-    c = src[cur];
+    c = curcp();
     if (c == '\\') {
       if (!b) { b = list(); for (c = s; c < cur; c++) push(b, src[c]); }
       if (src[cur + 1] != 'u') synerr("Invalid Unicode escape sequence");
       cur += 2; tesc = 1;
       c = uniescape();
-      if (c < 0 || !(b.llen ? idpart(c) || c > 65535 : idstart(c) || c > 65535)) synerr("Invalid Unicode escape sequence");
+      if (c < 0 || !(b.llen ? idpart(c) : idstart(c))) synerr("Invalid Unicode escape sequence");
       pushcp(b, c);
-    } else if (idpart(c)) { if (b) push(b, c); cur++; }
+    } else if (idpart(c)) { if (b) pushcp(b, c); cur += c > 65535 ? 2 : 1; }
     else break;
   }
   if (b) b = bufstr(b);
@@ -186,7 +179,7 @@ fn readnumber() {
   tv = readdecimal(b.lvec + 2, b.lvec + 2 + b.llen);
   numtail();
 }
-fn numtail() { if (idstart(src[cur]) || isdigit(src[cur]) || src[cur] == '\\') synerr("Invalid or unexpected token"); }
+fn numtail() { if (idstart(curcp()) || isdigit(src[cur]) || src[cur] == '\\') synerr("Invalid or unexpected token"); }
 fn digitrun(b, r) {
   var c, last = 0;
   while (1) {

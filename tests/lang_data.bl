@@ -1,0 +1,4 @@
+data nums { 1, 2, 0xFFFFF, 4, 5 }
+data none { }
+array buf[10];
+fn main() { var e = nums(buf), i; putn(e - buf); putc(' '); for (i = 0; i < 5; i++) { putn(buf[i]); putc(' '); } putn(none(buf) - buf); putc('\n'); }

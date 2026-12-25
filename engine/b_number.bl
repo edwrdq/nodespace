@@ -1,0 +1,517 @@
+// Number, BigInt and Math.
+fn n_ctor(this, n, a) {
+  var v = 1, o;
+  if (n) { v = tonumeric(a[0]); if (ty0(v) == T_BIGINT) v = mknum(v.bigv); }
+  if (NT == UNDEF) return v;
+  o = newobj(T_NUMO, protofrom(NT, NumberProto), 8); o.d0 = v;
+  return o;
+}
+fn thisnum(v) { if (isint(v)) return v; if (ty(v) == T_FLOAT) return v; if (ty(v) == T_NUMO) return v.d0; typeerr("Number.prototype method requires that 'this' be a Number"); }
+macro isnum(v) = isint(v) || ty(v) == T_FLOAT;
+macro finite(v) = isint(v) || (ty(v) == T_FLOAT && v != NAN && v != INF && v != NINF);
+fn n_isfinite(this, n, a) { return mkbool(finite(a[0])); }
+fn n_isnan(this, n, a) { return mkbool(a[0] == NAN); }
+fn isintegral(v) { if (isint(v)) return 1; if (!finite(v)) return 0; return v == NZERO || v.fe >= 0; }
+fn n_isinteger(this, n, a) { return mkbool(isintegral(a[0])); }
+fn n_issafe(this, n, a) { var v = a[0]; return mkbool(v == NZERO || (isint(v) && v < VLIM && v > 2 - VLIM)); }
+fn np_valueof(this, n, a) { return thisnum(this); }
+fn np_tostring(this, n, a) {
+  var v = thisnum(this), r = a[0] == UNDEF ? 10 : toint(a[0]);
+  if (r < 2 || r > 36) rangeerr("toString() radix must be between 2 and 36");
+  if (r == 10 || isspecial(v)) return tostring(v);
+  if (isint(v)) return inttostr(intval(v), r);
+  return radixstr(v, r);
+}
+fn radixstr(v, r) {
+  // integer part, then as many digits as are needed to tell the value apart
+  var b = list(), m = v.fm, e = v.fe, ip, d, x, dl, k = 0, i;
+  if (m < 0) { push(b, '-'); m = 0 - m; }
+  if (e >= 0) { bufs(b, inttostr(m * p2(e), r)); return bufstr(b); }
+  d = p2(1 - e); m = m * 2; ip = m / d; m = m - ip * d;
+  dl = 1;
+  bufs(b, inttostr(ip, r));
+  if (m) {
+    push(b, '.');
+    while (1) {
+      m *= r; dl *= r;
+      x = m / d; m -= x * d;
+      push(b, digitch(x));
+      if (m < dl) break;
+      if (m + dl > d) {
+        // round up the digits written so far
+        i = b.llen - 1;
+        while (1) {
+          x = at(b, i);
+          if (x == '.') { i -= 1; continue; }
+          x = hexval(x) + 1;
+          if (x < r) { b.lvec[i + 2] = digitch(x); break; }
+          b.lvec[i + 2] = '0'; i -= 1;
+          if (i < 0) break;
+        }
+        break;
+      }
+    }
+    while (at(b, b.llen - 1) == '0') b.llen -= 1;
+    if (at(b, b.llen - 1) == '.') b.llen -= 1;
+  }
+  return bufstr(b);
+}
+// round |v| * 10^k half up to an integer
+fn scaled(v, k) {
+  var m, e, d;
+  if (isint(v)) { m = iabs(intval(v)); e = 0; } else { m = iabs(v.fm); e = v.fe; }
+  if (k >= 0) m *= ipow(10, k);
+  d = k < 0 ? ipow(10, 0 - k) : 1;
+  if (e >= 0) m *= p2(e); else d *= p2(0 - e);
+  return (m * 2 + d) / (d * 2);
+}
+fn np_tofixed(this, n, a) {
+  var v = thisnum(this), k = toint(a[0]), s, b, i;
+  if (k < 0 || k > 100) rangeerr("toFixed() digits argument must be between 0 and 100");
+  if (!isint(v)) { if (!finite(v)) return tostring(v); if (iabs(trunc(v)) >= p10(21)) return tostring(v); }
+  s = flat(inttostr(scaled(v, k), 10));
+  b = list();
+  if (isneg(v) && v != NZERO) push(b, '-');
+  if (k == 0) { bufs(b, s); return bufstr(b); }
+  for (i = s.slen; i <= k; i++) push(b, '0');
+  bufs(b, s);
+  s = bufstr(b);
+  i = s.slen - k;
+  return concat(substr(s, 0, i), concat(".", substr(s, i, s.slen)));
+}
+// decimal exponent of a non-zero finite number
+fn exp10(v) {
+  var m, e, k;
+  if (isint(v)) { m = iabs(intval(v)); e = 0; } else { m = iabs(v.fm); e = v.fe; }
+  k = fdiv((bitlen(m) + e - 1) * 30103, 100000) - 1;
+  while (1) { k++; if (k >= 0 ? e >= 0 ? m * p2(e) < ipow(10, k + 1) : m < ipow(10, k + 1) * p2(0 - e) : m * ipow(10, 0 - k - 1) < p2(0 - e)) return k; }
+}
+fn expform(b, s, e) {
+  // digits s as d.ddde+x
+  push(b, s[4]);
+  if (s.slen > 1) { push(b, '.'); bufs(b, substr(s, 1, s.slen)); }
+  push(b, 'e'); push(b, e < 0 ? '-' : '+'); bufs(b, inttostr(iabs(e), 10));
+}
+fn np_toexp(this, n, a) {
+  var v = thisnum(this), k = toint(a[0]), b = list(), e, s, i;
+  if (!finite(v)) return tostring(v);
+  if (k < 0 || k > 100) rangeerr("toExponential() argument must be between 0 and 100");
+  if (v == NZERO) v = 1;
+  if (v < 0 && isint(v) || isneg(v)) push(b, '-');
+  if (v == 1) { s = newstr(a[0] == UNDEF ? 1 : k + 1); for (i = 0; i < s.slen; i++) s[i + 4] = '0'; expform(b, s, 0); return bufstr(b); }
+  if (a[0] == UNDEF) {
+    if (isint(v)) { s = flat(inttostr(iabs(intval(v)), 10)); e = s.slen - 1; i = s.slen; while (i > 1 && s[i + 3] == '0') i -= 1; s = flat(substr(s, 0, i)); }
+    else { shortest(iabs(v.fm), v.fe); s = newstr(ndigs); for (i = 0; i < ndigs; i++) s[i + 4] = '0' + digs[i]; e = dexp - 1; }
+  } else {
+    e = exp10(v); s = flat(inttostr(scaled(v, k - e), 10));
+    if (s.slen > k + 1) { e++; s = flat(inttostr(scaled(v, k - e), 10)); }
+  }
+  expform(b, s, e);
+  return bufstr(b);
+}
+fn np_toprec(this, n, a) {
+  var v = thisnum(this), k, b = list(), e, s, i;
+  if (a[0] == UNDEF) return tostring(v);
+  k = toint(a[0]);
+  if (!finite(v)) return tostring(v);
+  if (k < 1 || k > 100) rangeerr("toPrecision() argument must be between 1 and 100");
+  if (isneg(v) && v != NZERO) push(b, '-');
+  if (v == 1 || v == NZERO) { s = newstr(k); for (i = 0; i < k; i++) s[i + 4] = '0'; e = 0; }
+  else { e = exp10(v); s = flat(inttostr(scaled(v, k - 1 - e), 10)); if (s.slen > k) { e++; s = flat(inttostr(scaled(v, k - 1 - e), 10)); } }
+  if (e < -6 || e >= k) { expform(b, s, e); return bufstr(b); }
+  if (e == k - 1) bufs(b, s);
+  else if (e >= 0) { bufs(b, substr(s, 0, e + 1)); push(b, '.'); bufs(b, substr(s, e + 1, s.slen)); }
+  else { push(b, '0'); push(b, '.'); for (i = -1; i > e; i -= 1) push(b, '0'); bufs(b, s); }
+  return bufstr(b);
+}
+fn groupdigits(s) {
+  // 1234567.891 -> 1,234,567.891
+  var b = list(), i, n, st = 0;
+  s = flat(s);
+  n = strfind(s, ".", 0); if (n < 0) n = s.slen;
+  if (s.slen) if (s[4] == '-') { push(b, '-'); st = 1; }
+  for (i = st; i < n; i++) { if (i > st && (n - i) % 3 == 0) push(b, ','); push(b, s[i + 4]); }
+  for (; i < s.slen; i++) push(b, s[i + 4]);
+  return bufstr(b);
+}
+fn np_tolocale(this, n, a) {
+  var v = thisnum(this), s;
+  if (!finite(v)) return v == NAN ? "NaN" : tostring(v);
+  if (isintegral(v)) return groupdigits(v == NZERO ? "-0" : inttostr(trunc(v), 10));
+  s = flat(np_tofixed(v, 1, threeptr()));
+  n = s.slen;
+  while (s[n + 3] == '0') n -= 1;
+  if (s[n + 3] == '.') n -= 1;
+  return groupdigits(substr(s, 0, n));
+}
+fn threeptr() { sp[0] = 7; return sp; }
+
+// ---- BigInt ----
+fn bi_ctor(this, n, a) {
+  var v;
+  if (NT != UNDEF) typeerr("BigInt is not a constructor");
+  v = toprimitive(a[0], 1);
+  if (isnum(v)) { if (!isintegral(v)) rangeerr("The number cannot be converted to a BigInt because it is not an integer"); return mkbig(trunc(v)); }
+  return tobigint(v);
+}
+fn thisbig(v) { if (ty0(v) == T_BIGINT) return v; if (ty0(v) == T_BIGO) return v.d0; typeerr("not a BigInt"); }
+fn bi_valueof(this, n, a) { return thisbig(this); }
+fn bi_tostring(this, n, a) { var v = thisbig(this), r = a[0] == UNDEF ? 10 : toint(a[0]); if (r < 2 || r > 36) rangeerr("toString() radix must be between 2 and 36"); return inttostr(v.bigv, r); }
+fn bi_tolocale(this, n, a) { return groupdigits(inttostr(thisbig(this).bigv, 10)); }
+fn bi_asuint(this, n, a) { var k = toindex(a[0]), v = tobigint(a[1]).bigv; if (k == 0) return mkbig(0); if (v >= 0 && bitlen(v) <= k) return mkbig(v); if (k > 100000000) rangeerr("Maximum BigInt size exceeded"); return mkbig(fmodi(v, p2(k))); }
+fn bi_asint(this, n, a) {
+  var k = toindex(a[0]), v = tobigint(a[1]).bigv, m;
+  if (k == 0) return mkbig(0);
+  if (bitlen(iabs(v)) < k) return mkbig(v);
+  if (k > 100000000) rangeerr("Maximum BigInt size exceeded");
+  m = fmodi(v, p2(k));
+  return mkbig(m >= p2(k - 1) ? m - p2(k) : m);
+}
+
+// ---- Math: fixed point with 128 fraction bits, rounded once at the end ----
+const FX = 128;
+var LN2, FPI, rndstate;
+fn tofx(v) { return isint(v) ? intval(v) * p2(FX) : v.fe + FX >= 0 ? v.fm * p2(v.fe + FX) : v.fm < 0 ? 0 - (0 - v.fm) / p2(0 - v.fe - FX) : v.fm / p2(0 - v.fe - FX); }
+fn fxmul(a, b) { return fdiv(a * b, p2(FX)); }
+fn sgndiv(a, b) { return (a < 0) == (b < 0) ? iabs(a) / iabs(b) : 0 - iabs(a) / iabs(b); }
+fn fxln2() { if (!LN2) { var i, s = 0, t = p2(FX + 20); for (i = 1; i < FX + 24; i++) { t = t / 2; s += t / i; } LN2 = s / p2(20); } return LN2; }
+fn atanrecip(k) { var t = p2(FX + 20) / k, s = t, i = 3, g = -1; while (t) { t = t / (k * k); s += g * (t / i); g = 0 - g; i += 2; } return s; }
+fn fxpi() { if (!FPI) FPI = (16 * atanrecip(5) - 4 * atanrecip(239)) / p2(20); return FPI; }
+fn isspec(v) { return !isint(v) && v.fm == 0; }
+// e^x for fixed point x: mantissa in the result, binary exponent in expk
+var expk;
+fn fxexp(x) {
+  var k = fdiv(x, fxln2()), r = x - k * fxln2(), s, t, i;
+  r = r / 256;
+  s = t = p2(FX);
+  for (i = 1; t; i++) { t = t * r / p2(FX) / i; s += t; }
+  for (i = 0; i < 8; i++) s = s * s / p2(FX);
+  expk = k;
+  return s;
+}
+// natural logarithm of m * 2^e as fixed point
+fn fxlog(m, e) {
+  var b = bitlen(m), x, y, y2, s, i, t;
+  x = b > FX ? m / p2(b - FX) : m * p2(FX - b);   // 0.5 <= x < 1
+  e += b;
+  if (x < p2(FX) * 7 / 10) { x *= 2; e -= 1; }
+  y = sgndiv((x - p2(FX)) * p2(FX), x + p2(FX));
+  y2 = y * y / p2(FX); s = y; t = y;
+  for (i = 3; t; i += 2) { t = sgndiv(t * y2, p2(FX)); s += sgndiv(t, i); }
+  return s * 2 + e * fxln2();
+}
+fn fxlogv(v) { return isint(v) ? fxlog(intval(v), 0) : fxlog(v.fm, v.fe); }
+fn m_exp(this, n, a) {
+  var v = tonumber(a[0]), r;
+  if (isspec(v)) return v == NINF ? 1 : v == NZERO ? 3 : v;
+  if (v == 1) return 3;
+  r = tofx(v);
+  if (r > 710 * p2(FX)) return INF;
+  if (r < -746 * p2(FX)) return 1;
+  if (iabs(r) < p2(FX - 60)) return numadd(3, v);
+  r = fxexp(r);
+  return mkfloat(r, expk - FX);
+}
+fn m_expm1(this, n, a) {
+  var v = tonumber(a[0]), r;
+  if (isspec(v)) return v == NINF ? -1 : v;
+  if (v == 1) return v;
+  r = tofx(v);
+  if (r > 710 * p2(FX)) return INF;
+  if (r < -60 * p2(FX)) return -1;
+  if (iabs(r) < p2(FX - 54)) return v;
+  r = fxexp(r);
+  if (expk >= 0) return mkfloat(r * p2(expk) - p2(FX), 0 - FX);
+  return mkfloat(r - p2(FX - expk), expk - FX);
+}
+fn logof(v) { return mkfloat(fxlogv(v), 0 - FX); }
+fn m_log(this, n, a) { var v = tonumber(a[0]); if (v == 1 || v == NZERO) return NINF; if (v == NAN || v == INF) return v; if (isneg(v)) return NAN; return logof(v); }
+fn m_log1p(this, n, a) {
+  var v = tonumber(a[0]), e;
+  if (v == 1 || v == NZERO || v == NAN || v == INF) return v;
+  if (v == -1) return NINF;
+  if (numcmp(v, -1) < 0) return NAN;
+  if (isint(v)) return mkfloat(fxlog(intval(v) + 1, 0), 0 - FX);
+  if (v.fe < -110) return v;
+  if (v.fe >= 0) return logof(v);
+  return mkfloat(fxlog(p2(0 - v.fe) + v.fm, v.fe), 0 - FX);
+}
+fn m_log2(this, n, a) {
+  var v = tonumber(a[0]), m, e, b;
+  if (v == 1 || v == NZERO) return NINF;
+  if (v == NAN || v == INF) return v;
+  if (isneg(v)) return NAN;
+  if (isint(v)) { m = intval(v); e = 0; } else { m = v.fm; e = v.fe; }
+  b = bitlen(m) - 1;
+  if (m == p2(b)) return mkint(b + e);
+  return mkratio(fxlogv(v), fxln2(), 0);
+}
+fn m_log10(this, n, a) {
+  var v = tonumber(a[0]), i;
+  if (v == 1 || v == NZERO) return NINF;
+  if (v == NAN || v == INF) return v;
+  if (isneg(v)) return NAN;
+  if (isintegral(v)) for (i = 0; i < 309; i++) { n = p10(i); if (n >= trunc(v)) { if (n == trunc(v) || mknum(n) == v || sametest(mknum(n), v)) return mkint(i); break; } }
+  return mkratio(fxlogv(v), fxlog(10, 0), 0);
+}
+// sine and cosine of a fixed point angle reduced to quadrant q
+var trigq;
+fn reduce(v) {
+  // reduce v modulo pi/2 with enough precision for any double
+  var m, e, pi2, pr, q, r, s = 0;
+  if (isint(v)) { m = intval(v); e = 0; } else { m = v.fm; e = v.fe; }
+  if (m < 0) { s = 1; m = 0 - m; }
+  if (e <= 0) { r = e + FX >= 0 ? m * p2(e + FX) : m / p2(0 - e - FX); pr = 0; pi2 = fxpi() / 2; }
+  else { pr = e + 60; pi2 = bigpi(pr + FX) / 2; r = m * p2(e + FX + pr); }
+  q = r / pi2; r = (r - q * pi2) / p2(pr);
+  if (s) { trigq = fmodi(0 - q, 4); return 0 - r; }
+  trigq = q % 4;
+  return r;
+}
+fn bigpi(bits) {
+  var g = bits + 20, a, b;
+  a = atanr2(5, g); b = atanr2(239, g);
+  return (16 * a - 4 * b) / p2(20);
+}
+fn atanr2(k, g) { var t = p2(g) / k, s = t, i = 3, sg = -1; while (t) { t = t / (k * k); s += sg * (t / i); sg = 0 - sg; i += 2; } return s; }
+fn fxsin(r) { var s = r, t = r, i, r2 = r * r / p2(FX); for (i = 2; t; i += 2) { t = 0 - sgndiv(sgndiv(t * r2, p2(FX)), i * (i + 1)); s += t; } return s; }
+fn fxcos(r) { var s = p2(FX), t = s, i, r2 = r * r / p2(FX); for (i = 1; t; i += 2) { t = 0 - sgndiv(sgndiv(t * r2, p2(FX)), i * (i + 1)); s += t; } return s; }
+fn tiny(v) { return !isint(v) && v.fe < -82; }
+fn sinq(r, q) { switch (q) { case 0: return fxsin(r); case 1: return fxcos(r); case 2: return 0 - fxsin(r); default: return 0 - fxcos(r); } }
+fn m_sin(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? v : NAN; if (v == 1 || tiny(v)) return v; r = reduce(v); return mkfloat(sinq(r, trigq), 0 - FX); }
+fn m_cos(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? 3 : NAN; if (v == 1) return 3; r = reduce(v); return mkfloat(sinq(r, (trigq + 1) % 4), 0 - FX); }
+fn m_tan(this, n, a) {
+  var v = tonumber(a[0]), r, s, c;
+  if (isspec(v)) return v == NZERO ? v : NAN;
+  if (v == 1 || tiny(v)) return v;
+  r = reduce(v); s = sinq(r, trigq); c = sinq(r, (trigq + 1) % 4);
+  if (c < 0) { c = 0 - c; s = 0 - s; }
+  return mkratio(s, c, 0);
+}
+fn fxatan(x) {
+  // x is any fixed point value
+  var neg = x < 0, inv = 0, i, x2, s, t, k = 0, o = p2(FX);
+  if (neg) x = 0 - x;
+  if (x > o) { inv = 1; x = o * o / x; }
+  while (k < 4) { x = x * o / (o + isqrt(o * o + x * x)); k++; }
+  x2 = x * x / o; s = t = x;
+  for (i = 3; t; i += 2) { t = 0 - sgndiv(t * x2, o); s += sgndiv(t, i); }
+  s = s * 16;
+  if (inv) s = fxpi() / 2 - s;
+  return neg ? 0 - s : s;
+}
+fn m_atan(this, n, a) { var v = tonumber(a[0]); if (v == NAN || v == NZERO || v == 1) return v; if (v == INF) return mkfloat(fxpi(), -1 - FX); if (v == NINF) return mkfloat(0 - fxpi(), -1 - FX); if (tiny(v)) return v; if (!isint(v)) if (v.fe > 60) return mkfloat(isneg(v) ? 0 - fxpi() : fxpi(), -1 - FX); return mkfloat(fxatan(tofx(v)), 0 - FX); }
+fn m_asin(this, n, a) { var v = tonumber(a[0]), x, o = p2(FX); if (v == NAN || v == NZERO || v == 1) return v; if (isspec(v) || iabs(tofx(v)) > o) return NAN; if (tiny(v)) return v; x = tofx(v); if (iabs(x) == o) return mkfloat(x < 0 ? 0 - fxpi() : fxpi(), -1 - FX); return mkfloat(fxatan(sgndiv(x * o, isqrt(o * o - x * x))), 0 - FX); }
+fn m_acos(this, n, a) { var v = tonumber(a[0]), x, o = p2(FX); if (v == NAN || (isspec(v) && v != NZERO)) return NAN; x = v == NZERO ? 0 : tofx(v); if (iabs(x) > o) return NAN; if (x == o) return 1; if (x == 0 - o) return mkfloat(fxpi(), 0 - FX); return mkfloat(fxpi() / 2 - fxatan(sgndiv(x * o, isqrt(o * o - x * x))), 0 - FX); }
+fn m_atan2(this, n, a) {
+  var y = tonumber(a[0]), x = tonumber(a[1]), r, sy, sx, q;
+  if (y == NAN || x == NAN) return NAN;
+  sy = isneg(y); sx = isneg(x);
+  if (y == 1 || y == NZERO) { if (sx) return mkfloat(sy ? 0 - fxpi() : fxpi(), 0 - FX); return y; }
+  if (x == 1 || x == NZERO) return mkfloat(sy ? 0 - fxpi() : fxpi(), -1 - FX);
+  if (y == INF || y == NINF) { r = x == INF ? fxpi() / 4 : x == NINF ? fxpi() * 3 / 4 : fxpi() / 2; return mkfloat(sy ? 0 - r : r, 0 - FX); }
+  if (x == INF) return sy ? NZERO : 1;
+  if (x == NINF) return mkfloat(sy ? 0 - fxpi() : fxpi(), 0 - FX);
+  // ratio |y/x| in fixed point
+  unpack(y); r = iabs(um); q = ue; unpack(x); q -= ue;
+  if (q > 200) return mkfloat(sy ? 0 - fxpi() : fxpi(), -1 - FX);
+  if (q < -200) { if (sx) return mkfloat(sy ? 0 - fxpi() : fxpi(), 0 - FX); return numdiv(y, x); }
+  r = q >= 0 ? r * p2(q + FX) / iabs(um) : r * p2(FX) / (iabs(um) * p2(0 - q));
+  if (!sx && r < p2(FX - 40)) return numdiv(y, x);
+  r = fxatan(r);
+  if (sx) r = fxpi() - r;
+  return mkfloat(sy ? 0 - r : r, 0 - FX);
+}
+fn m_sinh(this, n, a) {
+  var v = tonumber(a[0]), x, r, k, s;
+  if (isspec(v) || v == 1 || tiny(v)) return v;
+  x = tofx(v); s = x < 0; x = iabs(x);
+  if (x > 711 * p2(FX)) return s ? NINF : INF;
+  if (x < p2(FX - 10)) return mkfloat(fxsinh(s ? 0 - x : x), 0 - FX);
+  r = fxexp(x); k = expk;
+  r = r * p2(k) - p2(2 * FX) / r / p2(k);
+  return mkfloat(s ? 0 - r : r, -1 - FX);
+}
+fn fxsinh(r) { var s = r, t = r, i, r2 = r * r / p2(FX); for (i = 2; t; i += 2) { t = sgndiv(sgndiv(t * r2, p2(FX)), i * (i + 1)); s += t; } return s; }
+fn m_cosh(this, n, a) {
+  var v = tonumber(a[0]), x, r;
+  if (v == NZERO || v == 1) return 3;
+  if (isspec(v)) return v == NAN ? NAN : INF;
+  x = iabs(tofx(v));
+  if (x > 711 * p2(FX)) return INF;
+  r = fxexp(x);
+  return mkfloat(r * p2(expk) + p2(2 * FX) / r / p2(expk), -1 - FX);
+}
+fn m_tanh(this, n, a) {
+  var v = tonumber(a[0]), x, r, s, t;
+  if (v == INF) return 3;
+  if (v == NINF) return -1;
+  if (isspec(v) || v == 1 || tiny(v)) return v;
+  x = tofx(v); s = x < 0; x = iabs(x);
+  if (x > 30 * p2(FX)) return s ? -1 : 3;
+  if (x < p2(FX - 10)) { r = fxsinh(x); t = isqrt(p2(2 * FX) + r * r); }
+  else { r = fxexp(x) * p2(expk); t = p2(2 * FX) / r; x = r; r = x - t; t = x + t; }
+  return mkratio(s ? 0 - r : r, t, 0);
+}
+fn m_asinh(this, n, a) {
+  var v = tonumber(a[0]), x, s, o = p2(FX);
+  if (isspec(v) || v == 1 || tiny(v)) return v;
+  x = tofx(v); s = x < 0; x = iabs(x);
+  if (x < p2(FX - 10)) { x = fxatanh(x * o / isqrt(o * o + x * x)); } else x = fxlog(x + isqrt(x * x + o * o), 0 - FX);
+  return mkfloat(s ? 0 - x : x, 0 - FX);
+}
+fn m_acosh(this, n, a) { var v = tonumber(a[0]), x, o = p2(FX); if (v == NAN || v == INF) return v; if (numcmp(v, 3) < 0) return NAN; if (v == 3) return 1; x = tofx(v); return mkfloat(fxlog(x + isqrt(x * x - o * o), 0 - FX), 0 - FX); }
+fn fxatanh(x) { var o = p2(FX), t = x, s = x, i, x2 = x * x / o; for (i = 3; t; i += 2) { t = t * x2 / o; s += t / i; } return s; }
+fn m_atanh(this, n, a) {
+  var v = tonumber(a[0]), x, s, o = p2(FX);
+  if (v == NAN || v == NZERO || v == 1) return v;
+  if (v == 3) return INF;
+  if (v == -1) return NINF;
+  if (numcmp(v, 3) > 0 || numcmp(v, -1) < 0) return NAN;
+  if (tiny(v)) return v;
+  x = tofx(v); s = x < 0; x = iabs(x);
+  x = x < p2(FX - 6) ? fxatanh(x) : (fxlog(o + x, 0 - FX) - fxlog(o - x, 0 - FX)) / 2;
+  return mkfloat(s ? 0 - x : x, 0 - FX);
+}
+fn m_sqrt(this, n, a) { return numsqrt(tonumber(a[0])); }
+fn icbrt(n) { var x = p2(bitlen(n) / 3 + 1), y; while (1) { y = (2 * x + n / (x * x)) / 3; if (y >= x) return x; x = y; } }
+fn m_cbrt(this, n, a) {
+  var v = tonumber(a[0]), m, e, s, k, r;
+  if (isspec(v) || v == 1) return v;
+  unpack(v); m = um; e = ue; s = m < 0; m = iabs(m);
+  k = 180 - bitlen(m);
+  while (iabs(e - k) % 3) k++;
+  m = m * p2(k); r = icbrt(m);
+  r = r * 2 + (r * r * r != m);
+  return mkfloat(s ? 0 - r : r, (e - k) / 3 - 1);
+}
+fn numpow(a, b) {
+  var s = 0, r, k;
+  if (b == NAN) return NAN;
+  if (b == 1 || b == NZERO) return 3;
+  if (a == NAN) return NAN;
+  if (b == INF || b == NINF) {
+    if (a == 3 || a == -1) return NAN;
+    k = numcmp(isneg(a) ? numneg(a) : a, 3);
+    return (k > 0) == (b == INF) ? INF : 1;
+  }
+  k = isint(b) ? iabs(intval(b)) % 2 : 0;      // odd integer?
+  if (a == INF) return isneg(b) ? 1 : INF;
+  if (a == NINF) return isneg(b) ? k ? NZERO : 1 : k ? NINF : INF;
+  if (a == 1 || a == NZERO) { if (isneg(b)) return k && a == NZERO ? NINF : INF; return k && a == NZERO ? NZERO : 1; }
+  if (isneg(a)) { if (!isintegral(b)) return NAN; s = k; a = numneg(a); }
+  if (a == 3) return s ? -1 : 3;
+  if (isint(b)) {
+    k = intval(b);
+    // exact when the power is small
+    if (iabs(k) <= 64) {
+      unpack(a); r = um; b = ue;
+      if (k > 0) { r = ipow(r, k); return mkfloat(s ? 0 - r : r, b * k); }
+      k = 0 - k; return mkratio(s ? -1 : 1, ipow(r, k), 0 - b * k);
+    }
+  }
+  // e^(b ln a)
+  r = isint(b) ? intval(b) * fxlogv(a) : b.fe >= 0 ? b.fm * p2(b.fe) * fxlogv(a) : sgndiv(b.fm * fxlogv(a), p2(0 - b.fe));
+  if (r > 710 * p2(FX)) return s ? NINF : INF;
+  if (r < -746 * p2(FX)) return s ? NZERO : 1;
+  r = fxexp(r);
+  return mkfloat(s ? 0 - r : r, expk - FX);
+}
+fn m_pow(this, n, a) { var x = tonumber(a[0]); return numpow(x, tonumber(a[1])); }
+fn m_abs(this, n, a) { var v = tonumber(a[0]); return isneg(v) ? numneg(v) : v; }
+fn m_floor(this, n, a) { return numfloor(tonumber(a[0])); }
+fn m_ceil(this, n, a) { return numneg(numfloor(numneg(tonumber(a[0])))); }
+fn m_trunc(this, n, a) { var v = tonumber(a[0]); return isneg(v) ? numneg(numfloor(numneg(v))) : numfloor(v); }
+fn m_round(this, n, a) {
+  var v = tonumber(a[0]), t;
+  if (isint(v) || isspec(v)) return v;
+  if (v.fe >= 0) return v;
+  t = fdiv(v.fm * 2 + p2(0 - v.fe), p2(1 - v.fe));
+  return t == 0 && v.fm < 0 ? NZERO : mknum(t);
+}
+fn m_sign(this, n, a) { var v = tonumber(a[0]); if (v == NAN || v == 1 || v == NZERO) return v; return isneg(v) ? -1 : 3; }
+fn m_max(this, n, a) {
+  var r = NINF, i, v, bad = 0;
+  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (v == NAN) bad = 1; else if (numcmp(v, r) > 0 || (v == 1 && r == NZERO)) r = v; }
+  return bad ? NAN : r;
+}
+fn m_min(this, n, a) {
+  var r = INF, i, v, bad = 0;
+  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (v == NAN) bad = 1; else if (numcmp(v, r) < 0 || (v == NZERO && r == 1)) r = v; }
+  return bad ? NAN : r;
+}
+fn m_hypot(this, n, a) {
+  var i, l = list(), inf = 0, nan = 0, v, e = 0, s = 0, k;
+  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (v == INF || v == NINF) inf = 1; else if (v == NAN) nan = 1; push(l, v); }
+  if (inf) return INF;
+  if (nan) return NAN;
+  for (i = 0; i < n; i++) { unpack(at(l, i)); if (ue < e) e = ue; }
+  for (i = 0; i < n; i++) { unpack(at(l, i)); if (um) { k = um * p2(ue - e); s += k * k; } }
+  if (s == 0) return 1;
+  k = 120 - bitlen(s); if (k < 0) k = 0; k = (k + 1) / 2;
+  s = s * p2(2 * k); v = isqrt(s);
+  return mkfloat(v * 2 + (v * v != s), e - k - 1);
+}
+fn m_imul(this, n, a) { var x = toint32(tonumber(a[0])), y = toint32(tonumber(a[1])); return mkint(toint32m(x * y)); }
+fn toint32m(v) { v = fmodi(v, 4294967296); return v >= 2147483648 ? v - 4294967296 : v; }
+fn m_clz32(this, n, a) { return mkint(32 - bitlen(touint32(tonumber(a[0])))); }
+fn roundto(v, bits, emin, emax) {
+  // round a finite double to a smaller format with ties to even
+  var m, e, k, q, d, s;
+  if (isspec(v) || v == 1) return v;
+  unpack(v); m = um; e = ue; s = m < 0; m = iabs(m);
+  k = bitlen(m) - bits;
+  if (e + k < emin) k = emin - e;
+  if (k > 0) { d = p2(k); q = m / d; m = (m - q * d) * 2; if (m > d || (m == d && q % 2)) q++; m = q; e += k; }
+  if (m == 0) return s ? NZERO : 1;
+  if (bitlen(m) + e > emax) return s ? NINF : INF;
+  return mkfloat(s ? 0 - m : m, e);
+}
+fn m_fround(this, n, a) { return roundto(tonumber(a[0]), 24, -149, 128); }
+fn m_f16round(this, n, a) { return roundto(tonumber(a[0]), 11, -24, 16); }
+fn m_random(this, n, a) {
+  var i, r = 0;
+  for (i = 0; i < 2; i++) { rndstate = (rndstate * 6364136223846793005 + 1442695040888963407) % 18446744073709551616; r = r * 67108864 + rndstate / 274877906944; }
+  return mkfloat(r, -52);
+}
+fn m_sumprecise(this, n, a) {
+  var p, v, inf = 0, ninf = 0, nan = 0, any = 0, m = 0, e = 0;
+  if (nullish(a[0])) typeerr("undefined is not iterable");
+  p = iteropen(a[0]);
+  while (1) {
+    v = iterstep(p);
+    if (!v) break;
+    if (!(isnum(v))) { iterclosequiet(p); typeerr("Math.sumPrecise: value is not a number"); }
+    if (v == INF) inf = 1; else if (v == NINF) ninf = 1; else if (v == NAN) nan = 1;
+    else if (v != NZERO) { any = 1; unpack(v); if (ue < e) { m *= p2(e - ue); e = ue; } m += um * p2(ue - e); }
+  }
+  sp = p;
+  if (nan || (inf && ninf)) return NAN;
+  if (inf) return INF;
+  if (ninf) return NINF;
+  if (!any) return NZERO;
+  return mkfloat(m, e);
+}
+fn mconst(o, name, m, e) { defconst(o, name, mkfloat(m, e)); }
+fn initnumber() {
+  var p = NumberProto, c = mkctor("Number", &n_ctor, 1, p), m;
+  defconst(c, "MAX_SAFE_INTEGER", mkint(MAXSAFE - 1)); defconst(c, "MIN_SAFE_INTEGER", mkint(1 - MAXSAFE));
+  mconst(c, "MAX_VALUE", MAXSAFE - 1, 971); mconst(c, "MIN_VALUE", 1, -1074); mconst(c, "EPSILON", 1, -52);
+  defconst(c, "POSITIVE_INFINITY", INF); defconst(c, "NEGATIVE_INFINITY", NINF); defconst(c, "NaN", NAN);
+  def(c, "isFinite", &n_isfinite, 1); def(c, "isNaN", &n_isnan, 1); def(c, "isInteger", &n_isinteger, 1); def(c, "isSafeInteger", &n_issafe, 1);
+  addprop(c, "parseFloat", find(globalobj, "parseFloat")[1], 5); addprop(c, "parseInt", find(globalobj, "parseInt")[1], 5);
+  def(p, "toString", &np_tostring, 1); def(p, "valueOf", &np_valueof, 0); def(p, "toFixed", &np_tofixed, 1); def(p, "toExponential", &np_toexp, 1); def(p, "toPrecision", &np_toprec, 1); def(p, "toLocaleString", &np_tolocale, 0);
+  p = BigIntProto; c = mkctor("BigInt", &bi_ctor, 1, p);
+  def(c, "asIntN", &bi_asint, 2); def(c, "asUintN", &bi_asuint, 2);
+  def(p, "toString", &bi_tostring, 0); def(p, "valueOf", &bi_valueof, 0); def(p, "toLocaleString", &bi_tolocale, 0); tag(p, "BigInt");
+  m = newplain(); addprop(globalobj, "Math", m, 5); tag(m, "Math");
+  mconst(m, "PI", 7074237752028440, -51); mconst(m, "E", 6121026514868073, -51); mconst(m, "LN2", 6243314768165359, -53); mconst(m, "LN10", 5184960683398422, -51);
+  mconst(m, "LOG2E", 6497320848556798, -52); mconst(m, "LOG10E", 7823553867474190, -54); mconst(m, "SQRT2", 6369051672525773, -52); mconst(m, "SQRT1_2", 6369051672525773, -53);
+  def(m, "abs", &m_abs, 1); def(m, "floor", &m_floor, 1); def(m, "ceil", &m_ceil, 1); def(m, "trunc", &m_trunc, 1); def(m, "round", &m_round, 1); def(m, "sign", &m_sign, 1);
+  def(m, "max", &m_max, 2); def(m, "min", &m_min, 2); def(m, "pow", &m_pow, 2); def(m, "sqrt", &m_sqrt, 1); def(m, "cbrt", &m_cbrt, 1); def(m, "hypot", &m_hypot, 2);
+  def(m, "exp", &m_exp, 1); def(m, "expm1", &m_expm1, 1); def(m, "log", &m_log, 1); def(m, "log1p", &m_log1p, 1); def(m, "log2", &m_log2, 1); def(m, "log10", &m_log10, 1);
+  def(m, "sin", &m_sin, 1); def(m, "cos", &m_cos, 1); def(m, "tan", &m_tan, 1); def(m, "asin", &m_asin, 1); def(m, "acos", &m_acos, 1); def(m, "atan", &m_atan, 1); def(m, "atan2", &m_atan2, 2);
+  def(m, "sinh", &m_sinh, 1); def(m, "cosh", &m_cosh, 1); def(m, "tanh", &m_tanh, 1); def(m, "asinh", &m_asinh, 1); def(m, "acosh", &m_acosh, 1); def(m, "atanh", &m_atanh, 1);
+  def(m, "imul", &m_imul, 2); def(m, "clz32", &m_clz32, 1); def(m, "fround", &m_fround, 1); def(m, "f16round", &m_f16round, 1); def(m, "random", &m_random, 0); def(m, "sumPrecise", &m_sumprecise, 1);
+  rndstate = 88172645463325252;
+}

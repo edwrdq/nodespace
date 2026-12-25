@@ -1,0 +1,243 @@
+// String.
+var StringIteratorProto, RegExpStringIteratorProto, IteratorHelperProto, WrapIteratorProto;
+
+fn thisstr(v) { if (nullish(v)) typeerr("String.prototype method called on null or undefined"); return tostring(v); }
+fn st_ctor(this, n, a) {
+  var s, o;
+  if (n == 0) s = "";
+  else if (NT == UNDEF && ty0(a[0]) == T_SYM) return symstr(a[0]);
+  else s = tostring(a[0]);
+  if (NT == UNDEF) return s;
+  o = newobj(T_STRO, protofrom(NT, StringProto), 8); o.d0 = flat(s);
+  return o;
+}
+fn st_fromcc(this, n, a) { var s, i; if (n == 1) return charstr(touint32(tonumber(a[0])) % 65536); s = newstr(n); for (i = 0; i < n; i++) s[i + 4] = touint32(tonumber(a[i])) % 65536; return s; }
+fn st_fromcp(this, n, a) {
+  var b = list(), i, v;
+  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (!isintegral(v)) rangeerr(concat("Invalid code point ", tostring(a[i]))); v = trunc(v); if (v < 0 || v > 0x10FFFF) rangeerr(concat("Invalid code point ", tostring(a[i]))); pushcp(b, v); }
+  return bufstr(b);
+}
+fn st_raw(this, n, a) {
+  var c = toobject(a[0]), r = toobject(get(c, "raw")), len = lengthof(r), b = list(), i;
+  for (i = 0; i < len; i++) { bufs(b, tostring(get(r, ikey(i)))); if (i + 1 < len) if (i + 1 < n) bufs(b, tostring(a[i + 1])); }
+  return bufstr(b);
+}
+fn thisstrv(v) { if (isstr(v)) return v; if (ty0(v) == T_STRO) return v.d0; typeerr("String.prototype.valueOf requires that 'this' be a String"); }
+fn sp2_valueof(this, n, a) { return thisstrv(this); }
+fn sp2_at(this, n, a) { var s = thisstr(this), i = toint(a[0]); if (i < 0) i += s.slen; return i < 0 || i >= s.slen ? UNDEF : charstr(flat(s)[i + 4]); }
+fn sp2_charat(this, n, a) { var s = thisstr(this), i = toint(a[0]); return i < 0 || i >= s.slen ? "" : charstr(flat(s)[i + 4]); }
+fn sp2_charcode(this, n, a) { var s = thisstr(this), i = toint(a[0]); return i < 0 || i >= s.slen ? NAN : mkint(flat(s)[i + 4]); }
+// code point of flat string s at index i
+fn cpat(s, i) { var c = s[i + 4], d; if (c >= 0xD800) if (c < 0xDC00) if (i + 1 < s.slen) { d = s[i + 5]; if (d >= 0xDC00) if (d < 0xE000) return 65536 + (c - 0xD800) * 1024 + d - 0xDC00; } return c; }
+fn sp2_codepoint(this, n, a) { var s = thisstr(this), i = toint(a[0]); return i < 0 || i >= s.slen ? UNDEF : mkint(cpat(flat(s), i)); }
+fn sp2_concat(this, n, a) { var s = thisstr(this), i; for (i = 0; i < n; i++) s = concat(s, tostring(a[i])); return s; }
+fn isregexp(v) { var m; if (!isobj(v)) return 0; m = get(v, SYM_MATCH); if (m != UNDEF) return truthy(m); return ty(v) == T_REGEXP; }
+fn needlestr(v, name) { if (isregexp(v)) typeerr(concat("First argument to String.prototype.", concat(name, " must not be a regular expression"))); return tostring(v); }
+fn clampi(v, len) { var i = toint(v); return i < 0 ? 0 : i > len ? len : i; }
+fn matchat(s, t, i) { var j; s = flat(s); t = flat(t); if (i < 0 || i + t.slen > s.slen) return 0; for (j = 0; j < t.slen; j++) if (s[i + j + 4] != t[j + 4]) return 0; return 1; }
+fn sp2_endswith(this, n, a) { var s = thisstr(this), t = needlestr(a[0], "endsWith"), e = a[1] == UNDEF ? s.slen : clampi(a[1], s.slen); return mkbool(matchat(s, t, e - t.slen)); }
+fn sp2_startswith(this, n, a) { var s = thisstr(this), t = needlestr(a[0], "startsWith"); return mkbool(matchat(s, t, clampi(a[1], s.slen))); }
+fn sp2_includes(this, n, a) { var s = thisstr(this), t = needlestr(a[0], "includes"); return mkbool(strfind(s, t, clampi(a[1], s.slen)) >= 0); }
+fn sp2_indexof(this, n, a) { var s = thisstr(this), t = tostring(a[0]); return mkint(strfind(s, t, clampi(a[1], s.slen))); }
+fn sp2_lastindexof(this, n, a) { var s = thisstr(this), t = tostring(a[0]), v = tonumber(a[1]); return mkint(strrfind(s, t, v == NAN ? s.slen : clampi(v, s.slen))); }
+fn wellformed(s, fix) {
+  var i, c, r = fix ? newstr(s.slen) : 0, n = s.slen;
+  if (fix) copychars(r + 4, s + 4, n);
+  for (i = 0; i < n; i++) {
+    c = s[i + 4];
+    if (c >= 0xD800 && c < 0xE000) { if (cpat(s, i) > 0xFFFF) { i++; continue; } if (!fix) return 0; r[i + 4] = 0xFFFD; }
+  }
+  return fix ? r : 1;
+}
+fn sp2_iswell(this, n, a) { return mkbool(wellformed(flat(thisstr(this)), 0)); }
+fn sp2_towell(this, n, a) { return wellformed(flat(thisstr(this)), 1); }
+fn sp2_localecmp(this, n, a) { var s = thisstr(this), t = tostring(a[0]); return mkint(localecmp(normalize(s, 0, 0), normalize(t, 0, 0))); }
+fn localecmp(s, t) {
+  // letters first by base letter, then lower case before upper case
+  var i, n = s.slen < t.slen ? s.slen : t.slen, x, y, tie = 0;
+  s = flat(s); t = flat(t);
+  for (i = 0; i < n; i++) {
+    x = s[i + 4]; y = t[i + 4];
+    if (x != y) {
+      if (collkey(x) != collkey(y)) return collkey(x) < collkey(y) ? -1 : 1;
+      if (!tie) tie = x > y ? -1 : 1;
+    }
+  }
+  return s.slen < t.slen ? -1 : s.slen > t.slen ? 1 : tie;
+}
+fn collkey(c) { if (c >= 'A' && c <= 'Z') return c + 1032; if (c >= 'a' && c <= 'z') return c + 1000; if (isdigit(c)) return c + 500; return c < 128 ? c : c + 2000; }
+fn padstr(this, a, front) {
+  var s = thisstr(this), n = tolength(a[0]), f, b, i, k;
+  if (n <= s.slen) return s;
+  f = a[1] == UNDEF ? " " : flat(tostring(a[1]));
+  if (f.slen == 0) return s;
+  if (n > 536870888) rangeerr("Invalid string length");
+  k = n - s.slen; b = newstr(k);
+  for (i = 0; i < k; i++) b[i + 4] = f[i % f.slen + 4];
+  return front ? concat(b, s) : concat(s, b);
+}
+fn sp2_padend(this, n, a) { return padstr(this, a, 0); }
+fn sp2_padstart(this, n, a) { return padstr(this, a, 1); }
+fn sp2_repeat(this, n, a) {
+  var s = thisstr(this), k = toint(a[0]), r, i;
+  if (k < 0 || tonumber(a[0]) == INF) rangeerr(concat("Invalid count value: ", tostring(a[0])));
+  if (s.slen == 0 || k == 0) return "";
+  if (s.slen * k > 536870888) rangeerr("Invalid string length");
+  s = flat(s); r = "";
+  while (k) { if (k % 2) r = concat(r, s); k = k / 2; if (k) s = concat(s, s); }
+  return r;
+}
+fn sp2_slice(this, n, a) { var s = thisstr(this), i = relindex(a[0], s.slen, 0); return substr(s, i, relindex(a[1], s.slen, s.slen)); }
+fn sp2_substring(this, n, a) { var s = thisstr(this), i = clampi(a[0], s.slen), e = a[1] == UNDEF ? s.slen : clampi(a[1], s.slen); return i < e ? substr(s, i, e) : substr(s, e, i); }
+fn sp2_substr(this, n, a) { var s = thisstr(this), i = relindex(a[0], s.slen, 0), k = a[1] == UNDEF ? s.slen : toint(a[1]); if (k > s.slen - i) k = s.slen - i; return substr(s, i, i + k); }
+fn trimstr(s, mode) {
+  var i = 0, e;
+  s = flat(s); e = s.slen;
+  if (mode % 2) while (i < e && isspace(s[i + 4])) i++;
+  if (mode > 1) while (e > i && isspace(s[e + 3])) e -= 1;
+  return substr(s, i, e);
+}
+fn sp2_trim(this, n, a) { return trimstr(thisstr(this), 3); }
+fn sp2_trimstart(this, n, a) { return trimstr(thisstr(this), 1); }
+fn sp2_trimend(this, n, a) { return trimstr(thisstr(this), 2); }
+fn sp2_lower(this, n, a) { return lowercase(flat(thisstr(this))); }
+fn sp2_upper(this, n, a) { return uppercase(flat(thisstr(this))); }
+fn sp2_normalize(this, n, a) {
+  var s = thisstr(this), f;
+  if (a[0] == UNDEF) return normalize(s, 1, 0);
+  f = tostring(a[0]);
+  if (streq(f, "NFC")) return normalize(s, 1, 0);
+  if (streq(f, "NFD")) return normalize(s, 0, 0);
+  if (streq(f, "NFKC")) return normalize(s, 1, 1);
+  if (streq(f, "NFKD")) return normalize(s, 0, 1);
+  rangeerr("The normalization form should be one of NFC, NFD, NFKC, NFKD.");
+}
+// methods that hand over to a symbol method of their argument
+fn symcall(v, sym) { var f; if (nullish(v) || !isobj(v)) return 0; f = get(v, sym); if (nullish(f)) return 0; callcheck(f); return f; }
+fn needthis(this) { if (nullish(this)) typeerr("String.prototype method called on null or undefined"); }
+fn viaregexp(this, v, sym, flags) {
+  var s = tostring(this), r = newregexp(v == UNDEF ? "" : tostring(v), flags, RegExpProto);
+  return call1(get(r, sym), r, s);
+}
+fn sp2_match(this, n, a) { var f; needthis(this); f = symcall(a[0], SYM_MATCH); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_MATCH, ""); }
+fn sp2_search(this, n, a) { var f; needthis(this); f = symcall(a[0], SYM_SEARCH); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_SEARCH, ""); }
+fn needglobal(v) { var f; if (isregexp(v)) { f = get(v, "flags"); if (nullish(f)) typeerr("flags is undefined"); if (strfind(tostring(f), "g", 0) < 0) typeerr("A regular expression with the global flag is required"); } }
+fn sp2_matchall(this, n, a) { var f; needthis(this); if (!nullish(a[0])) if (isobj(a[0])) needglobal(a[0]); f = symcall(a[0], SYM_MATCHALL); if (f) return call1(f, a[0], this); return viaregexp(this, a[0], SYM_MATCHALL, "g"); }
+// append a replacement template; caps: list of captures (0 or UNDEF when missing)
+fn expandrepl(b, t, s, pos, matched, caps, groups) {
+  var i, c, d, k, e, m = caps ? caps.llen : 0, g;
+  t = flat(t);
+  for (i = 0; i < t.slen; i++) {
+    c = t[i + 4];
+    if (c != '$' || i + 1 >= t.slen) { push(b, c); continue; }
+    d = t[i + 5];
+    if (d == '$') { push(b, '$'); i++; }
+    else if (d == '&') { bufs(b, matched); i++; }
+    else if (d == '`') { bufs(b, substr(s, 0, pos)); i++; }
+    else if (d == 39) { bufs(b, substr(s, pos + matched.slen, s.slen)); i++; }
+    else if (isdigit(d)) {
+      k = d - '0'; e = 1;
+      if (i + 2 < t.slen) if (isdigit(t[i + 6])) if (k * 10 + t[i + 6] - '0' <= m) if (k * 10 + t[i + 6] - '0' > 0) { k = k * 10 + t[i + 6] - '0'; e = 2; }
+      if (k >= 1 && k <= m) { g = at(caps, k - 1); if (g != UNDEF) bufs(b, g); i += e; } else push(b, '$');
+    }
+    else if (d == '<' && groups != UNDEF) {
+      e = strfind(t, ">", i + 2);
+      if (e < 0) push(b, '$');
+      else { g = get(groups, atomize(flat(substr(t, i + 2, e)))); if (g != UNDEF) bufs(b, tostring(g)); i = e; }
+    }
+    else push(b, '$');
+  }
+}
+fn replacecore(this, a, all) {
+  var f, s, t, r, i, b, e = 0, v;
+  needthis(this);
+  if (!nullish(a[0])) if (isobj(a[0])) { if (all) needglobal(a[0]); f = symcall(a[0], SYM_REPLACE); if (f) return call2(f, a[0], this, a[1]); }
+  s = tostring(this); t = tostring(a[0]); r = a[1];
+  if (!callable(r)) r = tostring(r);
+  i = strfind(s, t, 0);
+  if (i < 0) return s;
+  b = list();
+  while (i >= 0) {
+    bufs(b, substr(s, e, i));
+    if (isstr(r)) expandrepl(b, r, s, i, t, 0, UNDEF); else { v = tostring(call3(r, UNDEF, t, mkint(i), s)); bufs(b, v); }
+    e = i + t.slen;
+    if (!all) break;
+    if (t.slen == 0 && i >= s.slen) break;
+    i = strfind(s, t, t.slen ? e : i + 1);
+  }
+  bufs(b, substr(s, e, s.slen));
+  return bufstr(b);
+}
+fn sp2_replace(this, n, a) { return replacecore(this, a, 0); }
+fn sp2_replaceall(this, n, a) { return replacecore(this, a, 1); }
+fn sp2_split(this, n, a) {
+  var f, s, lim, t, l = list(), i, j;
+  needthis(this);
+  f = symcall(a[0], SYM_SPLIT);
+  if (f) return call2(f, a[0], this, a[1]);
+  s = tostring(this); lim = a[1] == UNDEF ? 4294967295 : touint32(tonumber(a[1]));
+  t = tostring(a[0]);
+  if (lim == 0) return newarray(0);
+  if (a[0] == UNDEF) { push(l, s); return arrfromlist(l); }
+  if (s.slen == 0) { if (t.slen) push(l, s); return arrfromlist(l); }
+  s = flat(s);
+  if (t.slen == 0) { for (i = 0; i < s.slen && i < lim; i++) push(l, charstr(s[i + 4])); return arrfromlist(l); }
+  i = 0;
+  while (1) {
+    j = strfind(s, t, i);
+    if (j < 0) break;
+    push(l, substr(s, i, j));
+    if (l.llen >= lim) return arrfromlist(l);
+    i = j + t.slen;
+  }
+  push(l, substr(s, i, s.slen));
+  return arrfromlist(l);
+}
+fn sp2_iter(this, n, a) { return newiter(flat(thisstr(this)), 1, IT_STRING, StringIteratorProto); }
+fn si_next(this, n, a) {
+  var s, i, c;
+  needgiter(this, IT_STRING);
+  s = this.d0; i = this.d1;
+  if (!s) return iterresult(UNDEF, 1);
+  if (i >= s.slen) { this.d0 = 0; return iterresult(UNDEF, 1); }
+  c = cpat(s, i) > 65535 ? 2 : 1;
+  this.d1 = i + c;
+  return iterresult(substr(s, i, i + c), 0);
+}
+// Annex B
+fn html(this, tagname, attr, v) {
+  var s = thisstr(this), b = list(), i, t;
+  push(b, '<'); bufs(b, tagname);
+  if (attr) { push(b, ' '); bufs(b, attr); push(b, '='); push(b, '"'); t = flat(tostring(v)); for (i = 0; i < t.slen; i++) if (t[i + 4] == '"') bufs(b, "&quot;"); else push(b, t[i + 4]); push(b, '"'); }
+  push(b, '>'); bufs(b, s); push(b, '<'); push(b, '/'); bufs(b, tagname); push(b, '>');
+  return bufstr(b);
+}
+fn h_anchor(this, n, a) { return html(this, "a", "name", a[0]); }
+fn h_big(this, n, a) { return html(this, "big", 0, 0); }
+fn h_blink(this, n, a) { return html(this, "blink", 0, 0); }
+fn h_bold(this, n, a) { return html(this, "b", 0, 0); }
+fn h_fixed(this, n, a) { return html(this, "tt", 0, 0); }
+fn h_fontcolor(this, n, a) { return html(this, "font", "color", a[0]); }
+fn h_fontsize(this, n, a) { return html(this, "font", "size", a[0]); }
+fn h_italics(this, n, a) { return html(this, "i", 0, 0); }
+fn h_link(this, n, a) { return html(this, "a", "href", a[0]); }
+fn h_small(this, n, a) { return html(this, "small", 0, 0); }
+fn h_strike(this, n, a) { return html(this, "strike", 0, 0); }
+fn h_sub(this, n, a) { return html(this, "sub", 0, 0); }
+fn h_sup(this, n, a) { return html(this, "sup", 0, 0); }
+fn initstring() {
+  var p = StringProto, c = mkctor("String", &st_ctor, 1, p), f;
+  StringCtor = c;
+  def(c, "fromCharCode", &st_fromcc, 1); def(c, "fromCodePoint", &st_fromcp, 1); def(c, "raw", &st_raw, 1);
+  def(p, "at", &sp2_at, 1); def(p, "charAt", &sp2_charat, 1); def(p, "charCodeAt", &sp2_charcode, 1); def(p, "codePointAt", &sp2_codepoint, 1); def(p, "concat", &sp2_concat, 1); def(p, "endsWith", &sp2_endswith, 1);
+  def(p, "includes", &sp2_includes, 1); def(p, "indexOf", &sp2_indexof, 1); def(p, "isWellFormed", &sp2_iswell, 0); def(p, "lastIndexOf", &sp2_lastindexof, 1); def(p, "localeCompare", &sp2_localecmp, 1);
+  def(p, "match", &sp2_match, 1); def(p, "matchAll", &sp2_matchall, 1); def(p, "normalize", &sp2_normalize, 0); def(p, "padEnd", &sp2_padend, 1); def(p, "padStart", &sp2_padstart, 1); def(p, "repeat", &sp2_repeat, 1);
+  def(p, "replace", &sp2_replace, 2); def(p, "replaceAll", &sp2_replaceall, 2); def(p, "search", &sp2_search, 1); def(p, "slice", &sp2_slice, 2); def(p, "split", &sp2_split, 2); def(p, "startsWith", &sp2_startswith, 1);
+  def(p, "substr", &sp2_substr, 2); def(p, "substring", &sp2_substring, 2); def(p, "toLocaleLowerCase", &sp2_lower, 0); def(p, "toLocaleUpperCase", &sp2_upper, 0); def(p, "toLowerCase", &sp2_lower, 0); def(p, "toUpperCase", &sp2_upper, 0);
+  def(p, "toString", &sp2_valueof, 0); def(p, "toWellFormed", &sp2_towell, 0); def(p, "trim", &sp2_trim, 0); def(p, "valueOf", &sp2_valueof, 0);
+  f = def(p, "trimEnd", &sp2_trimend, 0); addprop(p, "trimRight", f, 5); f = def(p, "trimStart", &sp2_trimstart, 0); addprop(p, "trimLeft", f, 5);
+  def(p, "anchor", &h_anchor, 1); def(p, "big", &h_big, 0); def(p, "blink", &h_blink, 0); def(p, "bold", &h_bold, 0); def(p, "fixed", &h_fixed, 0); def(p, "fontcolor", &h_fontcolor, 1); def(p, "fontsize", &h_fontsize, 1);
+  def(p, "italics", &h_italics, 0); def(p, "link", &h_link, 1); def(p, "small", &h_small, 0); def(p, "strike", &h_strike, 0); def(p, "sub", &h_sub, 0); def(p, "sup", &h_sup, 0);
+  defsym(p, SYM_ITERATOR, "[Symbol.iterator]", &sp2_iter, 0);
+  StringIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(StringIteratorProto, "next", &si_next, 0); tag(StringIteratorProto, "String Iterator");
+}

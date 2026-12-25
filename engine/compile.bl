@@ -536,7 +536,7 @@ fn genyield(n) {
   ej(OP_RESUME, l, 0);
   m = newlab(); ej(OP_JMP, m, 0);
   setlab(l);
-  genretstack(ag);
+  genretstack(0);                         // the runtime has already awaited the value
   setlab(m);
 }
 // return the value on top of the stack, from inside an expression

@@ -1,0 +1,538 @@
+// Object, Function, Error, Symbol, Boolean, global functions, eval, console.
+var ObjectCtor, FunctionCtor, ArrayCtor, PromiseCtor, RegExpCtor, SymbolCtor, MapCtor, SetCtor, ErrorCtor, StringCtor;
+var symreg, objtostring;
+
+fn mkctor(name, id, n, pr) {
+  var f = mknative(id, name, n);
+  f.d3 = 1;
+  if (pr) { addprop(f, "prototype", pr, 0); addprop(pr, "constructor", f, 5); }
+  addprop(globalobj, name, f, 5);
+  return f;
+}
+fn tag(pr, name) { addprop(pr, SYM_TOSTRINGTAG, name, F_C); }
+fn needobj(v, what) { if (!isobj(v)) typeerr(concat(what, " called on non-object")); }
+
+// ---- Object ----
+fn o_ctor(this, n, a) {
+  if (NT != UNDEF && NT != CALLEE) return newobj(T_OBJ, protofrom(NT, ObjectProto), 8);
+  if (nullish(a[0])) return newplain();
+  return toobject(a[0]);
+}
+fn o_assign(this, n, a) {
+  var o = toobject(a[0]), i, j, s, ks, k, d;
+  for (i = 1; i < n; i++) {
+    if (nullish(a[i])) continue;
+    s = toobject(a[i]); ks = ownkeys(s, 3);
+    for (j = 0; j < ks.llen; j++) { k = at(ks, j); d = getown(s, k); if (d) if (d.dflags / 2 % 2) put(o, k, get(s, k)); }
+  }
+  return o;
+}
+fn defprops(o, ps) {
+  var ks, l = list(), i, k, d;
+  ps = toobject(ps); ks = ownkeys(ps, 3);
+  for (i = 0; i < ks.llen; i++) { k = at(ks, i); d = getown(ps, k); if (d) if (d.dflags / 2 % 2) { push(l, k); push(l, todesc(get(ps, k))); } }
+  for (i = 0; i < l.llen; i += 2) if (!defown(o, at(l, i), at(l, i + 1))) typeerr(concat("Cannot redefine property: ", keystr(at(l, i))));
+}
+fn o_create(this, n, a) {
+  if (a[0] != NULL && !isobj(a[0])) typeerr("Object prototype may only be an Object or null");
+  var o = newobj(T_OBJ, a[0] == NULL ? 0 : a[0], 8);
+  if (a[1] != UNDEF) defprops(o, a[1]);
+  return o;
+}
+fn o_defprop(this, n, a) {
+  needobj(a[0], "Object.defineProperty");
+  var k = tokey(a[1]), d = todesc(a[2]);
+  if (!defown(a[0], k, d)) typeerr(concat("Cannot redefine property: ", keystr(k)));
+  return a[0];
+}
+fn o_defprops(this, n, a) { needobj(a[0], "Object.defineProperties"); defprops(a[0], a[1]); return a[0]; }
+fn enumlist(v, mode) {
+  // 0 keys, 1 values, 2 entries
+  var o = toobject(v), ks = ownkeys(o, 1), l = list(), i, k, d, x;
+  for (i = 0; i < ks.llen; i++) {
+    k = at(ks, i); d = getown(o, k);
+    if (d) if (d.dflags / 2 % 2) {
+      if (mode == 0) push(l, keyval(k));
+      else { x = get(o, k); if (mode == 2) x = pairarr(keyval(k), x); push(l, x); }
+    }
+  }
+  return arrfromlist(l);
+}
+fn pairarr(x, y) { var r = newarray(2); r.d0[2] = x; r.d0[3] = y; return r; }
+fn o_keys(this, n, a) { return enumlist(a[0], 0); }
+fn o_values(this, n, a) { return enumlist(a[0], 1); }
+fn o_entries(this, n, a) { return enumlist(a[0], 2); }
+fn setintegrity(o, frozen) {
+  var ks, i, d, e;
+  if (ty(o) == T_TYPED && frozen) if (talen(o)) typeerr("Cannot freeze array buffer views with elements");
+  if (!prevent(o)) typeerr("Cannot prevent extensions");
+  ks = ownkeys(o, 3);
+  for (i = 0; i < ks.llen; i++) {
+    d = newdesc(0, 0); d.dmask = 4;
+    if (frozen) { e = getown(o, at(ks, i)); if (!e) continue; if (!isaccessor(e)) d.dmask = 5; }
+    if (!defown(o, at(ks, i), d)) typeerr(concat("Cannot redefine property: ", keystr(at(ks, i))));
+  }
+}
+fn testintegrity(o, frozen) {
+  var ks, i, d;
+  if (isextensible(o)) return 0;
+  ks = ownkeys(o, 3);
+  for (i = 0; i < ks.llen; i++) { d = getown(o, at(ks, i)); if (d) { if (d.dflags >= 4) return 0; if (frozen) if (!isaccessor(d)) if (d.dflags % 2) return 0; } }
+  return 1;
+}
+fn o_freeze(this, n, a) { if (isobj(a[0])) setintegrity(a[0], 1); return a[0]; }
+fn o_seal(this, n, a) { if (isobj(a[0])) setintegrity(a[0], 0); return a[0]; }
+fn o_prevent(this, n, a) { if (isobj(a[0])) if (!prevent(a[0])) typeerr("Cannot prevent extensions"); return a[0]; }
+fn o_isfrozen(this, n, a) { return mkbool(!isobj(a[0]) || testintegrity(a[0], 1)); }
+fn o_issealed(this, n, a) { return mkbool(!isobj(a[0]) || testintegrity(a[0], 0)); }
+fn o_isext(this, n, a) { return mkbool(isobj(a[0]) && isextensible(a[0])); }
+fn o_fromentries(this, n, a) {
+  if (nullish(a[0])) typeerr("undefined is not iterable");
+  var o = newplain(), p = iteropen(a[0]), e, k;
+  while (1) {
+    e = iterstep(p);
+    if (!e) break;
+    try { if (!isobj(e)) typeerr("Iterator value is not an entry object"); k = get(e, 1); e = get(e, 3); createdatathrow(o, tokey(k), e); }
+    catch (x) { iterclosequiet(p); throw x; }
+  }
+  sp = p;
+  return o;
+}
+fn o_getdesc(this, n, a) { var o = toobject(a[0]); return fromdesc(getown(o, tokey(a[1]))); }
+fn o_getdescs(this, n, a) {
+  var o = toobject(a[0]), ks = ownkeys(o, 3), r = newplain(), i, d;
+  for (i = 0; i < ks.llen; i++) { d = getown(o, at(ks, i)); if (d) createdata(r, at(ks, i), fromdesc(d)); }
+  return r;
+}
+fn keyarray(l) { for (var i = 0; i < l.llen; i++) l.lvec[i + 2] = keyval(at(l, i)); return arrfromlist(l); }
+fn o_names(this, n, a) { return keyarray(ownkeys(toobject(a[0]), 1)); }
+fn o_symbols(this, n, a) { return keyarray(ownkeys(toobject(a[0]), 2)); }
+fn o_getproto(this, n, a) { return getproto(toobject(a[0])); }
+fn o_setproto(this, n, a) {
+  if (nullish(a[0])) typeerr("Object.setPrototypeOf called on null or undefined");
+  if (a[1] != NULL && !isobj(a[1])) typeerr("Object prototype may only be an Object or null");
+  if (isobj(a[0])) if (!setproto(a[0], a[1])) typeerr("Cannot set prototype: cyclic or not extensible");
+  return a[0];
+}
+fn o_is(this, n, a) { return mkbool(sametest(a[0], a[1])); }
+fn o_hasown(this, n, a) { var o = toobject(a[0]); return mkbool(hasown(o, tokey(a[1]))); }
+fn groupby(items, f, keys) {
+  // list of key, list pairs
+  var l = list(), p, i = 0, v, k, j;
+  if (nullish(items)) typeerr("undefined is not iterable");
+  if (!callable(f)) notcallable(f);
+  p = iteropen(items);
+  while (1) {
+    v = iterstep(p);
+    if (!v) break;
+    try { k = call2(f, UNDEF, v, mknum(i)); if (keys) k = tokey(k); } catch (e) { iterclosequiet(p); throw e; }
+    if (k == NZERO) k = 1;
+    for (j = 0; j < l.llen; j += 2) if (keys ? at(l, j) == k : sametest(at(l, j), k)) break;
+    if (j == l.llen) { push(l, k); push(l, list()); }
+    push(at(l, j + 1), v);
+    i++;
+  }
+  sp = p;
+  return l;
+}
+fn o_groupby(this, n, a) { var l = groupby(a[0], a[1], 1), o = newtable(), i; for (i = 0; i < l.llen; i += 2) addprop(o, at(l, i), arrfromlist(at(l, i + 1)), 7); return o; }
+fn op_hasown(this, n, a) { var k = tokey(a[0]); return mkbool(hasown(toobject(this), k)); }
+fn op_isproto(this, n, a) {
+  if (!isobj(a[0])) return FALSE;
+  var o = toobject(this), v = a[0];
+  while (1) { v = getproto(v); if (v == NULL) return FALSE; if (v == o) return TRUE; }
+}
+fn op_isenum(this, n, a) { var k = tokey(a[0]), d = getown(toobject(this), k); return mkbool(d && d.dflags / 2 % 2); }
+fn op_tolocale(this, n, a) { return call0(get(this, "toString"), this); }
+fn op_tostring(this, n, a) {
+  var t, o, s;
+  if (this == UNDEF) return "[object Undefined]";
+  if (this == NULL) return "[object Null]";
+  o = toobject(this);
+  s = "Object";
+  if (isarray(o)) s = "Array";
+  else switch (ty(o)) {
+    case T_ARGS: s = "Arguments";
+    case T_ERROR: s = "Error";
+    case T_BOOLO: s = "Boolean";
+    case T_NUMO: s = "Number";
+    case T_STRO: s = "String";
+    case T_DATE: s = "Date";
+    case T_REGEXP: s = "RegExp";
+    default: if (callable(o)) s = "Function";
+  }
+  t = get(o, SYM_TOSTRINGTAG);
+  return concat("[object ", concat(isstr(t) ? t : s, "]"));
+}
+fn op_valueof(this, n, a) { return toobject(this); }
+fn op_getproto(this, n, a) { return getproto(toobject(this)); }
+fn op_setproto(this, n, a) {
+  if (nullish(this)) typeerr("Object.prototype.__proto__ called on null or undefined");
+  if (a[0] != NULL && !isobj(a[0])) return UNDEF;
+  if (isobj(this)) if (!setproto(this, a[0])) typeerr("Cannot set prototype: cyclic or not extensible");
+  return UNDEF;
+}
+fn defaccessor(this, a, set) {
+  var o = toobject(this), d;
+  if (!callable(a[1])) typeerr("Expecting function");
+  d = newdesc(0, 6); d.dmask = 6;
+  if (set) d.dset = a[1]; else d.dget = a[1];
+  if (!defown(o, tokey(a[0]), d)) typeerr("Cannot redefine property");
+  return UNDEF;
+}
+fn op_defget(this, n, a) { return defaccessor(this, a, 0); }
+fn op_defset(this, n, a) { return defaccessor(this, a, 1); }
+fn lookup(this, a, set) {
+  var o = toobject(this), k = tokey(a[0]), d;
+  while (o != NULL) { d = getown(o, k); if (d) { d = set ? d.dset : d.dget; return d ? d : UNDEF; } o = getproto(o); }
+  return UNDEF;
+}
+fn op_lookget(this, n, a) { return lookup(this, a, 0); }
+fn op_lookset(this, n, a) { return lookup(this, a, 1); }
+fn retthis(this, n, a) { return this; }
+
+fn initobject() {
+  var p = ObjectProto, c = mkctor("Object", &o_ctor, 1, p);
+  ObjectCtor = c;
+  def(c, "assign", &o_assign, 2); def(c, "create", &o_create, 2); def(c, "defineProperty", &o_defprop, 3); def(c, "defineProperties", &o_defprops, 2);
+  def(c, "keys", &o_keys, 1); def(c, "values", &o_values, 1); def(c, "entries", &o_entries, 1); def(c, "freeze", &o_freeze, 1); def(c, "seal", &o_seal, 1);
+  def(c, "preventExtensions", &o_prevent, 1); def(c, "isFrozen", &o_isfrozen, 1); def(c, "isSealed", &o_issealed, 1); def(c, "isExtensible", &o_isext, 1);
+  def(c, "fromEntries", &o_fromentries, 1); def(c, "getOwnPropertyDescriptor", &o_getdesc, 2); def(c, "getOwnPropertyDescriptors", &o_getdescs, 1);
+  def(c, "getOwnPropertyNames", &o_names, 1); def(c, "getOwnPropertySymbols", &o_symbols, 1); def(c, "getPrototypeOf", &o_getproto, 1); def(c, "setPrototypeOf", &o_setproto, 2);
+  def(c, "is", &o_is, 2); def(c, "hasOwn", &o_hasown, 2); def(c, "groupBy", &o_groupby, 2);
+  def(p, "hasOwnProperty", &op_hasown, 1); def(p, "isPrototypeOf", &op_isproto, 1); def(p, "propertyIsEnumerable", &op_isenum, 1); def(p, "toLocaleString", &op_tolocale, 0);
+  objtostring = def(p, "toString", &op_tostring, 0); def(p, "valueOf", &op_valueof, 0);
+  addprop(p, "__proto__", mkpair(mknative(&op_getproto, "get __proto__", 0), mknative(&op_setproto, "set __proto__", 1)), F_ACC + F_C);
+  def(p, "__defineGetter__", &op_defget, 2); def(p, "__defineSetter__", &op_defset, 2); def(p, "__lookupGetter__", &op_lookget, 1); def(p, "__lookupSetter__", &op_lookset, 1);
+}
+
+// ---- Function ----
+fn mkdynfunc(n, a, pre, nt, dflt) {
+  // Function(p1, p2, ..., body)
+  var ps = "", body = "", i, s, fd, f, prog, sv, x, sp0;
+  if (n) {
+    for (i = 0; i < n - 1; i++) { if (i) ps = concat(ps, ","); ps = concat(ps, tostring(a[i])); }
+    body = tostring(a[n - 1]);
+  }
+  // the parameters and the body must be valid on their own
+  evalctx = 0;
+  parseprogram(concat("(", concat(pre, concat(" (\n) {\n", concat(body, "\n})")))), FK_SCRIPT, 0);
+  parseprogram(concat("(", concat(pre, concat(" (", concat(ps, "\n) {\n})")))), FK_SCRIPT, 0);
+  s = concat(pre, concat(" anonymous(", concat(ps, concat("\n) {\n", concat(body, "\n}")))));
+  fd = parseprogram(concat("(", concat(s, ")")), FK_SCRIPT, 0);
+  if (fd.fbody.llen != 1) synerr("Unexpected token");
+  x = at(fd.fbody, 0);
+  if (x.nk != N_EXPR) synerr("Unexpected token");
+  if (x.na.nk != N_FUNC) synerr("Unexpected token");
+  x.na.na.fselfref = 0;
+  compileprogram(fd, 0, 0);
+  f = mkfunc(fd); f.oflags = 0;
+  // run the wrapper as an expression: compile just the function
+  fs = 0;
+  f = mkfunc(x.na.na);
+  f.proto = protofrom(nt, dflt);
+  return f;
+}
+fn f_ctor(this, n, a) { return mkdynfunc(n, a, "function", NT, FunctionProto); }
+fn gf_ctor(this, n, a) { return mkdynfunc(n, a, "function*", NT, GeneratorFunctionProto); }
+fn af_ctor(this, n, a) { return mkdynfunc(n, a, "async function", NT, AsyncFunctionProto); }
+fn agf_ctor(this, n, a) { return mkdynfunc(n, a, "async function*", NT, AsyncGeneratorFunctionProto); }
+fn fp_empty(this, n, a) { return UNDEF; }
+fn fp_call(this, n, a) {
+  var i;
+  if (!callable(this)) typeerr("Function.prototype.call called on non-callable");
+  sp[0] = this; sp[1] = a[0]; sp += 2;
+  for (i = 1; i < n; i++) { sp[0] = a[i]; sp++; }
+  return invoke(n ? n - 1 : 0);
+}
+fn fp_apply(this, n, a) {
+  if (!callable(this)) typeerr("Function.prototype.apply was called on a non-callable value");
+  if (nullish(a[1])) return call0(this, a[0]);
+  return calllist(this, a[0], listfrom(a[1]));
+}
+fn fp_bind(this, n, a) {
+  var f, l = list(), i, len = 1, t, nm;
+  if (!callable(this)) typeerr("Bind must be called on a function");
+  for (i = 1; i < n; i++) push(l, a[i]);
+  f = alloc(T_BOUND, 14);
+  t = getproto(this); f.proto = t == NULL ? 0 : t;
+  f.d0 = this; f.d1 = a[0]; f.d2 = l;
+  if (hasown(this, "length")) {
+    t = get(this, "length");
+    if (ty0(t) == T_FLOAT || isint(t)) {
+      if (t == INF) len = INF; else if (t == NINF) len = 1;
+      else { t = toint(t) - l.llen; len = mknum(t < 0 ? 0 : t); }
+    }
+  }
+  addprop(f, "length", len, F_C);
+  nm = get(this, "name");
+  addprop(f, "name", concat("bound ", isstr(nm) ? nm : ""), F_C);
+  return f;
+}
+fn fp_tostring(this, n, a) {
+  var t = ty0(this), fd, s;
+  if (t == T_FUNC) { fd = this.d0; if (fd.fsrc) return substr(fd.fsrc, fd.fstart, fd.fend); }
+  if (!callable(this)) typeerr("Function.prototype.toString requires that 'this' be a Function");
+  s = t == T_NATIVE ? this.d1 : "";
+  if (ty0(s) != T_STR && ty0(s) != T_ROPE) s = "";
+  return concat("function ", concat(s, "() { [native code] }"));
+}
+fn fp_hasinst(this, n, a) { return mkbool(ordinst(a[0], this)); }
+fn throwtypeerror(this, n, a) { typeerr("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"); }
+fn initfunction() {
+  var p = FunctionProto, c = mkctor("Function", &f_ctor, 1, p), q, f;
+  FunctionCtor = c;
+  p.d0 = &fp_empty; p.d1 = ""; p.d2 = 0;
+  def(p, "call", &fp_call, 1); def(p, "apply", &fp_apply, 2); def(p, "bind", &fp_bind, 1); def(p, "toString", &fp_tostring, 0);
+  f = mknative(&fp_hasinst, "[Symbol.hasInstance]", 1); addprop(p, SYM_HASINSTANCE, f, 0);
+  throwerfn = mknative(&throwtypeerror, "", 0); fnprops(throwerfn); throwerfn.oflags = 1; find(throwerfn, "length")[2] = 0; find(throwerfn, "name")[2] = 0;
+  addprop(p, "caller", mkpair(throwerfn, throwerfn), F_ACC + F_C); addprop(p, "arguments", mkpair(throwerfn, throwerfn), F_ACC + F_C);
+  // the constructors of the other kinds of functions are not global
+  hiddenctor("GeneratorFunction", &gf_ctor, GeneratorFunctionProto, GeneratorProto);
+  hiddenctor("AsyncFunction", &af_ctor, AsyncFunctionProto, 0);
+  hiddenctor("AsyncGeneratorFunction", &agf_ctor, AsyncGeneratorFunctionProto, AsyncGeneratorProto);
+}
+fn hiddenctor(name, id, pr, inst) {
+  var c = mknative(id, name, 1);
+  c.d3 = 1; c.proto = FunctionCtor;
+  addprop(c, "prototype", pr, 0); addprop(pr, "constructor", c, F_C); tag(pr, name);
+  if (inst) { addprop(pr, "prototype", inst, F_C); addprop(inst, "constructor", pr, F_C); }
+}
+
+// ---- Error ----
+fn installcause(e, o) { if (isobj(o)) if (hasprop(o, "cause")) hidden(e, "cause", get(o, "cause")); }
+fn mkerrorobj(n, a, dflt, i) {
+  var e = newobj(T_ERROR, protofrom(NT == UNDEF ? CALLEE : NT, dflt), 8);
+  if (a[i] != UNDEF) hidden(e, "message", tostring(a[i]));
+  installcause(e, a[i + 1]);
+  hidden(e, "stack", errstack(e));
+  return e;
+}
+fn e_ctor(this, n, a) { return mkerrorobj(n, a, CALLEE.d4, 0); }
+fn e_aggregate(this, n, a) { var e = mkerrorobj(n, a, AggregateErrorProto, 1), l = iterlist(a[0]); hidden(e, "errors", arrfromlist(l)); return e; }
+fn e_suppressed(this, n, a) { var c = CALLEE.d4, e = newobj(T_ERROR, protofrom(NT == UNDEF ? CALLEE : NT, c), 8); if (a[2] != UNDEF) hidden(e, "message", tostring(a[2])); hidden(e, "error", a[0]); hidden(e, "suppressed", a[1]); hidden(e, "stack", errstack(e)); return e; }
+fn ep_tostring(this, n, a) {
+  needobj(this, "Error.prototype.toString");
+  var nm = get(this, "name"), m;
+  nm = nm == UNDEF ? "Error" : tostring(nm);
+  m = get(this, "message"); m = m == UNDEF ? "" : tostring(m);
+  if (nm.slen == 0) return m;
+  if (m.slen == 0) return nm;
+  return concat(nm, concat(": ", m));
+}
+fn e_iserror(this, n, a) { return mkbool(ty0(a[0]) == T_ERROR); }
+fn e_capture(this, n, a) { if (isobj(a[0])) hidden(a[0], "stack", errstack(a[0])); return UNDEF; }
+fn errclass(name, pr, id, n) {
+  var c = mkctor(name, id, n, pr);
+  c.d4 = pr;
+  addprop(pr, "name", name, 5); addprop(pr, "message", "", 5);
+  if (pr != ErrorProto) c.proto = ErrorCtor;
+  return c;
+}
+fn initerrors() {
+  ErrorCtor = errclass("Error", ErrorProto, &e_ctor, 1);
+  def(ErrorProto, "toString", &ep_tostring, 0); def(ErrorCtor, "isError", &e_iserror, 1); def(ErrorCtor, "captureStackTrace", &e_capture, 2);
+  errclass("TypeError", TypeErrorProto, &e_ctor, 1); errclass("RangeError", RangeErrorProto, &e_ctor, 1); errclass("SyntaxError", SyntaxErrorProto, &e_ctor, 1);
+  errclass("ReferenceError", ReferenceErrorProto, &e_ctor, 1); errclass("EvalError", EvalErrorProto, &e_ctor, 1); errclass("URIError", URIErrorProto, &e_ctor, 1);
+  errclass("AggregateError", AggregateErrorProto, &e_aggregate, 2);
+  errclass("SuppressedError", newobj(T_OBJ, ErrorProto, 8), &e_suppressed, 3);
+}
+
+// ---- Symbol, Boolean ----
+fn s_ctor(this, n, a) { if (NT != UNDEF) typeerr("Symbol is not a constructor"); return newsym(a[0] == UNDEF ? UNDEF : tostring(a[0]), 0); }
+fn s_for(this, n, a) { var k = tostring(a[0]), p; k = concat("k", k); k = atomize(flat(k)); p = find(symreg, k); if (p) return p[1]; p = newsym(tostring(a[0]), 1); tput(symreg, k, p); return p; }
+fn s_keyfor(this, n, a) { if (ty0(a[0]) != T_SYM) typeerr(concat(describe(a[0]), " is not a symbol")); return a[0].symkind == 1 ? a[0].symdesc : UNDEF; }
+fn thissym(v) { if (ty0(v) == T_SYM) return v; if (ty0(v) == T_SYMO) return v.d0; typeerr("not a symbol"); }
+fn sp_tostring(this, n, a) { return symstr(thissym(this)); }
+fn sp_valueof(this, n, a) { return thissym(this); }
+fn sp_desc(this, n, a) { var s = thissym(this); return s.symdesc ? s.symdesc : UNDEF; }
+fn b_ctor(this, n, a) { var v = mkbool(truthy(a[0])), o; if (NT == UNDEF) return v; o = newobj(T_BOOLO, protofrom(NT, BooleanProto), 8); o.d0 = v; return o; }
+fn thisbool(v) { if (ty0(v) == T_BOOL) return v; if (ty0(v) == T_BOOLO) return v.d0; typeerr("not a boolean"); }
+fn bp_tostring(this, n, a) { return tostring(thisbool(this)); }
+fn bp_valueof(this, n, a) { return thisbool(this); }
+fn wellknown(c, name) { var s = newsym(concat("Symbol.", name), 0); addprop(c, name, s, 0); return s; }
+fn initsymbol() {
+  var p = SymbolProto, c = mkctor("Symbol", &s_ctor, 0, p), i, k;
+  SymbolCtor = c;
+  defconst(c, "iterator", SYM_ITERATOR); defconst(c, "asyncIterator", SYM_ASYNCITERATOR); defconst(c, "hasInstance", SYM_HASINSTANCE); defconst(c, "toPrimitive", SYM_TOPRIMITIVE);
+  defconst(c, "toStringTag", SYM_TOSTRINGTAG); defconst(c, "species", SYM_SPECIES); defconst(c, "unscopables", SYM_UNSCOPABLES); defconst(c, "isConcatSpreadable", SYM_ISCONCATSPREADABLE);
+  defconst(c, "match", SYM_MATCH); defconst(c, "matchAll", SYM_MATCHALL); defconst(c, "replace", SYM_REPLACE); defconst(c, "search", SYM_SEARCH); defconst(c, "split", SYM_SPLIT);
+  defconst(c, "dispose", SYM_DISPOSE); defconst(c, "asyncDispose", SYM_ASYNCDISPOSE);
+  def(c, "for", &s_for, 1); def(c, "keyFor", &s_keyfor, 1);
+  def(p, "toString", &sp_tostring, 0); def(p, "valueOf", &sp_valueof, 0); defget(p, "description", &sp_desc);
+  addprop(p, SYM_TOPRIMITIVE, mknative(&sp_valueof, "[Symbol.toPrimitive]", 1), F_C); tag(p, "Symbol");
+  mkctor("Boolean", &b_ctor, 1, BooleanProto);
+  def(BooleanProto, "toString", &bp_tostring, 0); def(BooleanProto, "valueOf", &bp_valueof, 0);
+}
+
+// ---- eval ----
+fn evalpriv(name) { var c = evalctx.fevalcs; while (c) { if (find(c.csnames, name)) return 1; c = c.cspar; } return 0; }
+fn evalctxfor(cs) {
+  // what may the evaluated code refer to?
+  var e, c, f = 0, k;
+  for (c = cs; c; c = c.cspar) if (c.csfs) { k = c.csfs.fsfd; if (!k.farrow && k.fkind != FK_EVAL) { f = k; break; } }
+  e = alloc(T_VEC, 6);
+  e.fevalcs = cs;
+  if (f) if (f.fkind != FK_SCRIPT) {
+    e.fnewt = 1;
+    e.fsuper = (f.fkind >= FK_METHOD && f.fkind <= FK_STATIC) + 2 * (f.fkind == FK_DERIVED);
+    e.finit = f.fkind == FK_FIELD || f.fkind == FK_STATIC;
+  }
+  return e;
+}
+fn direval(s, cs, isstrict) {
+  var fd, f;
+  if (!isstr(s)) return s;
+  evalctx = evalctxfor(cs);
+  fd = parseprogram(s, FK_EVAL, isstrict);
+  compileprogram(fd, cs, cs ? csfsof(cs) : 0);
+  evalctx = 0;
+  f = mkfunc(fd); f.oflags = 0;
+  return call0(f, cs ? UNDEF : globalobj);
+}
+fn csfsof(cs) { return cs.csfs; }
+fn g_eval(this, n, a) {
+  var fd, f;
+  if (!isstr(a[0])) return a[0];
+  evalctx = 0;
+  fd = parseprogram(a[0], FK_EVAL, 0);
+  compileprogram(fd, 0, 0);
+  f = mkfunc(fd); f.oflags = 0;
+  return call0(f, globalobj);
+}
+
+// ---- global functions ----
+fn g_isnan(this, n, a) { return mkbool(tonumber(a[0]) == NAN); }
+fn g_isfinite(this, n, a) { var v = tonumber(a[0]); return mkbool(v != NAN && v != INF && v != NINF); }
+fn g_parseint(this, n, a) {
+  var s = flat(tostring(a[0])), r = toint32(tonumber(a[1])), p = s + 4, e = p + s.slen, sg = 0, q, v, x = 1;
+  while (p < e && isspace(p[0])) p++;
+  if (p < e) if (p[0] == '-' || p[0] == '+') { sg = p[0] == '-'; p++; }
+  if (r != 0) { if (r < 2 || r > 36) return NAN; x = r == 16; } else r = 10;
+  if (x) if (e - p >= 2) if (p[0] == '0') if (p[1] == 'x' || p[1] == 'X') { p += 2; r = 16; }
+  q = p;
+  while (q < e && hexval2(q[0]) < r) q++;
+  if (q == p) return NAN;
+  v = readdigits2(p, q, r);
+  v = v == 0 ? sg ? NZERO : 1 : mknum(sg ? 0 - v : v);
+  return v;
+}
+fn hexval2(c) { if (isdigit(c)) return c - '0'; if (c >= 'a' && c <= 'z') return c - 'a' + 10; if (c >= 'A' && c <= 'Z') return c - 'A' + 10; return 99; }
+fn readdigits2(p, e, r) { return readdigits(p, e, r); }
+fn g_parsefloat(this, n, a) {
+  var s = flat(tostring(a[0])), p = s + 4, e = p + s.slen, sg = 0, v;
+  while (p < e && isspace(p[0])) p++;
+  if (p < e) if (p[0] == '-' || p[0] == '+') { sg = p[0] == '-'; p++; }
+  if (e - p >= 8) if (p[0] == 'I') if (streq(substr(s, p - s - 4, p - s + 4), "Infinity")) return sg ? NINF : INF;
+  v = readdecimal(p, e);
+  if (!v) return NAN;
+  return sg ? numneg(v) : v;
+}
+fn urierr() { throw mkerror(URIErrorProto, "URI malformed"); }
+fn encode(v, keep) {
+  var s = flat(tostring(v)), b = list(), i, c, d, k = flat(keep), n = s.slen;
+  for (i = 0; i < n; i++) {
+    c = s[i + 4];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isdigit(c) || (c < 128 && strfind(k, charstr(c), 0) >= 0)) { push(b, c); continue; }
+    if (c >= 0xDC00 && c < 0xE000) urierr();
+    if (c >= 0xD800 && c < 0xDC00) { i++; if (i >= n) urierr(); d = s[i + 4]; if (d < 0xDC00 || d > 0xDFFF) urierr(); c = 65536 + (c - 0xD800) * 1024 + d - 0xDC00; }
+    if (c < 128) pct(b, c);
+    else if (c < 2048) { pct(b, 192 + c / 64); pct(b, 128 + c % 64); }
+    else if (c < 65536) { pct(b, 224 + c / 4096); pct(b, 128 + c / 64 % 64); pct(b, 128 + c % 64); }
+    else { pct(b, 240 + c / 262144); pct(b, 128 + c / 4096 % 64); pct(b, 128 + c / 64 % 64); pct(b, 128 + c % 64); }
+  }
+  return bufstr(b);
+}
+macro uphex(d) = d < 10 ? '0' + d : 'A' + d - 10;
+fn pct(b, c) { push(b, '%'); push(b, uphex(c / 16)); push(b, uphex(c % 16)); }
+fn pctbyte(s, i) {
+  if (i + 2 >= s.slen + 0) if (i + 3 > s.slen) urierr();
+  var h = hexval(s[i + 5]), l = hexval(s[i + 6]);
+  if (s[i + 4] != '%' || h > 15 || l > 15) urierr();
+  return h * 16 + l;
+}
+fn decode(v, reservedset) {
+  var s = flat(tostring(v)), b = list(), i, c, n = s.slen, k, x, st, j, min;
+  for (i = 0; i < n; i++) {
+    c = s[i + 4];
+    if (c != '%') { push(b, c); continue; }
+    st = i; c = pctbyte(s, i); i += 2;
+    if (c < 128) {
+      if (reservedset.slen && strfind(reservedset, charstr(c), 0) >= 0) for (j = st; j <= i; j++) push(b, s[j + 4]); else push(b, c);
+      continue;
+    }
+    if (c < 0xC2 || c > 0xF4) urierr();
+    if (c < 0xE0) { k = 1; c = c % 32; min = 128; } else if (c < 0xF0) { k = 2; c = c % 16; min = 2048; } else { k = 3; c = c % 8; min = 65536; }
+    while (k) { x = pctbyte(s, i + 1); if (x < 128 || x > 191) urierr(); c = c * 64 + x % 64; i += 3; k -= 1; }
+    if (c < min || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) urierr();
+    pushcp(b, c);
+  }
+  return bufstr(b);
+}
+fn g_encuri(this, n, a) { return encode(a[0], ";/?:@&=+$,-_.!~*'()#"); }
+fn g_enccomp(this, n, a) { return encode(a[0], "-_.!~*'()"); }
+fn g_decuri(this, n, a) { return decode(a[0], ";/?:@&=+$,#"); }
+fn g_deccomp(this, n, a) { return decode(a[0], ""); }
+fn g_escape(this, n, a) {
+  var s = flat(tostring(a[0])), b = list(), i, c;
+  for (i = 0; i < s.slen; i++) {
+    c = s[i + 4];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isdigit(c) || (c < 128 && strfind("@*_+-./", charstr(c), 0) >= 0)) push(b, c);
+    else if (c < 256) pct(b, c);
+    else { push(b, '%'); push(b, 'u'); push(b, uphex(c / 4096)); push(b, uphex(c / 256 % 16)); push(b, uphex(c / 16 % 16)); push(b, uphex(c % 16)); }
+  }
+  return bufstr(b);
+}
+fn hexrun(s, i, n) { var v = 0, h; if (i + n > s.slen) return -1; while (n) { h = hexval(s[i + 4]); if (h > 15) return -1; v = v * 16 + h; i++; n -= 1; } return v; }
+fn g_unescape(this, n, a) {
+  var s = flat(tostring(a[0])), b = list(), i, c, v;
+  for (i = 0; i < s.slen; i++) {
+    c = s[i + 4];
+    if (c == '%') {
+      v = -1;
+      if (i + 1 < s.slen) if (s[i + 5] == 'u') { v = hexrun(s, i + 2, 4); if (v >= 0) { push(b, v); i += 5; continue; } }
+      v = hexrun(s, i + 1, 2);
+      if (v >= 0) { push(b, v); i += 2; continue; }
+    }
+    push(b, c);
+  }
+  return bufstr(b);
+}
+fn gdef(name, id, n) { return def(globalobj, name, id, n); }
+fn initglobals() {
+  evalfn = gdef("eval", &g_eval, 1);
+  gdef("isNaN", &g_isnan, 1); gdef("isFinite", &g_isfinite, 1); gdef("parseInt", &g_parseint, 2); gdef("parseFloat", &g_parsefloat, 1);
+  gdef("encodeURI", &g_encuri, 1); gdef("encodeURIComponent", &g_enccomp, 1); gdef("decodeURI", &g_decuri, 1); gdef("decodeURIComponent", &g_deccomp, 1);
+  gdef("escape", &g_escape, 1); gdef("unescape", &g_unescape, 1);
+  defconst(globalobj, "undefined", UNDEF); defconst(globalobj, "NaN", NAN); defconst(globalobj, "Infinity", INF);
+  addprop(globalobj, "globalThis", globalobj, 5);
+}
+
+fn initrealm() {
+  var l, i;
+  UNDEF = prim(T_UNDEF); NULL = prim(T_NULL); TRUE = prim(T_BOOL); FALSE = prim(T_BOOL);
+  ObjectProto = newtable();
+  FunctionProto = alloc(T_NATIVE, 14); FunctionProto.proto = ObjectProto; FunctionProto.oflags = 2; 
+  ArrayProto = newobj(T_ARRAY, ObjectProto, 10); ArrayProto.d0 = alloc(T_VEC, 6);
+  StringProto = newobj(T_STRO, ObjectProto, 8); StringProto.d0 = "";
+  NumberProto = newobj(T_NUMO, ObjectProto, 8); NumberProto.d0 = 1;
+  BooleanProto = newobj(T_BOOLO, ObjectProto, 8); BooleanProto.d0 = FALSE;
+  SymbolProto = newplain(); BigIntProto = newplain(); ErrorProto = newplain(); IteratorProto = newplain(); AsyncIteratorProto = newplain(); PromiseProto = newplain(); RegExpProto = newplain();
+  ErrorCtor = 0;
+  TypeErrorProto = newobj(T_OBJ, ErrorProto, 8); RangeErrorProto = newobj(T_OBJ, ErrorProto, 8); SyntaxErrorProto = newobj(T_OBJ, ErrorProto, 8); ReferenceErrorProto = newobj(T_OBJ, ErrorProto, 8);
+  EvalErrorProto = newobj(T_OBJ, ErrorProto, 8); URIErrorProto = newobj(T_OBJ, ErrorProto, 8); AggregateErrorProto = newobj(T_OBJ, ErrorProto, 8);
+  ArrayIteratorProto = newobj(T_OBJ, IteratorProto, 8); GeneratorProto = newobj(T_OBJ, IteratorProto, 8); AsyncGeneratorProto = newobj(T_OBJ, AsyncIteratorProto, 8);
+  GeneratorFunctionProto = newobj(T_OBJ, FunctionProto, 8); AsyncFunctionProto = newobj(T_OBJ, FunctionProto, 8); AsyncGeneratorFunctionProto = newobj(T_OBJ, FunctionProto, 8);
+  SYM_ITERATOR = newsym("Symbol.iterator", 0); SYM_ASYNCITERATOR = newsym("Symbol.asyncIterator", 0); SYM_HASINSTANCE = newsym("Symbol.hasInstance", 0); SYM_TOPRIMITIVE = newsym("Symbol.toPrimitive", 0);
+  SYM_TOSTRINGTAG = newsym("Symbol.toStringTag", 0); SYM_SPECIES = newsym("Symbol.species", 0); SYM_UNSCOPABLES = newsym("Symbol.unscopables", 0); SYM_ISCONCATSPREADABLE = newsym("Symbol.isConcatSpreadable", 0);
+  SYM_MATCH = newsym("Symbol.match", 0); SYM_MATCHALL = newsym("Symbol.matchAll", 0); SYM_REPLACE = newsym("Symbol.replace", 0); SYM_SEARCH = newsym("Symbol.search", 0); SYM_SPLIT = newsym("Symbol.split", 0);
+  SYM_DISPOSE = newsym("Symbol.dispose", 0); SYM_ASYNCDISPOSE = newsym("Symbol.asyncDispose", 0);
+  globalobj = newplain(); glex = newtable(); symreg = newtable();
+  reserved = newtable();
+  word("break"); word("case"); word("catch"); word("class"); word("const"); word("continue"); word("debugger"); word("default"); word("delete"); word("do"); word("else"); word("enum"); word("export"); word("extends");
+  word("false"); word("finally"); word("for"); word("function"); word("if"); word("import"); word("in"); word("instanceof"); word("new"); word("null"); word("return"); word("super"); word("switch"); word("this");
+  word("throw"); word("true"); word("try"); word("typeof"); word("var"); word("void"); word("while"); word("with");
+  initobject(); initfunction(); initerrors(); initsymbol(); initglobals();
+  initlibrary();
+}
+fn word(w) { tput(reserved, w, 1); }

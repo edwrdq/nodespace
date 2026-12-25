@@ -1,0 +1,3 @@
+// Modules (filled in later): dynamic import rejects.
+fn importcall(spec, opts) { var p = newpromise(), s = sp; try { spec = tostring(spec); rejectpromise(p, mkerror(TypeErrorProto, concat("Cannot find module '", concat(spec, "'")))); } catch (e) { sp = s; rejectpromise(p, e); } return p; }
+fn importmeta() { return newtable(); }

@@ -20,7 +20,7 @@ TOK = re.compile(r'''
  |(?P<op><=|>=|==|!=|&&|\|\||\+=|-=|\*=|/=|%=|\+\+|--|[-+*/%<>=!&?:;,.(){}\[\]])
 ''', re.X | re.S)
 ESC = {'n': 10, 't': 9, 'r': 13, '0': 0, 'b': 8, 'f': 12, 'v': 11, '\\': 92, "'": 39, '"': 34}
-KEYWORDS = {'const', 'enum', 'fields', 'var', 'array', 'macro', 'fn', 'hot', 'if', 'else', 'while', 'for', 'do', 'break',
+KEYWORDS = {'const', 'data', 'enum', 'fields', 'var', 'array', 'macro', 'fn', 'hot', 'if', 'else', 'while', 'for', 'do', 'break',
             'continue', 'return', 'switch', 'case', 'default', 'throw', 'try', 'catch'}
 
 def lex(src, fname):
@@ -55,7 +55,7 @@ class Fn:
 class Program:
     def __init__(s):
         s.consts, s.fields, s.globals, s.arrays, s.macros, s.fns = {}, {}, {}, [], {}, {}
-        s.inits, s.strings, s.addrtaken = [], {}, []
+        s.inits, s.strings, s.addrtaken, s.data = [], {}, [], {}
 
 class Parser:
     def __init__(s, prog, toks):
@@ -118,6 +118,16 @@ class Parser:
             elif s.eat('array'):
                 n = s.define(s.ident()); s.need('['); size = s.constexpr(); s.need(']'); s.need(';')
                 p.arrays.append((n, size)); p.consts[n] = ('array', n)
+            elif s.eat('data'):
+                # data f { numbers }: f(p) writes the numbers to p[0], p[1], ... and returns the address after them
+                pos = s.t[s.i][2]; n = s.define(s.ident()); s.need('{'); v = []
+                while not s.eat('}'):
+                    v.append(s.constexpr())
+                    if not 0 <= v[-1] < 1 << 20: s.err('data must be in 0..2^20-1')
+                    if not s.eat(','): s.need('}'); break
+                p.data[n] = v
+                p.fns[n] = Fn(n, ['p'], None, pos, False)
+                p.fns[n].body = Parser(p, lex('{ return p; }', pos[0])).block()
             elif s.eat('macro'):
                 n = s.define(s.ident()); ps = s.params(); s.need('='); p.macros[n] = (ps, s.expr()); s.need(';')
             else:
@@ -821,7 +831,23 @@ class Compiler:
         s.savers, s.local_names = set(), []
         parts = []
         if p.strings and '__str' not in p.fns: raise Err('string literals need fn __str(buf, len)')
-        for n in s.live: parts.append((n, s.genfn(p.fns[n])))
+        for n in s.live:
+            code = s.genfn(p.fns[n])
+            if n in p.data:
+                if code[-1][0] != 'ret': raise Err('data function did not end with ret')
+                code = code[:-1]; v = p.data[n]
+                for i in range(0, len(v), 3):
+                    t = v[i:i + 3]
+                    if len(t) < 3: t = t + [0] * (3 - len(t))
+                    code += [('push', t[0] + (t[1] << 20) + (t[2] << 40)), ('call', '__unpack')]
+                code += [('push', -len(v) % 3), ('sub',), ('ret',)]
+            parts.append((n, code))
+        if any(n in p.data for n in s.live):
+            S = ('g', '__scratch'); c = [('push', S), ('swap',), ('store',)]
+            for i in range(3):
+                c += [('dup',), ('push', S), ('load',)] + ([('push', 1 << 20), ('mod',)] if i < 2 else []) + [('store',), ('push', 1), ('add',)]
+                if i < 2: c += [('push', S), ('push', S), ('load',), ('push', 1 << 20), ('div',), ('store',)]
+            parts.append(('__unpack', c + [('ret',)]))
         parts += s.helpers()
         # memory layout: globals, locals, string table, arrays, shadow stack, heap
         # the string literals are fed to __str in packed form

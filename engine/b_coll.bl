@@ -1,0 +1,219 @@
+// Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry.
+// d0 entries [next version, cleared, key, value, ...], d1 cells used, d2 live entries, d3 hash (positions)
+var MapProto, SetProto, WeakMapProto, WeakSetProto, WeakRefProto, FinRegProto, MapIteratorProto, SetIteratorProto;
+
+fn mapinit(o) { o.d0 = alloc(T_VEC, 24); o.d1 = 4; o.d2 = 0; o.d3 = alloc(T_RAW, 18); return o; }
+hot fn hashval(k) {
+  var t;
+  if (isint(k)) return k < 0 ? 0 - k : k;
+  t = ty(k);
+  if (t == T_STR || t == T_ROPE) { k = flat(k); t = atomize(k); return t % 2 ? t * 3 : t / 2 * 7; }
+  if (t == T_FLOAT) return iabs(k.fm) % 1073741824 + iabs(k.fe);
+  if (t == T_BIGINT) return iabs(k.bigv) % 1073741824;
+  return k / 2 * 7;
+}
+hot fn mapfind(o, k) {
+  // address of the entry with key k, or 0
+  var h = o.d3, n = h[1] / 2 - 2, i = hashval(k) % n, v = o.d0, p, simple = isint(k) || ty(k) >= T_OBJ;
+  while (1) {
+    p = h[i + 2];
+    if (!p) return 0;
+    if (v[p] == k) return v + p;
+    if (!simple) if (v[p]) if (sametest(v[p], k)) return v + p;
+    i++; if (i == n) i = 0;
+  }
+}
+fn maprehash(o) {
+  var v = o.d0, n = o.d2, w = alloc(T_VEC, even(n * 4 + 24)), h, hn = n * 4 + 16, i, j = 4, k;
+  h = alloc(T_RAW, even(hn + 2)); hn = h[1] / 2 - 2;
+  for (i = 4; i < o.d1; i += 2) if (v[i]) {
+    w[j] = v[i]; w[j + 1] = v[i + 1];
+    k = hashval(v[i]) % hn;
+    while (h[k + 2]) { k++; if (k == hn) k = 0; }
+    h[k + 2] = j; j += 2;
+  }
+  v[2] = w; o.d0 = w; o.d1 = j; o.d3 = h;
+}
+hot fn mapset(o, k, v) {
+  var p, h, n, i;
+  if (k == NZERO) k = 1;
+  p = mapfind(o, k);
+  if (p) { p[1] = v; return 0; }
+  if (o.d1 + 2 > o.d0[1] / 2 || o.d1 > o.d3[1] / 2) maprehash(o);
+  h = o.d3; n = h[1] / 2 - 2; i = hashval(k) % n;
+  while (h[i + 2]) { i++; if (i == n) i = 0; }
+  h[i + 2] = o.d1;
+  p = o.d0 + o.d1; p[0] = k; p[1] = v;
+  o.d1 += 2; o.d2 += 1;
+}
+fn mapdel(o, k) { var p; if (k == NZERO) k = 1; p = mapfind(o, k); if (!p) return 0; p[0] = 0; p[1] = 0; o.d2 -= 1; return 1; }
+fn maphas(o, k) { if (k == NZERO) k = 1; return mapfind(o, k); }
+fn mapclear(o) { var v = o.d0; mapinit(o); v[2] = o.d0; v[3] = 1; }
+// Walk entries: c = [vec, position]; returns the entry address or 0. Survives changes to the map.
+fn curnew(o) { var c = alloc(T_VEC, 4); c[2] = o.d0; c[3] = 4; return c; }
+hot fn curnext(o, c) {
+  var v = c[2], p = c[3], i, k;
+  while (v[2]) {
+    // the entries moved: count the live ones before the position
+    if (v[3]) p = 4;
+    else { k = 4; for (i = 4; i < p; i += 2) if (v[i]) k += 2; p = k; }
+    v = v[2];
+  }
+  while (p < o.d1 && !v[p]) p += 2;
+  c[2] = v;
+  if (p >= o.d1) { c[3] = p; return 0; }
+  c[3] = p + 2;
+  return v + p;
+}
+fn needty(v, t, what) { if (ty0(v) != t) typeerr(concat("Method ", concat(what, " called on incompatible receiver"))); return v; }
+fn collctor(t, pr, adder, a, pairs) {
+  var o, f, p, e, k, v;
+  if (NT == UNDEF) typeerr("Constructor requires 'new'");
+  o = mapinit(newobj(t, protofrom(NT, pr), 12));
+  if (nullish(a[0])) return o;
+  f = get(o, adder);
+  if (!callable(f)) typeerr(concat("'", concat(adder, "' is not a function")));
+  p = iteropen(a[0]);
+  while (1) {
+    e = iterstep(p);
+    if (!e) break;
+    try {
+      if (pairs) { if (!isobj(e)) typeerr(concat("Iterator value ", concat(describe(e), " is not an entry object"))); k = get(e, 1); v = get(e, 3); call2(f, o, k, v); }
+      else call1(f, o, e);
+    } catch (x) { iterclosequiet(p); throw x; }
+  }
+  sp = p;
+  return o;
+}
+fn map_ctor(this, n, a) { return collctor(T_MAP, MapProto, "set", a, 1); }
+fn set_ctor(this, n, a) { return collctor(T_SET, SetProto, "add", a, 0); }
+fn wmap_ctor(this, n, a) { return collctor(T_WEAKMAP, WeakMapProto, "set", a, 1); }
+fn wset_ctor(this, n, a) { return collctor(T_WEAKSET, WeakSetProto, "add", a, 0); }
+fn map_get(this, n, a) { needty(this, T_MAP, "Map.prototype.get"); var p = maphas(this, a[0]); return p ? p[1] : UNDEF; }
+fn map_set(this, n, a) { needty(this, T_MAP, "Map.prototype.set"); mapset(this, a[0], a[1]); return this; }
+fn map_has(this, n, a) { needty(this, T_MAP, "Map.prototype.has"); return mkbool(maphas(this, a[0])); }
+fn map_delete(this, n, a) { needty(this, T_MAP, "Map.prototype.delete"); return mkbool(mapdel(this, a[0])); }
+fn map_clear(this, n, a) { needty(this, T_MAP, "Map.prototype.clear"); mapclear(this); return UNDEF; }
+fn map_size(this, n, a) { needty(this, T_MAP, "get Map.prototype.size"); return mkint(this.d2); }
+fn walk(o, a, isset) { var c, p; callcheck(a[0]); c = curnew(o); while (1) { p = curnext(o, c); if (!p) return UNDEF; call3(a[0], a[1], isset ? p[0] : p[1], p[0], o); } }
+fn map_foreach(this, n, a) { needty(this, T_MAP, "Map.prototype.forEach"); return walk(this, a, 0); }
+fn map_groupby(this, n, a) { var l = groupby(a[0], a[1], 0), o = mapinit(newobj(T_MAP, MapProto, 12)), i; for (i = 0; i < l.llen; i += 2) mapset(o, at(l, i), arrfromlist(at(l, i + 1))); return o; }
+fn colliter(o, kind, cls) { var i = newiter(o, kind, cls, cls == IT_MAP ? MapIteratorProto : SetIteratorProto); i.d4 = curnew(o); return i; }
+fn map_keys(this, n, a) { needty(this, T_MAP, "Map.prototype.keys"); return colliter(this, 0, IT_MAP); }
+fn map_values(this, n, a) { needty(this, T_MAP, "Map.prototype.values"); return colliter(this, 1, IT_MAP); }
+fn map_entries(this, n, a) { needty(this, T_MAP, "Map.prototype.entries"); return colliter(this, 2, IT_MAP); }
+fn map_getorinsert(this, n, a) { needty(this, T_MAP, "Map.prototype.getOrInsert"); var p = maphas(this, a[0]); if (p) return p[1]; mapset(this, a[0], a[1]); return a[1]; }
+fn map_getorcomp(this, n, a) { var p, v; needty(this, T_MAP, "Map.prototype.getOrInsertComputed"); callcheck(a[1]); p = maphas(this, a[0]); if (p) return p[1]; v = call1(a[1], UNDEF, a[0] == NZERO ? 1 : a[0]); mapset(this, a[0], v); return v; }
+fn colnext(this, cls) {
+  var o, p;
+  needgiter(this, cls);
+  o = this.d0;
+  if (!o) return iterresult(UNDEF, 1);
+  p = curnext(o, this.d4);
+  if (!p) { this.d0 = 0; return iterresult(UNDEF, 1); }
+  if (this.d2 == 2) return iterresult(pairarr(p[0], cls == IT_SET ? p[0] : p[1]), 0);
+  return iterresult(this.d2 == 0 || cls == IT_SET ? p[0] : p[1], 0);
+}
+fn mi_next(this, n, a) { return colnext(this, IT_MAP); }
+fn seti_next(this, n, a) { return colnext(this, IT_SET); }
+fn set_add(this, n, a) { needty(this, T_SET, "Set.prototype.add"); mapset(this, a[0], TRUE); return this; }
+fn set_has(this, n, a) { needty(this, T_SET, "Set.prototype.has"); return mkbool(maphas(this, a[0])); }
+fn set_delete(this, n, a) { needty(this, T_SET, "Set.prototype.delete"); return mkbool(mapdel(this, a[0])); }
+fn set_clear(this, n, a) { needty(this, T_SET, "Set.prototype.clear"); mapclear(this); return UNDEF; }
+fn set_size(this, n, a) { needty(this, T_SET, "get Set.prototype.size"); return mkint(this.d2); }
+fn set_foreach(this, n, a) { needty(this, T_SET, "Set.prototype.forEach"); return walk(this, a, 1); }
+fn set_values(this, n, a) { needty(this, T_SET, "Set.prototype.values"); return colliter(this, 1, IT_SET); }
+fn set_entries(this, n, a) { needty(this, T_SET, "Set.prototype.entries"); return colliter(this, 2, IT_SET); }
+// Set methods; a set record is [set, size, has, keys]
+fn setrecord(v) {
+  var r = alloc(T_VEC, 6), s;
+  if (!isobj(v)) typeerr("The argument must be an object");
+  s = tonumber(get(v, "size"));
+  if (s == NAN) typeerr("The 'size' property must be a number");
+  r[2] = v; r[3] = toint(s);
+  if (r[3] < 0) rangeerr("The 'size' property must not be negative");
+  r[4] = get(v, "has"); if (!callable(r[4])) typeerr("The 'has' property must be a function");
+  r[5] = get(v, "keys"); if (!callable(r[5])) typeerr("The 'keys' property must be a function");
+  return r;
+}
+fn sethas(r, k) { return truthy(call1(r[4], r[2], k)); }
+fn setkeys(r) {
+  // open an iteration over keys(): three cells on the JavaScript stack
+  var p = sp, i = call0(r[5], r[2]);
+  if (!isobj(i)) typeerr("keys() did not return an object");
+  sp = p + 3; p[0] = i; p[1] = UNDEF; p[2] = FALSE;
+  p[1] = get(i, "next");
+  return p;
+}
+fn newset() { return mapinit(newobj(T_SET, SetProto, 12)); }
+fn copyset(o) { var r = newset(), i; for (i = 4; i < o.d1; i += 2) if (o.d0[i]) mapset(r, o.d0[i], TRUE); return r; }
+fn canonkey(v) { return v == NZERO ? 1 : v; }
+fn set_union(this, n, a) { var r, o, p, v; needty(this, T_SET, "Set.prototype.union"); r = setrecord(a[0]); p = setkeys(r); o = copyset(this); while (1) { v = iterstep(p); if (!v) break; mapset(o, canonkey(v), TRUE); } sp = p; return o; }
+fn set_intersection(this, n, a) {
+  var r, o, p, v, c;
+  needty(this, T_SET, "Set.prototype.intersection"); r = setrecord(a[0]); o = newset();
+  if (this.d2 <= r[3]) { c = curnew(this); while (1) { p = curnext(this, c); if (!p) return o; v = p[0]; if (sethas(r, v)) mapset(o, v, TRUE); } }
+  p = setkeys(r); while (1) { v = iterstep(p); if (!v) break; if (maphas(this, v)) mapset(o, canonkey(v), TRUE); } sp = p;
+  return o;
+}
+fn set_difference(this, n, a) {
+  var r, o, p, v, c;
+  needty(this, T_SET, "Set.prototype.difference"); r = setrecord(a[0]); 
+  if (this.d2 <= r[3]) { o = copyset(this); c = curnew(this); while (1) { p = curnext(this, c); if (!p) return o; v = p[0]; if (sethas(r, v)) mapdel(o, v); } }
+  p = setkeys(r); o = copyset(this); while (1) { v = iterstep(p); if (!v) break; mapdel(o, v); } sp = p;
+  return o;
+}
+fn set_symdiff(this, n, a) {
+  var r, o, p, v;
+  needty(this, T_SET, "Set.prototype.symmetricDifference"); r = setrecord(a[0]); p = setkeys(r); o = copyset(this);
+  while (1) { v = iterstep(p); if (!v) break; v = canonkey(v); if (maphas(this, v)) mapdel(o, v); else mapset(o, v, TRUE); }
+  sp = p;
+  return o;
+}
+fn set_subset(this, n, a) { var r, p, c; needty(this, T_SET, "Set.prototype.isSubsetOf"); r = setrecord(a[0]); if (this.d2 > r[3]) return FALSE; c = curnew(this); while (1) { p = curnext(this, c); if (!p) return TRUE; if (!sethas(r, p[0])) return FALSE; } }
+fn set_superset(this, n, a) { var r, p, v; needty(this, T_SET, "Set.prototype.isSupersetOf"); r = setrecord(a[0]); if (this.d2 < r[3]) return FALSE; p = setkeys(r); while (1) { v = iterstep(p); if (!v) { sp = p; return TRUE; } if (!maphas(this, v)) { iterclose(p); sp = p; return FALSE; } } }
+fn set_disjoint(this, n, a) {
+  var r, p, v, c;
+  needty(this, T_SET, "Set.prototype.isDisjointFrom"); r = setrecord(a[0]);
+  if (this.d2 <= r[3]) { c = curnew(this); while (1) { p = curnext(this, c); if (!p) return TRUE; if (sethas(r, p[0])) return FALSE; } }
+  p = setkeys(r); while (1) { v = iterstep(p); if (!v) { sp = p; return TRUE; } if (maphas(this, v)) { iterclose(p); sp = p; return FALSE; } }
+}
+// weak collections hold their keys strongly: nothing observable depends on it
+fn canweak(v) { if (isobj(v)) return 1; return ty0(v) == T_SYM && v.symkind != 1; }
+fn wm_get(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.get"); var p = mapfind(this, a[0]); return p ? p[1] : UNDEF; }
+fn wm_set(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.set"); if (!canweak(a[0])) typeerr("Invalid value used as weak map key"); mapset(this, a[0], a[1]); return this; }
+fn wm_has(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.has"); return mkbool(mapfind(this, a[0])); }
+fn wm_delete(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.delete"); return mkbool(mapdel(this, a[0])); }
+fn wm_getorinsert(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.getOrInsert"); if (!canweak(a[0])) typeerr("Invalid value used as weak map key"); var p = mapfind(this, a[0]); if (p) return p[1]; mapset(this, a[0], a[1]); return a[1]; }
+fn wm_getorcomp(this, n, a) { var p, v; needty(this, T_WEAKMAP, "WeakMap.prototype.getOrInsertComputed"); if (!canweak(a[0])) typeerr("Invalid value used as weak map key"); callcheck(a[1]); p = mapfind(this, a[0]); if (p) return p[1]; v = call1(a[1], UNDEF, a[0]); mapset(this, a[0], v); return v; }
+fn ws_add(this, n, a) { needty(this, T_WEAKSET, "WeakSet.prototype.add"); if (!canweak(a[0])) typeerr("Invalid value used in weak set"); mapset(this, a[0], TRUE); return this; }
+fn ws_has(this, n, a) { needty(this, T_WEAKSET, "WeakSet.prototype.has"); return mkbool(mapfind(this, a[0])); }
+fn ws_delete(this, n, a) { needty(this, T_WEAKSET, "WeakSet.prototype.delete"); return mkbool(mapdel(this, a[0])); }
+fn wr_ctor(this, n, a) { var o; if (NT == UNDEF) typeerr("Constructor WeakRef requires 'new'"); if (!canweak(a[0])) typeerr("WeakRef: invalid target"); o = newobj(T_WEAKREF, protofrom(NT, WeakRefProto), 8); o.d0 = a[0]; return o; }
+fn wr_deref(this, n, a) { needty(this, T_WEAKREF, "WeakRef.prototype.deref"); return this.d0; }
+fn fr_ctor(this, n, a) { var o; if (NT == UNDEF) typeerr("Constructor FinalizationRegistry requires 'new'"); if (!callable(a[0])) typeerr("FinalizationRegistry: cleanup must be callable"); o = newobj(T_FINREG, protofrom(NT, FinRegProto), 10); o.d0 = a[0]; o.d1 = list(); return o; }
+fn fr_register(this, n, a) {
+  needty(this, T_FINREG, "FinalizationRegistry.prototype.register");
+  if (!canweak(a[0])) typeerr("FinalizationRegistry.prototype.register: invalid target");
+  if (sametest(a[0], a[1])) typeerr("FinalizationRegistry.prototype.register: target and holdings must not be same");
+  if (!canweak(a[2])) { if (a[2] != UNDEF) typeerr("Invalid unregisterToken"); } else push(this.d1, a[2]);
+  return UNDEF;
+}
+fn fr_unregister(this, n, a) { var l, i, r = FALSE; needty(this, T_FINREG, "FinalizationRegistry.prototype.unregister"); if (!canweak(a[0])) typeerr("Invalid unregisterToken"); l = this.d1; for (i = 0; i < l.llen; i++) if (at(l, i) == a[0]) { l.lvec[i + 2] = 0; r = TRUE; } return r; }
+fn fr_cleanup(this, n, a) { needty(this, T_FINREG, "FinalizationRegistry.prototype.cleanupSome"); if (a[0] != UNDEF) callcheck(a[0]); return UNDEF; }
+fn initcoll() {
+  var p, c, f;
+  p = MapProto = newplain(); c = mkctor("Map", &map_ctor, 0, p); MapCtor = c; defspecies(c); def(c, "groupBy", &map_groupby, 2);
+  def(p, "get", &map_get, 1); def(p, "set", &map_set, 2); def(p, "has", &map_has, 1); def(p, "delete", &map_delete, 1); def(p, "clear", &map_clear, 0); f = def(p, "entries", &map_entries, 0); def(p, "forEach", &map_foreach, 1); def(p, "keys", &map_keys, 0);
+  defget(p, "size", &map_size); def(p, "values", &map_values, 0); addprop(p, SYM_ITERATOR, f, 5); tag(p, "Map"); def(p, "getOrInsert", &map_getorinsert, 2); def(p, "getOrInsertComputed", &map_getorcomp, 2);
+  p = SetProto = newplain(); c = mkctor("Set", &set_ctor, 0, p); SetCtor = c; defspecies(c);
+  def(p, "has", &set_has, 1); def(p, "add", &set_add, 1); def(p, "delete", &set_delete, 1); def(p, "clear", &set_clear, 0); def(p, "entries", &set_entries, 0); def(p, "forEach", &set_foreach, 1); defget(p, "size", &set_size);
+  f = def(p, "values", &set_values, 0); addprop(p, "keys", f, 5); addprop(p, SYM_ITERATOR, f, 5); tag(p, "Set");
+  def(p, "union", &set_union, 1); def(p, "intersection", &set_intersection, 1); def(p, "difference", &set_difference, 1); def(p, "symmetricDifference", &set_symdiff, 1); def(p, "isSubsetOf", &set_subset, 1); def(p, "isSupersetOf", &set_superset, 1); def(p, "isDisjointFrom", &set_disjoint, 1);
+  MapIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(MapIteratorProto, "next", &mi_next, 0); tag(MapIteratorProto, "Map Iterator");
+  SetIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(SetIteratorProto, "next", &seti_next, 0); tag(SetIteratorProto, "Set Iterator");
+  p = WeakMapProto = newplain(); mkctor("WeakMap", &wmap_ctor, 0, p); def(p, "delete", &wm_delete, 1); def(p, "get", &wm_get, 1); def(p, "set", &wm_set, 2); def(p, "has", &wm_has, 1); tag(p, "WeakMap"); def(p, "getOrInsert", &wm_getorinsert, 2); def(p, "getOrInsertComputed", &wm_getorcomp, 2);
+  p = WeakSetProto = newplain(); mkctor("WeakSet", &wset_ctor, 0, p); def(p, "delete", &ws_delete, 1); def(p, "has", &ws_has, 1); def(p, "add", &ws_add, 1); tag(p, "WeakSet");
+  p = WeakRefProto = newplain(); mkctor("WeakRef", &wr_ctor, 1, p); def(p, "deref", &wr_deref, 0); tag(p, "WeakRef");
+  p = FinRegProto = newplain(); mkctor("FinalizationRegistry", &fr_ctor, 1, p); def(p, "register", &fr_register, 2); def(p, "unregister", &fr_unregister, 1); tag(p, "FinalizationRegistry");
+}

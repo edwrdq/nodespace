@@ -1,0 +1,194 @@
+// Character sets, case mapping and normalisation on top of the generated tables in unicode.bl.
+// A set is a raw block: [2] = number of ranges, [3..130] = flags for ASCII, then pairs lo, hi.
+const SETP = 131;
+array uprops[400];
+var tupper, tlower, tfold, tspecial, tccc, tcanon, tcompat, tcomp, unames;
+
+fn rawtable(n) { return alloc(T_RAW, even(n + 2)); }
+hot fn inset(s, c) {
+  var a, b, m;
+  if (c < 128) return s[c + 3];
+  a = 0; b = s[2];
+  while (a < b) { m = (a + b) / 2; if (c > s[SETP + 1 + m * 2]) a = m + 1; else b = m; }
+  return a < s[2] && c >= s[SETP + a * 2];
+}
+fn finishset(s) { var i, c; for (i = 0; i < s[2]; i++) for (c = s[SETP + i * 2]; c < 128 && c <= s[SETP + 1 + i * 2]; c++) s[c + 3] = 1; return s; }
+fn usize(id) {
+  // property data size, from the name table
+  var p, e;
+  loadnames();
+  p = unames + 2; e = p + U_NAMES;
+  while (p < e) { while (p[0]) p++; if (p[1] == id) return p[2]; p += 3; }
+}
+fn loadnames() { if (!unames) { unames = rawtable(U_NAMES + 4); u_names(unames + 2); } }
+fn uprop(id) {
+  // the set for a property, loaded on first use
+  var r, n, s, i, p = 0, k = 0;
+  if (uprops[id]) return uprops[id];
+  n = usize(id); r = rawtable(n + 4); u_load(id, r + 2);
+  s = rawtable(SETP + n + 4);
+  for (i = 0; i < n; i += 2) {
+    p += r[i + 2];
+    if (i + 1 >= n) break;
+    if (r[i + 3] == 0) continue;
+    if (k && s[SETP + k * 2 - 1] == p - 1) s[SETP + k * 2 - 1] = p + r[i + 3] - 1; else { s[SETP + k * 2] = p; s[SETP + k * 2 + 1] = p + r[i + 3] - 1; k++; }
+    p += r[i + 3];
+  }
+  s[2] = k;
+  uprops[id] = finishset(s);
+  return s;
+}
+// property set by its name, or 0
+fn upropname(name) {
+  var p, e, q, i, n = name.slen;
+  loadnames();
+  name = flat(name);
+  p = unames + 2; e = p + U_NAMES;
+  while (p < e) {
+    for (i = 0; i < n; i++) if (p[i] != name[i + 4]) break;
+    if (i == n && p[n] == 0) return uprop(p[n + 1]);
+    while (p[0]) p++;
+    p += 3;
+  }
+  return 0;
+}
+fn uniid(c) { return inset(uprop(U_IDS), c); }
+fn uniidpart(c) { return inset(uprop(U_IDC), c); }
+fn maplookup(t, n, c) {
+  // rows: first, count, step, delta
+  var a = 0, b = n / 4, m, p, d;
+  while (a < b) { m = (a + b) / 2; if (t[m * 4 + 2] > c) b = m; else a = m + 1; }
+  if (a == 0) return c;
+  p = t + a * 4 - 2;
+  d = c - p[0];
+  if (d <= (p[1] - 1) * p[2] && d % p[2] == 0) return c + p[3] - 524288;
+  return c;
+}
+fn toupper(c) {
+  if (c < 128) return c >= 'a' && c <= 'z' ? c - 32 : c;
+  if (!tupper) { tupper = rawtable(U_UPPER + 4); u_upper(tupper + 2); }
+  return maplookup(tupper, U_UPPER, c);
+}
+fn tolower(c) {
+  if (c < 128) return c >= 'A' && c <= 'Z' ? c + 32 : c;
+  if (!tlower) { tlower = rawtable(U_LOWER + 4); u_lower(tlower + 2); }
+  return maplookup(tlower, U_LOWER, c);
+}
+fn foldcase(c) {
+  if (c < 128) return c >= 'A' && c <= 'Z' ? c + 32 : c;
+  if (!tfold) { tfold = rawtable(U_FOLD + 4); u_fold(tfold + 2); }
+  return maplookup(tfold, U_FOLD, c);
+}
+fn specialupper(c) { var i; if (c < 0xDF) return 0; if (!tspecial) { tspecial = rawtable(U_SPECIAL + 4); u_special(tspecial + 2); } for (i = 2; i < U_SPECIAL + 2; i += 4) if (tspecial[i] == c) return tspecial + i + 1; return 0; }
+fn uppercase(s) {
+  var b, i, c, p, n = s.slen;
+  for (i = 0; i < n; i++) { c = s[i + 4]; if (c >= 128 || (c >= 'a' && c <= 'z')) break; }
+  if (i == n) return s;
+  b = list();
+  for (i = 0; i < n; i++) {
+    c = cpat(s, i); if (c > 65535) i++;
+    p = specialupper(c);
+    if (p) { pushcp(b, p[0]); pushcp(b, p[1]); if (p[2]) pushcp(b, p[2]); } else pushcp(b, toupper(c));
+  }
+  return bufstr(b);
+}
+fn finalsigma(s, i) {
+  var j = i - 1, c, k;
+  while (1) {
+    if (j < 0) return 0;
+    c = s[j + 4]; if (c >= 0xDC00 && c < 0xE000 && j) if (cpat(s, j - 1) > 65535) { j -= 1; c = cpat(s, j); }
+    if (!inset(uprop(U_CI), c)) { if (!inset(uprop(U_CASED), c)) return 0; break; }
+    j -= 1;
+  }
+  j = i + 1;
+  while (j < s.slen) { c = cpat(s, j); if (!inset(uprop(U_CI), c)) return !inset(uprop(U_CASED), c); j += c > 65535 ? 2 : 1; }
+  return 1;
+}
+fn lowercase(s) {
+  var b, i, c, n = s.slen;
+  for (i = 0; i < n; i++) { c = s[i + 4]; if (c >= 128 || (c >= 'A' && c <= 'Z')) break; }
+  if (i == n) return s;
+  b = list();
+  for (i = 0; i < n; i++) {
+    c = cpat(s, i);
+    if (c == 0x130) { push(b, 'i'); push(b, 0x307); }
+    else if (c == 0x3A3) push(b, finalsigma(s, i) ? 0x3C2 : 0x3C3);
+    else pushcp(b, tolower(c));
+    if (c > 65535) i++;
+  }
+  return bufstr(b);
+}
+
+// ---- normalisation ----
+fn ccclass(c) {
+  var a = 0, b, m;
+  if (c < 0x300) return 0;
+  b = U_CCC / 3;
+  while (a < b) { m = (a + b) / 2; if (tccc[m * 3 + 2] > c) b = m; else a = m + 1; }
+  if (a == 0) return 0;
+  m = a * 3 - 1;
+  return c < tccc[m] + tccc[m + 1] ? tccc[m + 2] : 0;
+}
+fn loaddecomp() {
+  var r, i;
+  if (tcanon) return 0;
+  tccc = rawtable(U_CCC + 4); u_ccc(tccc + 2);
+  tcanon = newtable(); r = rawtable(U_CANON + 4); u_canon(r + 2); dcanon = r;
+  for (i = 2; i < U_CANON + 2; i += r[i + 1] + 2) addprop(tcanon, mkint(r[i]), i, 7);
+  tcompat = newtable(); r = rawtable(U_COMPAT + 4); u_compat(r + 2); dcompat = r;
+  for (i = 2; i < U_COMPAT + 2; i += r[i + 1] + 2) addprop(tcompat, mkint(r[i]), i, 7);
+  tcomp = newtable(); r = rawtable(U_COMP + 4); u_comp(r + 2);
+  for (i = 2; i < U_COMP + 2; i += 3) addprop(tcomp, mkint(r[i] * 2097152 + r[i + 1]), r[i + 2], 7);
+}
+var dcanon, dcompat;
+fn normalize(s, compose, compat) {
+  var l, i, c, n, p, q, j, k, st, last, b;
+  s = flat(s); n = s.slen;
+  c = compose && !compat ? 0x300 : compat ? 0xA0 : 0xC0;
+  for (i = 0; i < n; i++) if (s[i + 4] >= c) break;
+  if (i == n) return s;
+  loaddecomp();
+  l = list();
+  for (i = 0; i < n; i++) {
+    c = cpat(s, i); if (c > 65535) i++;
+    if (c >= 0xAC00 && c < 0xAC00 + 11172) {
+      c -= 0xAC00;
+      push(l, 0x1100 + c / 588); push(l, 0x1161 + c % 588 / 28); if (c % 28) push(l, 0x11A7 + c % 28);
+      continue;
+    }
+    p = 0;
+    if (compat) { p = find(tcompat, mkint(c)); q = dcompat; }
+    if (!p) { p = find(tcanon, mkint(c)); q = dcanon; }
+    if (p) { q += p[1]; for (j = 0; j < q[1]; j++) push(l, q[j + 2]); } else push(l, c);
+  }
+  // canonical ordering
+  p = l.lvec + 2; n = l.llen;
+  for (i = 1; i < n; i++) {
+    k = ccclass(p[i]);
+    if (k) { c = p[i]; for (j = i; j > 0; j -= 1) { if (ccclass(p[j - 1]) <= k) break; p[j] = p[j - 1]; } p[j] = c; }
+  }
+  if (compose && n) {
+    st = -1; last = 0; j = 0;
+    for (i = 0; i < n; i++) {
+      c = p[i]; k = ccclass(c);
+      if (st >= 0 && (last < k || (last == 0 && st == j - 1))) {
+        q = compose2(p[st], c);
+        if (q) { p[st] = q; continue; }
+      }
+      if (k == 0) st = j;
+      last = k;
+      p[j] = c; j++;
+    }
+    n = j;
+  }
+  b = list();
+  for (i = 0; i < n; i++) pushcp(b, p[i]);
+  return bufstr(b);
+}
+fn compose2(a, b) {
+  var p;
+  if (a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176) return 0xAC00 + ((a - 0x1100) * 21 + b - 0x1161) * 28;
+  if (a >= 0xAC00 && a < 0xAC00 + 11172 && (a - 0xAC00) % 28 == 0 && b > 0x11A7 && b < 0x11C3) return a + b - 0x11A7;
+  p = find(tcomp, mkint(a * 2097152 + b));
+  return p ? p[1] : 0;
+}

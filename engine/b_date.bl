@@ -1,0 +1,211 @@
+// Date. d0 is the time value: a tagged integer, or NAN. Local time is UTC. Whitespace has no clock,
+// so "now" starts at a fixed moment and only timers move it.
+const DAY = 86400000;
+const EPOCH = 1767225600000;           // 2026-01-01T00:00:00Z
+var DateProto;
+fn daysfromciv(y, m, d) {
+  // days since 1970-01-01; m is 0-based and may be out of range
+  var era, yoe, doy;
+  y += fdiv(m, 12); m = fmodi(m, 12) + 1;
+  if (m <= 2) y -= 1;
+  era = fdiv(y, 400); yoe = y - era * 400;
+  doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5;
+  return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 + d - 1;
+}
+array dt[8];       // year, month, day, hour, minute, second, ms, weekday
+fn civil(t) {
+  var z = fdiv(t, DAY), r = t - z * DAY, era, doe, yoe, doy, mp, w;
+  dt[7] = fmodi(z + 4, 7);
+  z += 719468; era = fdiv(z, 146097); doe = z - era * 146097;
+  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  doy = doe - (365 * yoe + yoe / 4 - yoe / 100); mp = (5 * doy + 2) / 153;
+  dt[2] = doy - (153 * mp + 2) / 5 + 1; dt[1] = mp < 10 ? mp + 2 : mp - 10;
+  dt[0] = yoe + era * 400 + (dt[1] < 2);
+  dt[3] = r / 3600000; dt[4] = r / 60000 % 60; dt[5] = r / 1000 % 60; dt[6] = r % 1000;
+}
+fn timeclip(t) { return t > 8640000000000000 || t < -8640000000000000 ? NAN : mkint(t); }
+fn thisdate(v) { if (ty0(v) != T_DATE) typeerr("this is not a Date object."); return v.d0; }
+fn pad(b, n, w) { var s = flat(inttostr(n, 10)), i; for (i = s.slen; i < w; i++) push(b, '0'); bufs(b, s); }
+fn name3(t, i) { return substr(t, i * 3, i * 3 + 3); }
+fn dayname(i) { return name3("SunMonTueWedThuFriSat", i); }
+fn monname(i) { return name3("JanFebMarAprMayJunJulAugSepOctNovDec", i); }
+fn dyear(b, y) { if (y < 0) { push(b, '-'); y = 0 - y; } pad(b, y, 4); }
+fn datepart(b) { bufs(b, dayname(dt[7])); push(b, ' '); bufs(b, monname(dt[1])); push(b, ' '); pad(b, dt[2], 2); push(b, ' '); dyear(b, dt[0]); }
+fn timepart(b) { pad(b, dt[3], 2); push(b, ':'); pad(b, dt[4], 2); push(b, ':'); pad(b, dt[5], 2); bufs(b, " GMT+0000 (Coordinated Universal Time)"); }
+fn datestr(v, mode) {
+  // 0 full, 1 date, 2 time, 3 UTC, 4 ISO
+  var b = list(), y;
+  if (v == NAN) { if (mode == 4) rangeerr("Invalid time value"); return "Invalid Date"; }
+  civil(intval(v));
+  if (mode == 3) { bufs(b, dayname(dt[7])); push(b, ','); push(b, ' '); pad(b, dt[2], 2); push(b, ' '); bufs(b, monname(dt[1])); push(b, ' '); dyear(b, dt[0]); push(b, ' '); pad(b, dt[3], 2); push(b, ':'); pad(b, dt[4], 2); push(b, ':'); pad(b, dt[5], 2); bufs(b, " GMT"); return bufstr(b); }
+  if (mode == 4) {
+    y = dt[0]; if (y < 0 || y > 9999) { push(b, y < 0 ? '-' : '+'); pad(b, iabs(y), 6); } else pad(b, y, 4);
+    push(b, '-'); pad(b, dt[1] + 1, 2); push(b, '-'); pad(b, dt[2], 2); push(b, 'T'); pad(b, dt[3], 2); push(b, ':'); pad(b, dt[4], 2); push(b, ':'); pad(b, dt[5], 2); push(b, '.'); pad(b, dt[6], 3); push(b, 'Z');
+    return bufstr(b);
+  }
+  if (mode != 2) datepart(b);
+  if (mode == 0) push(b, ' ');
+  if (mode != 1) timepart(b);
+  return bufstr(b);
+}
+fn datetext(o) { return o.d0 == NAN ? "Invalid Date" : datestr(o.d0, 4); }
+fn dnum(w) { var v = 0, i, c; for (i = 0; i < w; i++) { c = jp + i < je ? js[jp + i] : 0; if (!isdigit(c)) return -1; v = v * 10 + c - '0'; } jp += w; return v; }
+fn dch(c) { if (jp < je) if (js[jp] == c) { jp++; return 1; } return 0; }
+fn parsedate(s) {
+  var y, mo = 1, d = 1, h = 0, mi = 0, sec = 0, ms = 0, off = 0, sg, i, k;
+  s = flat(s); js = s + 4; jp = 0; je = s.slen;
+  sg = 0; if (jp < je) if (js[0] == '+' || js[0] == '-') { sg = js[0] == '-' ? -1 : 1; jp++; }
+  y = dnum(sg ? 6 : 4);
+  if (y >= 0) {
+    if (sg < 0) { if (y == 0) return NAN; y = 0 - y; }
+    if (dch('-')) { mo = dnum(2); if (mo < 1 || mo > 12) return legacydate(s); if (dch('-')) { d = dnum(2); if (d < 1 || d > 31) return legacydate(s); } }
+    if (dch('T') || dch('t') || (jp > 9 && dch(' '))) {
+      h = dnum(2); if (h < 0 || !dch(':')) return legacydate(s);
+      mi = dnum(2); if (mi < 0) return legacydate(s);
+      if (dch(':')) { sec = dnum(2); if (sec < 0) return legacydate(s); if (dch('.') || dch(',')) { k = 0; ms = 0; while (jp < je && isdigit(js[jp])) { if (k < 3) ms = ms * 10 + js[jp] - '0'; k++; jp++; } if (!k) return NAN; while (k < 3) { ms *= 10; k++; } } }
+      if (dch('Z') || dch('z')) ;
+      else if (jp < je && (js[jp] == '+' || js[jp] == '-')) { sg = js[jp] == '-' ? -1 : 1; jp++; k = dnum(2); if (k < 0) return NAN; dch(':'); i = dnum(2); if (i < 0) return NAN; off = sg * (k * 60 + i); }
+    }
+    if (jp < je) return legacydate(s);
+    if (h > 24 || mi > 59 || sec > 59 || (h == 24 && (mi || sec || ms))) return NAN;
+    if (d > daysfromciv(y, mo, 1) - daysfromciv(y, mo - 1, 1)) return NAN;
+    return timeclip(daysfromciv(y, mo - 1, d) * DAY + h * 3600000 + mi * 60000 + sec * 1000 + ms - off * 60000);
+  }
+  return legacydate(s);
+}
+fn legacydate(s) {
+  // "Tue Mar 01 2022 10:00:00 GMT+0100 (x)", "01 Mar 2022", "Mar 1, 2022", "3/1/2022 10:00"
+  var y = -100000, mo = -1, d = -1, h = 0, mi = 0, sec = 0, off = 0, c, v, st, w, i, neg, pm = -1, ms = 0;
+  jp = 0;
+  while (jp < je) {
+    c = js[jp];
+    if (c == '(') { while (jp < je && js[jp] != ')') jp++; jp++; continue; }
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+      st = jp; while (jp < je && ((js[jp] >= 'a' && js[jp] <= 'z') || (js[jp] >= 'A' && js[jp] <= 'Z'))) jp++;
+      w = lowercase(flat(substr(s, st, jp)));
+      if (jp - st >= 3) { v = strfind("janfebmaraprmayjunjulaugsepoctnovdec", substr(w, 0, 3), 0); if (v >= 0 && v % 3 == 0) { mo = v / 3; continue; } }
+      if (streq(w, "am")) pm = 0; else if (streq(w, "pm")) pm = 1;
+      else if (streq(w, "gmt") || streq(w, "utc") || streq(w, "z") || streq(w, "t")) ;
+      else if (jp - st >= 3 && strfind("sunmontuewedthufrisat", substr(w, 0, 3), 0) >= 0) ;
+      else return NAN;
+      continue;
+    }
+    if (isdigit(c) || ((c == '-' || c == '+') && jp + 1 < je && isdigit(js[jp + 1]))) {
+      neg = c == '-' ? -1 : 1;
+      if (c == '-' || c == '+') jp++;
+      st = jp; v = 0; while (jp < je && isdigit(js[jp])) { v = v * 10 + js[jp] - '0'; jp++; }
+      if (jp < je && js[jp] == ':' && !(c == '+' || c == '-')) {
+        h = v; jp++; mi = dnum(2); if (mi < 0) return NAN;
+        if (dch(':')) { sec = dnum(2); if (sec < 0) return NAN; if (dch('.')) { i = 0; while (jp < je && isdigit(js[jp])) { if (i < 3) ms = ms * 10 + js[jp] - '0'; i++; jp++; } while (i < 3) { ms *= 10; i++; } } }
+        continue;
+      }
+      if ((c == '+' || c == '-') && d >= 0 && y > -100000) { if (jp < je && js[jp] == ':') { jp++; i = dnum(2); v = v * 100 + i; } else if (jp - st <= 2) v *= 100; off = neg * (v / 100 * 60 + v % 100); continue; }
+      if (jp < je && js[jp] == '/' && mo < 0) { mo = v - 1; jp++; continue; }
+      if (d < 0 && jp - st <= 2) { d = v; if (jp < je && js[jp] == '/') jp++; continue; }
+      if (y == -100000) { y = c == '-' && jp - st >= 4 && mo >= 0 && st > 1 && js[st - 2] == ' ' ? 0 - v : v; if (jp - st <= 2) y += y < 50 ? 2000 : 1900; continue; }
+      return NAN;
+    }
+    jp++;
+  }
+  if (mo < 0 || mo > 11 || y == -100000) return NAN;
+  if (d < 0) d = 1;
+  if (pm == 1 && h < 12) h += 12; if (pm == 0 && h == 12) h = 0;
+  if (h > 24 || mi > 59 || sec > 59 || d < 1 || d > 31) return NAN;
+  return timeclip(daysfromciv(y, mo, d) * DAY + h * 3600000 + mi * 60000 + sec * 1000 + ms - off * 60000);
+}
+// MakeTime / MakeDay from numbers in l (year, month, day, h, m, s, ms): NAN or an integer time
+fn maketime(l) {
+  var i, v, x;
+  for (i = 0; i < 7; i++) { x = at(l, i); if (!isint(x)) { if (x == NAN || x == INF || x == NINF) return 0; } }
+  for (i = 0; i < 7; i++) { v = trunc(at(l, i)); if (iabs(v) > P2[55]) return 0; tm[i] = v; }
+  if (iabs(tm[0]) > 400000 || iabs(tm[1]) > 5000000) return 0;
+  tmv = daysfromciv(tm[0], tm[1], 1) * DAY + (tm[2] - 1) * DAY + tm[3] * 3600000 + tm[4] * 60000 + tm[5] * 1000 + tm[6];
+  return 1;
+}
+array tm[8];
+var tmv;
+fn argdate(n, a) {
+  var l = list(), i, y;
+  for (i = 0; i < 7; i++) push(l, i < n ? tonumber(a[i]) : i == 2 ? 3 : 1);
+  y = at(l, 0);
+  if (y != NAN && y != INF && y != NINF) { y = trunc(y); if (y >= 0 && y <= 99) l.lvec[2] = mkint(1900 + y); }
+  return maketime(l) ? timeclip(tmv) : NAN;
+}
+fn d_ctor(this, n, a) {
+  var v, o;
+  if (NT == UNDEF) return datestr(mkint(EPOCH + now), 0);
+  if (n == 0) v = mkint(EPOCH + now);
+  else if (n == 1) {
+    if (ty0(a[0]) == T_DATE) v = a[0].d0;
+    else { v = toprimitive(a[0], 0); if (isstr(v)) v = parsedate(v); else { v = tonumber(v); v = v == NAN || v == INF || v == NINF ? NAN : timeclip(trunc(v)); } }
+  } else v = argdate(n, a);
+  o = newobj(T_DATE, protofrom(NT, DateProto), 8); o.d0 = v;
+  return o;
+}
+fn d_now(this, n, a) { return mkint(EPOCH + now); }
+fn d_parse(this, n, a) { return parsedate(tostring(a[0])); }
+fn d_utc(this, n, a) { return argdate(n ? n : 1, a); }
+fn dp_tostring(this, n, a) { return datestr(thisdate(this), 0); }
+fn dp_todate(this, n, a) { return datestr(thisdate(this), 1); }
+fn dp_totime(this, n, a) { return datestr(thisdate(this), 2); }
+fn dp_toutc(this, n, a) { return datestr(thisdate(this), 3); }
+fn dp_toiso(this, n, a) { return datestr(thisdate(this), 4); }
+fn locdate(v, mode) {
+  var b = list(), h;
+  if (v == NAN) return "Invalid Date";
+  civil(intval(v));
+  if (mode != 2) { pad(b, dt[1] + 1, 1); push(b, '/'); pad(b, dt[2], 1); push(b, '/'); dyear(b, dt[0]); }
+  if (mode == 0) { push(b, ','); push(b, ' '); }
+  if (mode != 1) { h = dt[3] % 12; pad(b, h ? h : 12, 1); push(b, ':'); pad(b, dt[4], 2); push(b, ':'); pad(b, dt[5], 2); bufs(b, dt[3] < 12 ? " AM" : " PM"); }
+  return bufstr(b);
+}
+fn dp_loc(this, n, a) { return locdate(thisdate(this), 0); }
+fn dp_locd(this, n, a) { return locdate(thisdate(this), 1); }
+fn dp_loct(this, n, a) { return locdate(thisdate(this), 2); }
+fn dp_tojson(this, n, a) { var o = toobject(this), v = toprimitive(o, 1); if (isnum(v)) if (!finite(v)) return NULL; return call0(get(o, "toISOString"), o); }
+fn dp_getfield(this, n, a) { var v = thisdate(this), k = CALLEE.d4; if (v == NAN) return NAN; civil(intval(v)); return mkint(k == 8 ? dt[0] - 1900 : dt[k]); }
+fn dp_time(this, n, a) { return thisdate(this); }
+fn dp_tz(this, n, a) { return thisdate(this) == NAN ? NAN : 1; }
+fn dp_settime(this, n, a) { var v; thisdate(this); v = tonumber(a[0]); v = v == NAN || v == INF || v == NINF ? NAN : timeclip(trunc(v)); this.d0 = v; return v; }
+fn dp_setfield(this, n, a) {
+  // d4 first field, d5 how many fields it accepts
+  var v = thisdate(this), c = CALLEE, k = c.d4, m = c.d5, l = list(), i, x = list(), bad = 0;
+  for (i = 0; i < m && (i < n || i == 0); i++) push(x, tonumber(a[i]));
+  if (v == NAN) { if (k) return NAN; v = 1; }
+  civil(intval(v));
+  for (i = 0; i < 7; i++) push(l, i >= k && i < k + x.llen ? at(x, i - k) : mkint(dt[i]));
+  v = maketime(l) ? timeclip(tmv) : NAN;
+  this.d0 = v;
+  return v;
+}
+fn dp_setyear(this, n, a) {
+  var v = thisdate(this), y = tonumber(a[0]), l = list(), i;
+  if (y == NAN) { this.d0 = NAN; return NAN; }
+  if (y != INF && y != NINF) { i = trunc(y); if (i >= 0 && i <= 99) y = mkint(1900 + i); }
+  civil(v == NAN ? 0 : intval(v)); push(l, y); for (i = 1; i < 7; i++) push(l, mkint(dt[i]));
+  v = maketime(l) ? timeclip(tmv) : NAN; this.d0 = v;
+  return v;
+}
+fn dp_toprim(this, n, a) {
+  var h = a[0], i, f, r;
+  needobj(this, "Date.prototype[Symbol.toPrimitive]");
+  if (!isstr(h)) typeerr("Invalid hint");
+  h = streq(h, "number") ? 1 : streq(h, "string") || streq(h, "default") ? 2 : 0;
+  if (!h) typeerr("Invalid hint");
+  for (i = 0; i < 2; i++) { f = get(this, (h == 2) == (i == 0) ? "toString" : "valueOf"); if (callable(f)) { r = call0(f, this); if (!isobj(r)) return r; } }
+  typeerr("Cannot convert object to primitive value");
+}
+fn dfield(p, name, k) { var f = def(p, concat2("get", name), &dp_getfield, 0); f.d4 = k; if (k != 7) f = def(p, concat2("getUTC", name), &dp_getfield, 0); else f = def(p, concat2("getUTC", name), &dp_getfield, 0); f.d4 = k; }
+fn dsetter(p, name, k, m) { var f = def(p, concat2("set", name), &dp_setfield, m); f.d4 = k; f.d5 = m; f = def(p, concat2("setUTC", name), &dp_setfield, m); f.d4 = k; f.d5 = m; }
+fn initdate() {
+  var p = newplain(), c = mkctor("Date", &d_ctor, 7, p), f;
+  DateProto = p;
+  def(c, "now", &d_now, 0); def(c, "parse", &d_parse, 1); def(c, "UTC", &d_utc, 7);
+  def(p, "toString", &dp_tostring, 0); def(p, "toDateString", &dp_todate, 0); def(p, "toTimeString", &dp_totime, 0); def(p, "toISOString", &dp_toiso, 0); f = def(p, "toUTCString", &dp_toutc, 0); addprop(p, "toGMTString", f, 5);
+  def(p, "toLocaleString", &dp_loc, 0); def(p, "toLocaleDateString", &dp_locd, 0); def(p, "toLocaleTimeString", &dp_loct, 0); def(p, "toJSON", &dp_tojson, 1);
+  def(p, "getTime", &dp_time, 0); def(p, "valueOf", &dp_time, 0); def(p, "getTimezoneOffset", &dp_tz, 0); def(p, "setTime", &dp_settime, 1);
+  dfield(p, "FullYear", 0); dfield(p, "Month", 1); dfield(p, "Date", 2); dfield(p, "Hours", 3); dfield(p, "Minutes", 4); dfield(p, "Seconds", 5); dfield(p, "Milliseconds", 6); dfield(p, "Day", 7);
+  f = def(p, "getYear", &dp_getfield, 0); f.d4 = 8; def(p, "setYear", &dp_setyear, 1);
+  dsetter(p, "FullYear", 0, 3); dsetter(p, "Month", 1, 2); dsetter(p, "Date", 2, 1); dsetter(p, "Hours", 3, 4); dsetter(p, "Minutes", 4, 3); dsetter(p, "Seconds", 5, 2); dsetter(p, "Milliseconds", 6, 1);
+  addprop(p, SYM_TOPRIMITIVE, mknative(&dp_toprim, "[Symbol.toPrimitive]", 1), F_C);
+}

@@ -1,0 +1,947 @@
+// Regular expressions: a parser, a compiler to a small instruction set, and a backtracking matcher.
+enum { RN_EMPTY, RN_CHAR, RN_SET, RN_ANY, RN_SEQ, RN_ALT, RN_GROUP, RN_QUANT, RN_ASSERT, RN_LOOK, RN_REF }
+enum { R_CHAR, R_CHARI, R_ANY, R_ALL, R_SET, R_NSET, R_SETI, R_NSETI, R_BOL, R_BOLM, R_EOL, R_EOLM, R_WB, R_SAVE, R_SPLIT, R_SPLITL, R_JMP, R_REF, R_LOOK, R_LOOKEND, R_NLOOKEND, R_INIT, R_LOOP, R_BODY, R_END, R_STAR, R_MATCH }
+fields 2 { rk, ra, rb, rc2, rd, re2 }
+var rs, rp, rn, ru, rv, ri, rmul, rdot, rnamed, rgroups, rcount, rnames;   // parser state
+var rcode, rregs;                                                        // compiler state
+var rr, rnpos;                                                           // matcher registers
+fields 2 { xcode, xgroups, xnames, xuni, xregs, xsrc, xflags }           // compiled program
+var rxcache, RESTR, REFLAGS;
+
+fn rxerr(msg) { synerr(concat("Invalid regular expression: ", msg)); }
+fn rnode(k, a, b, c, d) { var n = alloc(T_VEC, 8); n.rk = k; n.ra = a; n.rb = b; n.rc2 = c; n.rd = d; return n; }
+fn rxcur() { return rp < rn ? rs[rp] : -1; }
+fn rxat(i) { return rp + i < rn ? rs[rp + i] : -1; }
+// next character: a code point in unicode mode
+fn rxnext() {
+  var c = rs[rp], d;
+  rp++;
+  if (ru && c >= 0xD800 && c < 0xDC00 && rp < rn) { d = rs[rp]; if (d >= 0xDC00 && d < 0xE000) { rp++; return 65536 + (c - 0xD800) * 1024 + d - 0xDC00; } }
+  return c;
+}
+// ---- sets under construction: lists of lo * 2^21 + hi ----
+fn addrange(l, a, b) { push(l, a * 2097152 + b); }
+fn setnorm(l) {
+  var r = list(), i, a, b, x, y;
+  if (l.llen == 0) return r;
+  sortints(l);
+  x = at(l, 0); a = x / 2097152; b = x % 2097152;
+  for (i = 1; i < l.llen; i++) { y = at(l, i); if (y / 2097152 <= b + 1) { if (y % 2097152 > b) b = y % 2097152; } else { addrange(r, a, b); a = y / 2097152; b = y % 2097152; } }
+  addrange(r, a, b);
+  return r;
+}
+fn setinv(l) {
+  var r = list(), i, p = 0, x;
+  l = setnorm(l);
+  for (i = 0; i < l.llen; i++) { x = at(l, i); if (x / 2097152 > p) addrange(r, p, x / 2097152 - 1); p = x % 2097152 + 1; }
+  if (p <= 0x10FFFF) addrange(r, p, 0x10FFFF);
+  return r;
+}
+fn setjoin(a, b) { var i; for (i = 0; i < b.llen; i++) push(a, at(b, i)); return a; }
+fn setand(a, b) { return setinv(setjoin(setinv(a), setinv(b))); }
+fn addset(l, s) { var i; for (i = 0; i < s[2]; i++) addrange(l, s[SETP + i * 2], s[SETP + 1 + i * 2]); }
+fn mkset(l) {
+  var s, i;
+  l = setnorm(l);
+  s = rawtable(SETP + l.llen * 2 + 2); s[2] = l.llen;
+  for (i = 0; i < l.llen; i++) { s[SETP + i * 2] = at(l, i) / 2097152; s[SETP + 1 + i * 2] = at(l, i) % 2097152; }
+  return finishset(s);
+}
+fn rxcanon(c, uni) {
+  var u;
+  if (uni) return foldcase(c);
+  if (c < 128) return c >= 'a' && c <= 'z' ? c - 32 : c;
+  if (c > 65535) return c;
+  if (specialupper(c)) return c;
+  u = toupper(c);
+  return u < 128 ? c : u;
+}
+// add the canonical form of every member
+fn setcanon(l) {
+  var s = mkset(l), i, j, c, d, t, n, lo, hi;
+  l = setnorm(l);
+  n = l.llen;
+  rxcanon(0x100, ru);
+  t = ru ? tfold : tupper; j = ru ? U_FOLD : U_UPPER;
+  for (c = 'A'; c <= 'Z'; c++) { if (s[c + 3] && ru) addrange(l, c + 32, c + 32); if (s[c + 35] && !ru) addrange(l, c, c); }
+  if (n) if (at(l, n - 1) % 2097152 >= 128)
+    for (i = 2; i < j + 2; i += 4) for (d = 0; d < t[i + 1]; d++) { c = t[i] + d * t[i + 2]; if (c >= 128) if (inset(s, c)) addrange(l, rxcanon(c, ru), rxcanon(c, ru)); }
+  return l;
+}
+fn wordset(l) { addrange(l, '0', '9'); addrange(l, 'A', 'Z'); addrange(l, '_', '_'); addrange(l, 'a', 'z'); if (ru && ri) { addrange(l, 0x17F, 0x17F); addrange(l, 0x212A, 0x212A); } }
+fn spaceset(l) { addrange(l, 9, 13); addrange(l, 32, 32); addrange(l, 0xA0, 0xA0); addrange(l, 0x1680, 0x1680); addrange(l, 0x2000, 0x200A); addrange(l, 0x2028, 0x2029); addrange(l, 0x202F, 0x202F); addrange(l, 0x205F, 0x205F); addrange(l, 0x3000, 0x3000); addrange(l, 0xFEFF, 0xFEFF); }
+// \d \D \s \S \w \W \p \P after the backslash; returns a set or 0 (nothing consumed)
+fn classescape() {
+  var c = rxcur(), l = list(), s, b, neg = 0;
+  switch (c) {
+    case 'd': addrange(l, '0', '9');
+    case 'D': addrange(l, '0', '9'); l = setinv(l);
+    case 's': spaceset(l);
+    case 'S': spaceset(l); l = setinv(l);
+    case 'w': wordset(l);
+    case 'W': wordset(l); l = setinv(l);
+    case 'p', 'P':
+      if (!ru) return 0;
+      rp++;
+      if (rxcur() != '{') rxerr("Invalid property name");
+      rp++; b = list();
+      while (rxcur() != '}') { if (rp >= rn) rxerr("Invalid property name"); push(b, rs[rp]); rp++; }
+      b = propname(bufstr(b));
+      s = upropname(b);
+      if (!s) { if (rv && c == 'p') if (stringprop(b, l)) { rp++; return l; } rxerr("Invalid property name"); }
+      addset(l, s);
+      if (c == 'P') { if (rv && ri) l = setcanon(l); l = setinv(l); }
+    default: return 0;
+  }
+  rp++;
+  return l;
+}
+fn propname(s) {
+  // normalise "General_Category=X" and "Script=X"; plain general categories need no prefix
+  var i = strfind(s, "=", 0), k, v;
+  if (i < 0) { if (strfind(s, "sc", 0) == 0 && 0) return s; v = concat("gc=", s); if (upropname(flat(v))) return flat(v); return s; }
+  k = substr(s, 0, i); v = substr(s, i + 1, s.slen);
+  if (streq(k, "General_Category") || streq(k, "gc")) return flat(concat("gc=", v));
+  if (streq(k, "Script") || streq(k, "sc")) return flat(concat("sc=", v));
+  if (streq(k, "Script_Extensions") || streq(k, "scx")) return flat(concat("scx=", v));
+  return "=";
+}
+fn rxhex(n) { var v = 0, i, h; for (i = 0; i < n; i++) { h = rxat(i) < 0 ? 99 : hexval(rxat(i)); if (h > 15) return -1; v = v * 16 + h; } rp += n; return v; }
+// \u escape after the u; -1 when malformed (position restored)
+fn rxuni() {
+  var st = rp, v, d;
+  if (ru && rxcur() == '{') {
+    rp++; v = 0;
+    if (rxcur() == '}') { rp = st; return -1; }
+    while (rxcur() != '}') { d = rxcur() < 0 ? 99 : hexval(rxcur()); if (d > 15) { rp = st; return -1; } v = v * 16 + d; if (v > 0x10FFFF) { rp = st; return -1; } rp++; }
+    rp++;
+    return v;
+  }
+  v = rxhex(4);
+  if (v >= 0xD800 && v < 0xDC00 && ru) if (rxcur() == '\\' && rxat(1) == 'u') { st = rp; rp += 2; d = rxhex(4); if (d >= 0xDC00 && d < 0xE000) return 65536 + (v - 0xD800) * 1024 + d - 0xDC00; rp = st; }
+  return v;
+}
+fn syntaxchar(c) { return c == '^' || c == '$' || c == '\\' || c == '.' || c == '*' || c == '+' || c == '?' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '|' || c == '/'; }
+// a character escape after the backslash, giving one character
+fn charescape(incls) {
+  var c = rxnext(), v, st;
+  switch (c) {
+    case 't': return 9;
+    case 'n': return 10;
+    case 'v': return 11;
+    case 'f': return 12;
+    case 'r': return 13;
+    case 'c':
+      v = rxcur();
+      if ((v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') || (incls && !ru && v >= 0 && (isdigit(v) || v == '_'))) { rp++; return v % 32; }
+      if (ru) rxerr("Invalid unicode escape");
+      rp -= 1;
+      return '\\';
+    case 'x': v = rxhex(2); if (v >= 0) return v; if (ru) rxerr("Invalid escape"); return 'x';
+    case 'u': v = rxuni(); if (v >= 0) return v; if (ru) rxerr("Invalid Unicode escape"); return 'u';
+    case '0', '1', '2', '3', '4', '5', '6', '7':
+      if (ru) { if (c == '0' && !(rxcur() >= '0' && rxcur() <= '9')) return 0; rxerr("Invalid escape"); }
+      v = c - '0';
+      if (rxcur() >= '0' && rxcur() <= '7') { v = v * 8 + rxcur() - '0'; rp++; if (v < 32) if (rxcur() >= '0' && rxcur() <= '7') { v = v * 8 + rxcur() - '0'; rp++; } }
+      return v;
+  }
+  if (ru) { if (syntaxchar(c) || (incls && c == '-')) return c; rxerr("Invalid escape"); }
+  if (c == 'k' && rnamed) rxerr("Invalid named reference");
+  return c;
+}
+// [ ... ] after the bracket
+fn parseclass() {
+  var l = list(), neg = 0, a, b, s, st;
+  if (rxcur() == '^') { neg = 1; rp++; }
+  while (rxcur() != ']') {
+    if (rp >= rn) rxerr("Unterminated character class");
+    a = classatom(); if (a >= 0) s = 0; else { s = clsset; setjoin(l, s); }
+    if (rxcur() == '-' && rxat(1) != ']' && rp + 1 < rn) {
+      rp++;
+      b = classatom();
+      if (a < 0 || b < 0) {
+        if (ru) rxerr("Invalid character class");
+        if (a >= 0) addrange(l, a, a);
+        if (b >= 0) addrange(l, b, b); else setjoin(l, clsset);
+        addrange(l, '-', '-');
+      } else { if (a > b) rxerr("Range out of order in character class"); addrange(l, a, b); }
+    } else if (a >= 0) addrange(l, a, a);
+  }
+  rp++;
+  return setnode(l, neg);
+}
+var clsset;
+fn classatom() {
+  var c, s;
+  if (rxcur() != '\\') return rxnext();
+  rp++;
+  if (rp >= rn) rxerr("\\ at end of pattern");
+  if (rxcur() == 'b') { rp++; return 8; }
+  s = classescape();
+  if (s) { clsset = s; return -1; }
+  if (!ru && rxcur() == 'c') { c = rxat(1); if (!(c >= 0 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isdigit(c) || c == '_'))) return '\\'; }
+  if (!ru) if (rxcur() == '8' || rxcur() == '9') { c = rxcur(); rp++; return c; }
+  return charescape(1);
+}
+fn setnode(l, neg) { if (ri) l = setcanon(l); return rnode(RN_SET, mkset(l), neg, ri, 0); }
+// ---- v flag: set notation; a value is [set list, strings list] ----
+fn vclass() {
+  var neg = 0, r = list(), st = list(), a, b, op = 0, c, s2, i, first = 1;
+  stackcheck();
+  if (rxcur() == '^') { neg = 1; rp++; }
+  while (rxcur() != ']') {
+    if (rp >= rn) rxerr("Unterminated character class");
+    if (rxcur() == '&' && rxat(1) == '&') { if (first || op == 2 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 1; rp += 2; if (rxcur() == '&') rxerr("Invalid character in character class"); a = voperand(); r = setand(r, clsset); st = strand(st, clsstr, 1); continue; }
+    if (rxcur() == '-' && rxat(1) == '-') { if (first || op == 1 || (op == 0 && !single)) rxerr("Invalid set operation in character class"); op = 2; rp += 2; a = voperand(); r = setand(r, setinv(clsset)); st = strand(st, clsstr, 0); continue; }
+    if (op) rxerr("Invalid set operation in character class");
+    a = voperand(); s2 = clsstr;
+    if (rxcur() == '-' && rxat(1) != '-') {
+      if (a < 0) rxerr("Invalid character class");
+      rp++; b = voperand();
+      if (b < 0 || a > b) rxerr("Range out of order in character class");
+      clsset = list(); addrange(clsset, a, b); if (ri) clsset = setcanon(clsset);
+      single = 0;
+    } else single = first;
+    if (first && single) single = 1; else single = 0;
+    setjoin(r, clsset); setjoin(st, s2);
+    first = 0;
+  }
+  rp++;
+  if (neg) { if (st.llen) rxerr("Negated character class may contain strings"); r = setinv(r); }
+  clsset = r; clsstr = st;
+  return neg;
+}
+var clsstr, single;
+fn strand(a, b, keep) {
+  var r = list(), i, j, hit;
+  for (i = 0; i < a.llen; i++) { hit = 0; for (j = 0; j < b.llen; j++) if (streq(at(a, i), at(b, j))) hit = 1; if (hit == keep) push(r, at(a, i)); }
+  return r;
+}
+fn dblpunct(c) { return c == '&' || c == '!' || c == '#' || c == '$' || c == '%' || c == '*' || c == '+' || c == ',' || c == '.' || c == ':' || c == ';' || c == '<' || c == '=' || c == '>' || c == '?' || c == '@' || c == '^' || c == '`' || c == '~'; }
+fn voperand() {
+  // returns a character, or -1 for a set in clsset / clsstr
+  var c = rxcur(), l, s, b, sv;
+  if (c == '[') { rp++; sv = single; vclass(); single = sv; return -1; }
+  clsstr = list();
+  if (c == '\\') {
+    rp++;
+    if (rp >= rn) rxerr("\\ at end of pattern");
+    if (rxcur() == 'q') {
+      rp++; if (rxcur() != '{') rxerr("Invalid escape");
+      rp++; l = list(); s = list(); b = list();
+      while (1) {
+        c = rxcur();
+        if (c < 0) rxerr("Invalid escape");
+        if (c == '|' || c == '}') {
+          b = bufstr(b);
+          if (b.slen && (b.slen == 1 || (b.slen == 2 && cpat(b, 0) > 65535))) addrange(l, cpat(b, 0), cpat(b, 0)); else push(s, b);
+          b = list(); rp++;
+          if (c == '}') break;
+          continue;
+        }
+        pushcp(b, vchar());
+      }
+      clsset = ri ? setcanon(l) : l; clsstr = s;
+      return -1;
+    }
+    s = classescape();
+    if (s) { clsset = ri ? setcanon(s) : s; return -1; }
+    rp -= 1;
+  }
+  c = vchar();
+  clsset = list(); addrange(clsset, c, c); if (ri) clsset = setcanon(clsset);
+  return c;
+}
+fn vchar() {
+  var c = rxcur();
+  if (c == '\\') {
+    rp++; c = rxcur();
+    if (c < 0) rxerr("\\ at end of pattern");
+    if (c == 'b') { rp++; return 8; }
+    if (dblpunct(c) || c == '-') { rp++; return c; }
+    return charescape(1);
+  }
+  if (c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '-' || c == '|') rxerr("Invalid character in character class");
+  if (dblpunct(c) && rxat(1) == c) rxerr("Invalid set operation in character class");
+  return rxnext();
+}
+// strings in a class become an alternation, longest first
+fn vnode(neg) {
+  var alts, i, j, s, seq, l = clsset, st = clsstr, n = setnode(l, 0), len, m;
+  if (st.llen == 0) return n;
+  alts = list();
+  for (len = 40; len >= 0; len -= 1) {
+    if (len == 1) push(alts, n);
+    for (i = 0; i < st.llen; i++) if (at(st, i).slen == len) {
+      s = flat(at(st, i)); seq = list();
+      for (j = 0; j < s.slen; j++) { m = cpat(s, j); if (m > 65535) j++; push(seq, charnode(m)); }
+      push(alts, rnode(RN_SEQ, seq, 0, 0, 0));
+    }
+  }
+  return rnode(RN_ALT, alts, 0, 0, 0);
+}
+fn charnode(c) { return rnode(RN_CHAR, ri ? rxcanon(c, ru) : c, ri, 0, 0); }
+// ---- patterns ----
+var raltpath;
+fn number() { var v = 0; while (rp < rn && isdigit(rs[rp])) { if (v < 4611686018427387904) v = v * 10 + rs[rp] - '0'; rp++; } return v; }
+// parse {n,m} at rp; sets qmin, qmax; 0 if it is not a quantifier
+var qmin, qmax;
+fn bracequant() {
+  var st = rp;
+  rp++;
+  if (rxcur() < '0' || rxcur() > '9') { rp = st; return 0; }
+  qmin = number(); qmax = qmin;
+  if (rxcur() == ',') { rp++; if (rxcur() >= '0' && rxcur() <= '9') qmax = number(); else qmax = -1; }
+  if (rxcur() != '}') { rp = st; return 0; }
+  rp++;
+  return 1;
+}
+fn parseterm() {
+  var c = rs[rp], n, g0 = rcount, quant = 1, d, v, greedy, st;
+  switch (c) {
+    case '^': rp++; return rnode(RN_ASSERT, rmul ? R_BOLM : R_BOL, 0, 0, 0);
+    case '$': rp++; return rnode(RN_ASSERT, rmul ? R_EOLM : R_EOL, 0, 0, 0);
+    case '(': n = parsegroup(); if (n.rk == RN_LOOK) quant = !ru && !n.rb;
+    case '.': rp++; n = rnode(RN_ANY, rdot, 0, 0, 0);
+    case '[': rp++; if (rv) n = vnode(vclass()); else n = parseclass();
+    case '*', '+', '?': rxerr("Nothing to repeat");
+    case '{': if (ru) rxerr("Nothing to repeat"); if (bracequant()) rxerr("Nothing to repeat"); rp++; n = charnode(c);
+    case ']', '}': if (ru) rxerr("Lone quantifier brackets"); rp++; n = charnode(c);
+    case '\\':
+      rp++;
+      if (rp >= rn) rxerr("\\ at end of pattern");
+      d = rs[rp];
+      if (d == 'b' || d == 'B') { rp++; n = list(); wordset(n); return rnode(RN_ASSERT, R_WB, mkset(n), d == 'B', 0); }
+      if (d >= '1' && d <= '9') {
+        st = rp; v = number();
+        if (v <= rgroups) { n = list(); push(n, v); n = rnode(RN_REF, n, ri, 0, 0); }
+        else { if (ru) rxerr("Invalid escape"); rp = st; if (d >= '8') { rp++; n = charnode(d); } else n = charnode(charescape(0)); }
+      } else if (d == 'k' && (ru || rnamed)) {
+        rp++; if (rxcur() != '<') rxerr("Invalid named reference");
+        rp++; v = groupname(); n = list(); n = rnode(RN_REF, n, ri, v, 0);
+        push(rrefs, n);
+      } else { n = classescape(); n = n ? classnode(n) : charnode(charescape(0)); }
+    default: c = rxnext(); n = charnode(c);
+  }
+  if (rp >= rn) return n;
+  c = rs[rp];
+  if (c == '*') { qmin = 0; qmax = -1; rp++; } else if (c == '+') { qmin = 1; qmax = -1; rp++; } else if (c == '?') { qmin = 0; qmax = 1; rp++; }
+  else if (c == '{') { if (!bracequant()) { if (ru) rxerr("Incomplete quantifier"); return n; } }
+  else return n;
+  if (!quant) rxerr("Nothing to repeat");
+  if (qmax >= 0 && qmin > qmax) rxerr("numbers out of order in {} quantifier");
+  greedy = 1;
+  if (rxcur() == '?') { greedy = 0; rp++; }
+  c = rnode(RN_QUANT, n, qmin, qmax, greedy);
+  c.re2 = g0 * 65536 + rcount;
+  return c;
+}
+fn classnode(s) { if (rv && clsstrp) { clsset = ri ? setcanon(s) : s; clsstr = clsstrp; clsstrp = 0; return vnode(0); } return setnode(s, 0); }
+var rrefs, clsstrp;
+fn stringprop(name, l) { return 0; }
+fn groupname() {
+  var b = list(), c;
+  while (1) {
+    if (rp >= rn) rxerr("Invalid capture group name");
+    c = rs[rp];
+    if (c == '>') { rp++; break; }
+    if (c == '\\') { rp++; if (rxcur() != 'u') rxerr("Invalid Unicode escape"); rp++; c = ru; ru = 1; c = rxuni() + c * 4194304; ru = c / 4194304; c = c % 4194304; if (c > 0x10FFFF) rxerr("Invalid Unicode escape"); }
+    else { c = ru; ru = 1; c = rxnext() + c * 4194304; ru = c / 4194304; c = c % 4194304; }
+    if (!(b.llen ? idpart(c) : idstart(c))) rxerr("Invalid capture group name");
+    pushcp(b, c);
+  }
+  if (!b.llen) rxerr("Invalid capture group name");
+  return atomize(bufstr(b));
+}
+fn parsegroup() {
+  var n, idx, c, si, sm, sd, d, on, off, neg, i;
+  rp++;
+  if (rxcur() == '?') {
+    c = rxat(1);
+    if (c == '=' || c == '!') { rp += 2; n = closing(); return rnode(RN_LOOK, n, 0, c == '!', 0); }
+    if (c == '<') {
+      d = rxat(2);
+      if (d == '=' || d == '!') { rp += 3; n = closing(); return rnode(RN_LOOK, n, 1, d == '!', 0); }
+      rp += 2; c = groupname();
+      rcount++; idx = rcount;
+      addname(c, idx);
+      n = closing();
+      return rnode(RN_GROUP, n, idx, 0, 0);
+    }
+    if (c == ':') { rp += 2; return rnode(RN_GROUP, closing(), 0, 0, 0); }
+    // modifiers (?ims-ims:
+    rp++; si = ri; sm = rmul; sd = rdot; on = off = 0; neg = 0;
+    while (1) {
+      c = rxcur();
+      if (c == ':') break;
+      if (c == '-') { if (neg) rxerr("Invalid group"); neg = 1; rp++; continue; }
+      d = c == 'i' ? 1 : c == 'm' ? 2 : c == 's' ? 4 : 0;
+      if (!d) rxerr("Invalid group");
+      if (on / d % 2 || off / d % 2) rxerr("Invalid group");
+      if (neg) off += d; else on += d;
+      rp++;
+    }
+    if (neg && !on && !off) rxerr("Invalid group");
+    rp++;
+    if (on % 2) ri = 1; if (on / 2 % 2) rmul = 1; if (on / 4) rdot = 1;
+    if (off % 2) ri = 0; if (off / 2 % 2) rmul = 0; if (off / 4) rdot = 0;
+    n = closing();
+    ri = si; rmul = sm; rdot = sd;
+    return rnode(RN_GROUP, n, 0, 0, 0);
+  }
+  rcount++; idx = rcount;
+  return rnode(RN_GROUP, closing(), idx, 0, 0);
+}
+// names: list of name, index, path of alternatives it sits in
+fn addname(name, idx) {
+  var i, j, p, q, ok, n;
+  for (i = 0; i < rnames.llen; i += 3) if (at(rnames, i) == name) {
+    // allowed only when the two groups are in different alternatives of the same disjunction
+    p = at(rnames, i + 2); q = raltpath; ok = 0; n = p.llen < q.llen ? p.llen : q.llen;
+    for (j = 0; j < n; j += 2) { if (at(p, j) != at(q, j)) break; if (at(p, j + 1) != at(q, j + 1)) { ok = 1; break; } }
+    if (!ok) rxerr("Duplicate capture group name");
+  }
+  push(rnames, name); push(rnames, idx); q = list(); setjoin(q, raltpath); push(rnames, q);
+}
+var rdisj;
+fn disjunction() {
+  // parsealt with the path of enclosing alternatives kept in raltpath
+  var alts = list(), seq, n, k = raltpath.llen;
+  stackcheck();
+  rdisj++;
+  push(raltpath, rdisj); push(raltpath, 0);
+  while (1) {
+    seq = list();
+    while (rp < rn && rs[rp] != '|' && rs[rp] != ')') push(seq, parseterm());
+    push(alts, seq.llen == 1 ? at(seq, 0) : rnode(RN_SEQ, seq, 0, 0, 0));
+    if (rxcur() != '|') break;
+    rp++;
+    raltpath.lvec[k + 3] = raltpath.lvec[k + 3] + 1;
+  }
+  raltpath.llen = k;
+  return alts.llen == 1 ? at(alts, 0) : rnode(RN_ALT, alts, 0, 0, 0);
+}
+fn closing() { var n = disjunction(); if (rxcur() != ')') rxerr("Unterminated group"); rp++; return n; }
+fn prescan() {
+  // count groups and look for names
+  var i, c, cls = 0;
+  rgroups = 0; rnamed = 0;
+  for (i = 0; i < rn; i++) {
+    c = rs[i];
+    if (c == '\\') i++;
+    else if (c == '[') cls = 1;
+    else if (c == ']') cls = 0;
+    else if (c == '(' && !cls) {
+      if (i + 1 < rn && rs[i + 1] == '?') { if (i + 3 < rn && rs[i + 2] == '<' && rs[i + 3] != '=' && rs[i + 3] != '!') { rgroups++; rnamed = 1; } }
+      else rgroups++;
+    }
+  }
+}
+fn hasflag(f, c) { return strfind(f, charstr(c), 0) >= 0; }
+fn checkflags(f) {
+  var i, c;
+  f = flat(f);
+  for (i = 0; i < f.slen; i++) {
+    c = f[i + 4];
+    if (!(c == 'd' || c == 'g' || c == 'i' || c == 'm' || c == 's' || c == 'u' || c == 'v' || c == 'y') || strfind(f, charstr(c), i + 1) >= 0) synerr(concat("Invalid flags supplied to RegExp constructor '", concat(f, "'")));
+  }
+  if (hasflag(f, 'u') && hasflag(f, 'v')) synerr(concat("Invalid flags supplied to RegExp constructor '", concat(f, "'")));
+}
+fn rxparse(s, f) {
+  var n, i, j, r, hit;
+  checkflags(f);
+  s = flat(s); rs = s + 4; rn = s.slen; rp = 0; rxsrc = s;
+  rv = hasflag(f, 'v'); ru = rv || hasflag(f, 'u'); ri = hasflag(f, 'i'); rmul = hasflag(f, 'm'); rdot = hasflag(f, 's');
+  prescan();
+  rcount = 0; rnames = list(); rrefs = list(); raltpath = list(); rdisj = 0; clsstrp = 0;
+  n = disjunction();
+  if (rp < rn) rxerr("Unmatched ')'");
+  for (i = 0; i < rrefs.llen; i++) {
+    r = at(rrefs, i); hit = 0;
+    for (j = 0; j < rnames.llen; j += 3) if (at(rnames, j) == r.rc2) { push(r.ra, at(rnames, j + 1)); hit = 1; }
+    if (!hit) rxerr("Invalid named capture referenced");
+  }
+  return n;
+}
+var rxsrc;
+fn checkregex(s, f) { rxparse(s, f); }
+
+// ---- compiler ----
+fn r0(a) { push(rcode, a); }
+fn r1(a, b) { push(rcode, a); push(rcode, b); }
+fn r2(a, b, c) { push(rcode, a); push(rcode, b); push(rcode, c); }
+fn simplenode(n) { return n.rk == RN_CHAR && (n.ra < 65536 || 1) || n.rk == RN_SET || n.rk == RN_ANY; }
+fn rxgen(n, dir) {
+  var l, i, a, b, k, r;
+  stackcheck();
+  switch (n.rk) {
+    case RN_EMPTY: ;
+    case RN_CHAR: r2(n.rb ? R_CHARI : R_CHAR, n.ra, dir);
+    case RN_SET: r2(n.rc2 ? n.rb ? R_NSETI : R_SETI : n.rb ? R_NSET : R_SET, n.ra, dir);
+    case RN_ANY: r2(n.ra ? R_ALL : R_ANY, 0, dir);
+    case RN_SEQ: l = n.ra; if (dir > 0) for (i = 0; i < l.llen; i++) rxgen(at(l, i), dir); else for (i = l.llen - 1; i >= 0; i -= 1) rxgen(at(l, i), dir);
+    case RN_ALT:
+      l = n.ra; b = list();
+      for (i = 0; i < l.llen; i++) {
+        if (i + 1 < l.llen) { r1(R_SPLIT, 0); a = rcode.llen - 1; }
+        rxgen(at(l, i), dir);
+        if (i + 1 < l.llen) { r1(R_JMP, 0); push(b, rcode.llen - 1); rcode.lvec[a + 2] = rcode.llen; }
+      }
+      for (i = 0; i < b.llen; i++) rcode.lvec[at(b, i) + 2] = rcode.llen;
+    case RN_GROUP:
+      if (n.rb) r1(R_SAVE, n.rb * 2 + (dir < 0));
+      rxgen(n.ra, dir);
+      if (n.rb) r1(R_SAVE, n.rb * 2 + (dir > 0));
+    case RN_ASSERT: if (n.ra == R_WB) r2(R_WB, n.rb, n.rc2); else r0(n.ra);
+    case RN_REF: push(rcode, R_REF); push(rcode, n.ra); push(rcode, n.rb); push(rcode, dir);
+    case RN_LOOK:
+      r = rregs; rregs += 2;
+      push(rcode, R_LOOK); push(rcode, r); push(rcode, n.rc2); push(rcode, 0); a = rcode.llen - 1;
+      rxgen(n.ra, n.rb ? -1 : 1);
+      r1(n.rc2 ? R_NLOOKEND : R_LOOKEND, r);
+      rcode.lvec[a + 2] = rcode.llen;
+    case RN_QUANT:
+      if (n.rc2 == 0) return 0;
+      if (simplenode(n.ra) && n.rd && dir > 0) {
+        r2(R_STAR, n.rb, n.rc2); rxgen(n.ra, dir);
+        return 0;
+      }
+      if (n.rb == 0 && n.rc2 == 1 && simplenode(n.ra)) { r1(n.rd ? R_SPLIT : R_SPLITL, 0); a = rcode.llen - 1; rxgen(n.ra, dir); rcode.lvec[a + 2] = rcode.llen; return 0; }
+      r = rregs; rregs += 2;
+      r1(R_INIT, r);
+      k = rcode.llen;
+      push(rcode, R_LOOP); push(rcode, r); push(rcode, n.rb); push(rcode, n.rc2); push(rcode, n.rd); push(rcode, 0); a = rcode.llen - 1;
+      push(rcode, R_BODY); push(rcode, r); push(rcode, n.re2 / 65536); push(rcode, n.re2 % 65536);
+      rxgen(n.ra, dir);
+      push(rcode, R_END); push(rcode, r); push(rcode, n.rb); push(rcode, k);
+      rcode.lvec[a + 2] = rcode.llen;
+  }
+}
+fn rxcompile(s, f) {
+  var n, x, key = atomize(flat(concat(f, concat("/", s)))), p;
+  if (!isint(key)) { p = find(rxcache, key); if (p) return p[1]; }
+  n = rxparse(s, f);
+  rcode = list(); rregs = (rcount + 1) * 2;
+  rxgen(n, 1); r0(R_MATCH);
+  x = alloc(T_VEC, 10);
+  x.xcode = rcode; x.xgroups = rcount + 1; x.xnames = rnames; x.xuni = ru; x.xregs = rregs;
+  if (rxcache.np > 300) rxcache = newtable();
+  if (!isint(key)) addprop(rxcache, key, x, 7);
+  return x;
+}
+
+// ---- matcher ----
+// Backtrack stack entries, 3 cells: undo [register, old value, -1], choice [code, position, -2], repeat [code, position, minimum]
+var bts, btcap;
+fn btgrow(t) { var v = alloc(T_RAW, btcap * 2 + 2); copychars(v + 2, bts + 2, t - bts - 2); t = v + (t - bts); btcap *= 2; bts = v; if (btcap > 60000000) rangeerr("Regular expression too large"); return t; }
+hot fn rxch(s, n, pos, dir, uni) {
+  // character next to pos in direction dir, or -1; rnpos = position after it
+  var c, d;
+  if (dir > 0) {
+    if (pos >= n) return -1;
+    c = s[pos]; rnpos = pos + 1;
+    if (uni) if (c >= 0xD800) if (c < 0xDC00) if (pos + 1 < n) { d = s[pos + 1]; if (d >= 0xDC00) if (d < 0xE000) { rnpos = pos + 2; return 65536 + (c - 0xD800) * 1024 + d - 0xDC00; } }
+    return c;
+  }
+  if (pos <= 0) return -1;
+  c = s[pos - 1]; rnpos = pos - 1;
+  if (uni) if (c >= 0xDC00) if (c < 0xE000) if (pos > 1) { d = s[pos - 2]; if (d >= 0xD800) if (d < 0xDC00) { rnpos = pos - 2; return 65536 + (d - 0xD800) * 1024 + c - 0xDC00; } }
+  return c;
+}
+hot fn charok(p, c, uni) {
+  // does the one-character instruction at p accept c?
+  switch (p[0]) {
+    case R_CHAR: return c == p[1];
+    case R_CHARI: return rxcanon(c, uni) == p[1];
+    case R_ANY: return !isnl(c);
+    case R_ALL: return 1;
+    case R_SET: return inset(p[1], c);
+    case R_NSET: return !inset(p[1], c);
+    case R_SETI: return inset(p[1], rxcanon(c, uni));
+    default: return !inset(p[1], rxcanon(c, uni));
+  }
+}
+macro undo2(r, t) = (t[0] = r) + (t[1] = rr[r]) + (t[2] = -1);
+hot fn rxrun(x, s, n, pos) {
+  // match at pos; s points at the characters. Registers rr[2..] hold the captures.
+  var code = x.xcode.lvec + 2, p = code, uni = x.xuni, t = bts + 2, lim = bts + btcap - 60, c, i, k, l, a, b, e, u;
+  while (1) {
+    if (t > lim) { t = btgrow(t); lim = bts + btcap - 60; }
+    switch (p[0]) {
+      case R_CHAR, R_CHARI, R_ANY, R_ALL, R_SET, R_NSET, R_SETI, R_NSETI:
+        c = rxch(s, n, pos, p[2], uni);
+        if (c >= 0) if (charok(p, c, uni)) { pos = rnpos; p += 3; continue; }
+      case R_STAR:
+        k = p[2]; l = p + 3; i = 0; a = pos;
+        if (uni || l[0] == R_CHARI || l[0] >= R_SETI) {
+          b = pos;
+          while (i != k) { c = rxch(s, n, pos, 1, uni); if (c < 0) break; if (!charok(l, c, uni)) break; pos = rnpos; i++; if (i == p[1]) b = pos; }
+          a = b;
+        } else {
+          e = k < 0 || k > n - pos ? n : pos + k;
+          c = l[1];
+          switch (l[0]) {
+            case R_CHAR: while (pos < e) { if (s[pos] != c) break; pos++; }
+            case R_SET: while (pos < e) { u = s[pos]; if (!(u < 128 ? c[u + 3] : inset(c, u))) break; pos++; }
+            case R_NSET: while (pos < e) { u = s[pos]; if (u < 128 ? c[u + 3] : inset(c, u)) break; pos++; }
+            case R_ANY: while (pos < e) { if (isnl(s[pos])) break; pos++; }
+            default: pos = e;
+          }
+          i = pos - a; a += p[1];
+        }
+        if (i >= p[1]) {
+          p += 6;
+          if (pos > a) { t[0] = p; t[1] = pos; t[2] = a; t += 3; }
+          continue;
+        }
+      case R_BOL: if (pos == 0) { p++; continue; }
+      case R_BOLM: if (pos == 0 || isnl(s[pos - 1])) { p++; continue; }
+      case R_EOL: if (pos == n) { p++; continue; }
+      case R_EOLM: if (pos == n || isnl(s[pos])) { p++; continue; }
+      case R_WB: a = pos > 0 && inset(p[1], s[pos - 1]); b = pos < n && inset(p[1], s[pos]); if ((a != b) != p[2]) { p += 3; continue; }
+      case R_SAVE: k = p[1] + 2; undo2(k, t); t += 3; rr[k] = pos; p += 2; continue;
+      case R_SPLIT: t[0] = code + p[1]; t[1] = pos; t[2] = -2; t += 3; p += 2; continue;
+      case R_SPLITL: t[0] = p + 2; t[1] = pos; t[2] = -2; t += 3; p = code + p[1]; continue;
+      case R_JMP: p = code + p[1]; continue;
+      case R_REF:
+        l = p[1]; a = -1; b = -1;
+        for (i = 0; i < l.llen; i++) { k = at(l, i) * 2 + 2; if (rr[k] >= 0 && rr[k + 1] >= 0) { a = rr[k]; b = rr[k + 1]; } }
+        if (a < 0 || a == b) { p += 4; continue; }
+        k = b - a; e = 1;
+        if (p[3] > 0) { if (pos + k > n) e = 0; else for (i = 0; i < k; i++) if (s[a + i] != s[pos + i]) if (!p[2] || rxcanon(s[a + i], uni) != rxcanon(s[pos + i], uni)) { e = 0; break; } if (!e && p[2] && uni) { e = refi(s, n, a, b, pos); if (e) k = e - 1 - pos; } }
+        else { if (pos < k) e = 0; else for (i = 1; i <= k; i++) if (s[b - i] != s[pos - i]) if (!p[2] || rxcanon(s[b - i], uni) != rxcanon(s[pos - i], uni)) { e = 0; break; } }
+        if (e) { pos += k * p[3]; p += 4; continue; }
+      case R_LOOK:
+        k = p[1] + 2; undo2(k, t); t += 3; undo2(k + 1, t); t += 3;
+        rr[k] = t - bts; rr[k + 1] = pos;
+        if (p[2]) { t[0] = code + p[3]; t[1] = pos; t[2] = -2; t += 3; }
+        p += 4; continue;
+      case R_LOOKEND:
+        // forget the choices made inside, but keep the undo entries
+        k = p[1] + 2; pos = rr[k + 1]; a = b = bts + rr[k];
+        for (; a < t; a += 3) if (a[2] == -1) { b[0] = a[0]; b[1] = a[1]; b[2] = -1; b += 3; }
+        t = b; p += 2; continue;
+      case R_NLOOKEND:
+        k = p[1] + 2; a = bts + rr[k];
+        while (t > a) { t -= 3; if (t[2] == -1) rr[t[0]] = t[1]; }
+      case R_INIT: k = p[1] + 2; undo2(k, t); t += 3; undo2(k + 1, t); t += 3; rr[k] = 0; p += 2; continue;
+      case R_LOOP:
+        k = rr[p[1] + 2];
+        if (p[3] >= 0 && k >= p[3]) { p = code + p[5]; continue; }
+        if (k >= p[2]) {
+          t[1] = pos; t[2] = -2;
+          if (p[4]) { t[0] = code + p[5]; t += 3; } else { t[0] = p + 6; t += 3; p = code + p[5]; continue; }
+        }
+        p += 6; continue;
+      case R_BODY:
+        k = p[1] + 3; undo2(k, t); t += 3; rr[k] = pos;
+        for (i = p[2] * 2 + 4; i < p[3] * 2 + 4; i++) if (rr[i] >= 0) { undo2(i, t); t += 3; rr[i] = -1; if (t > lim) { t = btgrow(t); lim = bts + btcap - 60; } }
+        p += 4; continue;
+      case R_END:
+        k = p[1] + 2;
+        if (!(pos == rr[k + 1] && rr[k] >= p[2])) { undo2(k, t); t += 3; rr[k] = rr[k] + 1; p = code + p[3]; continue; }
+      case R_MATCH: rr[3] = pos; return 1;
+    }
+    // fail: go back to the last choice
+    while (1) {
+      if (t == bts + 2) return 0;
+      t -= 3;
+      k = t[2];
+      if (k == -1) { rr[t[0]] = t[1]; continue; }
+      p = t[0]; pos = t[1];
+      if (k >= 0) {
+        // one repetition fewer
+        pos -= 1;
+        if (uni) if (pos - 1 >= k) { c = s[pos]; if (c >= 0xDC00 && c < 0xE000) { c = s[pos - 1]; if (c >= 0xD800 && c < 0xDC00) pos -= 1; } }
+        if (pos > k) { t[1] = pos; t += 3; }
+      }
+      break;
+    }
+  }
+}
+fn refi(s, n, a, b, pos) {
+  // case-insensitive back reference by code points; returns end + 1, or 0
+  var c, d, e;
+  while (a < b) { c = rxch(s, b, a, 1, 1); a = rnpos; d = rxch(s, n, pos, 1, 1); if (d < 0) return 0; if (foldcase(c) != foldcase(d)) return 0; pos = rnpos; }
+  return pos + 1;
+}
+// find a match in flat string s from i on; the captures are left in rr
+fn rxexec(x, s, i, sticky) {
+  var n = s.slen, k, p = x.xcode.lvec + 2, c = -1, e, q;
+  if (!bts) { btcap = 3000; bts = alloc(T_RAW, btcap + 2); }
+  if (!rr || rr[1] / 2 < x.xregs + 4) rr = alloc(T_RAW, even(x.xregs + 40));
+  if (btcap > 200000) { btcap = 3000; bts = alloc(T_RAW, btcap + 2); }
+  if (p[0] == R_CHAR) if (p[1] < 65536) if (!x.xuni) c = p[1];
+  e = x.xregs + 2;
+  if (x.xuni && i > 0 && i < n) if (s[i + 4] >= 0xDC00 && s[i + 4] < 0xE000) if (s[i + 3] >= 0xD800 && s[i + 3] < 0xDC00) i -= 1;
+  while (i <= n) {
+    if (c >= 0 && !sticky) { q = s + 4; while (i < n) { if (q[i] == c) break; i++; } if (i >= n) return 0; }
+    for (k = 2; k < e; k++) rr[k] = -1;
+    if (rxrun(x, s + 4, n, i)) { rr[2] = i; return 1; }
+    if (sticky) return 0;
+    if (x.xuni) { rxch(s + 4, n, i, 1, 1); i = i < n ? rnpos : i + 1; } else i++;
+  }
+  return 0;
+}
+
+// ---- RegExp objects: d0 source, d1 flags, d2 program ----
+var LASTIDX, RXEXEC;
+fn rxinit(o, pattern, flags) {
+  o.d2 = rxcompile(pattern, flags); o.d0 = pattern; o.d1 = flags;
+  put(o, "lastIndex", 1);
+  return o;
+}
+fn rxalloc(pr) { var o = newobj(T_REGEXP, pr, 10); addprop(o, "lastIndex", 1, F_W); return o; }
+fn newregexp(pattern, flags, pr) { return rxinit(rxalloc(pr), flat(pattern), flat(flags)); }
+fn rx_ctor(this, n, a) {
+  var p = a[0], f = a[1], isre = isregexp(p), c, src2, fl, o;
+  if (NT == UNDEF) {
+    NT = CALLEE;
+    if (isre && f == UNDEF) { c = get(p, "constructor"); if (c == CALLEE2(RegExpCtor)) return p; }
+    c = RegExpCtor;
+  } else c = NT;
+  if (isobj(p) && ty0(p) == T_REGEXP) { src2 = p.d0; fl = f == UNDEF ? p.d1 : 0; }
+  else if (isre) { src2 = get(p, "source"); fl = f == UNDEF ? get(p, "flags") : 0; }
+  else { src2 = p; fl = 0; }
+  o = rxalloc(protofrom(c, RegExpProto));
+  src2 = src2 == UNDEF ? "" : tostring(src2);
+  if (!fl) fl = f;
+  fl = fl == UNDEF ? "" : tostring(fl);
+  o.d3 = c == RegExpCtor;
+  return rxinit(o, flat(src2), flat(fl));
+}
+fn CALLEE2(c) { return c; }
+fn needregexp(v, name) { if (ty0(v) != T_REGEXP) typeerr(concat("Receiver is not a RegExp in RegExp.prototype.", name)); return v; }
+fn rx_compile(this, n, a) {
+  var p = a[0], f;
+  needregexp(this, "compile");
+  if (ty0(p) == T_REGEXP) { if (a[1] != UNDEF) typeerr("Invalid flags"); return rxinit(this, p.d0, p.d1); }
+  p = p == UNDEF ? "" : tostring(p); f = a[1] == UNDEF ? "" : tostring(a[1]);
+  return rxinit(this, flat(p), flat(f));
+}
+fn capval(s, k) { return rr[k * 2 + 2] < 0 || rr[k * 2 + 3] < 0 ? UNDEF : substr(s, rr[k * 2 + 2], rr[k * 2 + 3]); }
+fn rxbuiltin(r, s) {
+  // RegExpBuiltinExec
+  var li = tolength(get(r, "lastIndex")), f = r.d1, g = hasflag(f, 'g'), y = hasflag(f, 'y'), x = r.d2, a, i, nm, gr, ind, ig, v, w;
+  s = flat(s);
+  if (!g && !y) li = 0;
+  if (li > s.slen) { if (g || y) put(r, "lastIndex", 1); return NULL; }
+  if (!rxexec(x, s, li, y)) { if (g || y) put(r, "lastIndex", 1); return NULL; }
+  if (g || y) put(r, "lastIndex", mkint(rr[3]));
+  a = newarray(x.xgroups);
+  for (i = 0; i < x.xgroups; i++) a.d0[i + 2] = capval(s, i);
+  RESTR = s; lastmatch(x, s);
+  addprop(a, "index", mkint(rr[2]), 7); addprop(a, "input", s, 7);
+  nm = x.xnames;
+  if (hasflag(f, 'd')) { ind = newarray(x.xgroups); for (i = 0; i < x.xgroups; i++) ind.d0[i + 2] = rr[i * 2 + 2] < 0 || rr[i * 2 + 3] < 0 ? UNDEF : pairarr(mkint(rr[i * 2 + 2]), mkint(rr[i * 2 + 3])); }
+  if (nm.llen) {
+    gr = newtable(); ig = ind ? newtable() : 0;
+    for (i = 0; i < nm.llen; i += 3) {
+      v = find(gr, at(nm, i)); w = a.d0[at(nm, i + 1) + 2];
+      if (v) { if (w != UNDEF) { v[1] = w; if (ig) find(ig, at(nm, i))[1] = ind.d0[at(nm, i + 1) + 2]; } }
+      else { addprop(gr, at(nm, i), w, 7); if (ig) addprop(ig, at(nm, i), ind.d0[at(nm, i + 1) + 2], 7); }
+    }
+  } else { gr = UNDEF; ig = UNDEF; }
+  addprop(a, "groups", gr, 7);
+  if (ind) { addprop(ind, "groups", ig, 7); addprop(a, "indices", ind, 7); }
+  return a;
+}
+array lastcap[24];
+fn lastmatch(x, s) { var i; for (i = 0; i < 20; i++) lastcap[i] = i < x.xgroups * 2 ? rr[i + 2] : -1; lastcap[20] = s; lastcap[21] = x.xgroups; }
+fn rxmatch(r, s) {
+  // RegExpExec
+  var e = get(r, "exec"), v;
+  if (e == RXEXEC && ty(r) == T_REGEXP) return rxbuiltin(r, s);
+  if (callable(e)) { v = call1(e, r, s); if (v != NULL && !isobj(v)) typeerr("object null is not a function"); return v; }
+  needregexp(r, "exec");
+  return rxbuiltin(r, s);
+}
+fn rx_exec(this, n, a) { needregexp(this, "exec"); return rxbuiltin(this, tostring(a[0])); }
+fn rx_test(this, n, a) { needobj(this, "RegExp.prototype.test"); return mkbool(rxmatch(this, tostring(a[0])) != NULL); }
+fn rx_tostring(this, n, a) { var s; needobj(this, "RegExp.prototype.toString"); s = concat("/", concat(tostring(get(this, "source")), "/")); return concat(s, tostring(get(this, "flags"))); }
+fn rx_source(this, n, a) {
+  var s, b, i, c, cls = 0;
+  if (this == RegExpProto) return "(?:)";
+  needregexp(this, "source"); s = this.d0;
+  if (!s.slen) return "(?:)";
+  b = list();
+  for (i = 0; i < s.slen; i++) {
+    c = s[i + 4];
+    if (c == '\\' && i + 1 < s.slen) { i++; if (!isnl(s[i + 4])) { push(b, c); push(b, s[i + 4]); continue; } c = s[i + 4]; }
+    if (c == '[') cls = 1; else if (c == ']') cls = 0;
+    if (c == '/' && !cls) push(b, '\\');
+    if (c == 10) bufs(b, "\\n"); else if (c == 13) bufs(b, "\\r"); else if (c == 0x2028) bufs(b, "\\u2028"); else if (c == 0x2029) bufs(b, "\\u2029"); else push(b, c);
+  }
+  return bufstr(b);
+}
+fn rx_flags(this, n, a) {
+  var b = list();
+  needobj(this, "RegExp.prototype.flags getter");
+  if (truthy(get(this, "hasIndices"))) push(b, 'd'); if (truthy(get(this, "global"))) push(b, 'g'); if (truthy(get(this, "ignoreCase"))) push(b, 'i'); if (truthy(get(this, "multiline"))) push(b, 'm');
+  if (truthy(get(this, "dotAll"))) push(b, 's'); if (truthy(get(this, "unicode"))) push(b, 'u'); if (truthy(get(this, "unicodeSets"))) push(b, 'v'); if (truthy(get(this, "sticky"))) push(b, 'y');
+  return bufstr(b);
+}
+fn flagget(this, c) { if (this == RegExpProto) return UNDEF; needregexp(this, "flag getter"); return mkbool(hasflag(this.d1, c)); }
+fn rx_d(this, n, a) { return flagget(this, 'd'); }
+fn rx_g(this, n, a) { return flagget(this, 'g'); }
+fn rx_i(this, n, a) { return flagget(this, 'i'); }
+fn rx_m(this, n, a) { return flagget(this, 'm'); }
+fn rx_s(this, n, a) { return flagget(this, 's'); }
+fn rx_u(this, n, a) { return flagget(this, 'u'); }
+fn rx_v(this, n, a) { return flagget(this, 'v'); }
+fn rx_y(this, n, a) { return flagget(this, 'y'); }
+fn advance(s, i, uni) { if (!uni || i + 1 >= s.slen) return i + 1; return i + (cpat(s, i) > 65535 ? 2 : 1); }
+fn bumpindex(r, s, uni) { put(r, "lastIndex", mknum(advance(s, tolength(get(r, "lastIndex")), uni))); }
+fn isuni(f) { return hasflag(f, 'u') || hasflag(f, 'v'); }
+fn rx_match(this, n, a) {
+  var s, f, uni, l, r, m;
+  needobj(this, "RegExp.prototype[Symbol.match]");
+  s = flat(tostring(a[0])); f = tostring(get(this, "flags"));
+  if (!hasflag(f, 'g')) return rxmatch(this, s);
+  uni = isuni(f); put(this, "lastIndex", 1); l = list();
+  while (1) {
+    r = rxmatch(this, s);
+    if (r == NULL) return l.llen ? arrfromlist(l) : NULL;
+    m = tostring(get(r, 1)); push(l, m);
+    if (m.slen == 0) bumpindex(this, s, uni);
+  }
+}
+fn rx_matchall(this, n, a) {
+  var s, c, f, m, it;
+  needobj(this, "RegExp.prototype[Symbol.matchAll]");
+  s = flat(tostring(a[0])); c = speciesctor(this, RegExpCtor); f = tostring(get(this, "flags"));
+  sp[0] = c; sp[1] = UNDEF; sp[2] = this; sp[3] = f; sp += 4; m = construct(2, c);
+  put(m, "lastIndex", mknum(tolength(get(this, "lastIndex"))));
+  it = newiter(m, 0, IT_REGEX, RegExpStringIteratorProto); it.d4 = s; it.d5 = hasflag(f, 'g'); it.d6 = isuni(f);
+  return it;
+}
+fn rsi_next(this, n, a) {
+  var r;
+  needgiter(this, IT_REGEX);
+  if (!this.d0) return iterresult(UNDEF, 1);
+  r = rxmatch(this.d0, this.d4);
+  if (r == NULL) { this.d0 = 0; return iterresult(UNDEF, 1); }
+  if (!this.d5) { this.d0 = 0; return iterresult(r, 0); }
+  if (tostring(get(r, 1)).slen == 0) bumpindex(this.d0, this.d4, this.d6);
+  return iterresult(r, 0);
+}
+fn rx_replace(this, n, a) {
+  var s, r = a[1], fnr = callable(r), f, g, uni, l, m, i, j, nc, caps, pos, e = 0, b, nm, matched, v, args;
+  needobj(this, "RegExp.prototype[Symbol.replace]");
+  s = flat(tostring(a[0]));
+  if (!fnr) r = tostring(r);
+  f = tostring(get(this, "flags")); g = hasflag(f, 'g');
+  if (g) { uni = isuni(f); put(this, "lastIndex", 1); }
+  l = list();
+  while (1) {
+    m = rxmatch(this, s);
+    if (m == NULL) break;
+    push(l, m);
+    if (!g) break;
+    if (tostring(get(m, 1)).slen == 0) bumpindex(this, s, uni);
+  }
+  b = list();
+  for (i = 0; i < l.llen; i++) {
+    m = at(l, i);
+    nc = lengthof(m) - 1; if (nc < 0) nc = 0;
+    matched = tostring(get(m, 1));
+    pos = toint(get(m, "index")); if (pos < 0) pos = 0; if (pos > s.slen) pos = s.slen;
+    caps = list();
+    for (j = 1; j <= nc; j++) { v = get(m, ikey(j)); push(caps, v == UNDEF ? v : tostring(v)); }
+    nm = get(m, "groups");
+    if (fnr) {
+      args = list(); push(args, matched); for (j = 0; j < nc; j++) push(args, at(caps, j));
+      push(args, mkint(pos)); push(args, s); if (nm != UNDEF) push(args, nm);
+      v = tostring(calllist(r, UNDEF, args));
+      if (pos >= e) { bufs(b, substr(s, e, pos)); bufs(b, v); e = pos + matched.slen; }
+    } else {
+      if (nm != UNDEF) nm = toobject(nm);
+      v = list(); expandrepl(v, r, s, pos, matched, caps, nm);
+      if (pos >= e) { bufs(b, substr(s, e, pos)); bufs(b, bufstr(v)); e = pos + matched.slen; }
+    }
+  }
+  if (e < s.slen) bufs(b, substr(s, e, s.slen));
+  return bufstr(b);
+}
+fn rx_search(this, n, a) {
+  var s, p, r;
+  needobj(this, "RegExp.prototype[Symbol.search]");
+  s = flat(tostring(a[0])); p = get(this, "lastIndex");
+  if (!sametest(p, 1)) put(this, "lastIndex", 1);
+  r = rxmatch(this, s);
+  if (!sametest(get(this, "lastIndex"), p)) put(this, "lastIndex", p);
+  return r == NULL ? -1 : get(r, "index");
+}
+fn rx_split(this, n, a) {
+  var s, c, f, uni, nf, sr, l = list(), lim, p = 0, q = 0, z, e, i, nc;
+  needobj(this, "RegExp.prototype[Symbol.split]");
+  s = flat(tostring(a[0])); c = speciesctor(this, RegExpCtor); f = tostring(get(this, "flags")); uni = isuni(f);
+  nf = hasflag(f, 'y') ? f : concat(f, "y");
+  sp[0] = c; sp[1] = UNDEF; sp[2] = this; sp[3] = nf; sp += 4; sr = construct(2, c);
+  lim = a[1] == UNDEF ? 4294967295 : touint32(tonumber(a[1]));
+  if (lim == 0) return newarray(0);
+  if (s.slen == 0) { z = rxmatch(sr, s); if (z == NULL) push(l, s); return arrfromlist(l); }
+  while (q < s.slen) {
+    put(sr, "lastIndex", mkint(q));
+    z = rxmatch(sr, s);
+    if (z == NULL) { q = advance(s, q, uni); continue; }
+    e = tolength(get(sr, "lastIndex")); if (e > s.slen) e = s.slen;
+    if (e == p) { q = advance(s, q, uni); continue; }
+    push(l, substr(s, p, q));
+    if (l.llen == lim) return arrfromlist(l);
+    p = e; nc = lengthof(z) - 1;
+    for (i = 1; i <= nc; i++) { push(l, get(z, ikey(i))); if (l.llen == lim) return arrfromlist(l); }
+    q = p;
+  }
+  push(l, substr(s, p, s.slen));
+  return arrfromlist(l);
+}
+fn hex4(b, c) { push(b, digitch(c / 4096)); push(b, digitch(c / 256 % 16)); push(b, digitch(c / 16 % 16)); push(b, digitch(c % 16)); }
+fn rx_escape(this, n, a) {
+  var s, b = list(), i, c;
+  if (!isstr(a[0])) typeerr("RegExp.escape requires a string");
+  s = flat(a[0]);
+  for (i = 0; i < s.slen; i++) {
+    c = s[i + 4];
+    if (i == 0 && (isdigit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) { push(b, '\\'); push(b, 'x'); push(b, digitch(c / 16)); push(b, digitch(c % 16)); }
+    else if (syntaxchar(c)) { push(b, '\\'); push(b, c); }
+    else if (c >= 9 && c <= 13) { push(b, '\\'); push(b, c == 9 ? 't' : c == 10 ? 'n' : c == 11 ? 'v' : c == 12 ? 'f' : 'r'); }
+    else if (strfind(",-=<>#&!%:;@~'`\"", charstr(c), 0) >= 0 && c < 128 || c == 32 || c == 0xA0) { push(b, '\\'); push(b, 'x'); push(b, digitch(c / 16)); push(b, digitch(c % 16)); }
+    else if (isspace(c) || isnl(c) || (c >= 0xD800 && c < 0xE000 && cpat(s, i) == c)) { push(b, '\\'); push(b, 'u'); hex4(b, c); }
+    else { push(b, c); if (c >= 0xD800 && c < 0xDC00) { i++; push(b, s[i + 4]); } }
+  }
+  return bufstr(b);
+}
+// legacy static properties
+fn legacycheck(this) { if (this != RegExpCtor) typeerr("RegExp static property accessed on an incompatible receiver"); }
+fn legacycap(this, k) { legacycheck(this); if (!lastcap[20]) return ""; if (lastcap[k * 2] < 0) return ""; return substr(lastcap[20], lastcap[k * 2], lastcap[k * 2 + 1]); }
+fn rl_1(this, n, a) { return legacycap(this, 1); }
+fn rl_2(this, n, a) { return legacycap(this, 2); }
+fn rl_3(this, n, a) { return legacycap(this, 3); }
+fn rl_4(this, n, a) { return legacycap(this, 4); }
+fn rl_5(this, n, a) { return legacycap(this, 5); }
+fn rl_6(this, n, a) { return legacycap(this, 6); }
+fn rl_7(this, n, a) { return legacycap(this, 7); }
+fn rl_8(this, n, a) { return legacycap(this, 8); }
+fn rl_9(this, n, a) { return legacycap(this, 9); }
+fn rl_match(this, n, a) { return legacycap(this, 0); }
+fn rl_paren(this, n, a) { legacycheck(this); return !lastcap[20] || lastcap[21] < 2 || lastcap[21] > 10 ? "" : legacycap(this, lastcap[21] - 1); }
+fn rl_left(this, n, a) { legacycheck(this); return lastcap[20] ? substr(lastcap[20], 0, lastcap[0]) : ""; }
+fn rl_right(this, n, a) { legacycheck(this); return lastcap[20] ? substr(lastcap[20], lastcap[1], lastcap[20].slen) : ""; }
+fn rl_input(this, n, a) { legacycheck(this); return lastcap[22] ? lastcap[22] : lastcap[20] ? lastcap[20] : ""; }
+fn rl_setinput(this, n, a) { legacycheck(this); lastcap[22] = tostring(a[0]); return UNDEF; }
+fn deflegacy(name, id) { addprop(RegExpCtor, name, mkpair(mknative(id, concat("get ", isint(name) ? "" : name), 0), UNDEF), F_ACC + F_C); }
+fn initregexp() {
+  var p = RegExpProto, c = mkctor("RegExp", &rx_ctor, 2, p), i;
+  RegExpCtor = c; rxcache = newtable();
+  def(c, "escape", &rx_escape, 1); defspecies(c);
+  deflegacy("$1", &rl_1); deflegacy("$2", &rl_2); deflegacy("$3", &rl_3); deflegacy("$4", &rl_4); deflegacy("$5", &rl_5); deflegacy("$6", &rl_6); deflegacy("$7", &rl_7); deflegacy("$8", &rl_8); deflegacy("$9", &rl_9);
+  deflegacy("lastMatch", &rl_match); deflegacy("$&", &rl_match); deflegacy("lastParen", &rl_paren); deflegacy("$+", &rl_paren); deflegacy("leftContext", &rl_left); deflegacy("$`", &rl_left); deflegacy("rightContext", &rl_right); deflegacy("$'", &rl_right);
+  addprop(c, "input", mkpair(mknative(&rl_input, "get input", 0), mknative(&rl_setinput, "set input", 1)), F_ACC + F_C); addprop(c, "$_", mkpair(mknative(&rl_input, "get $_", 0), mknative(&rl_setinput, "set $_", 1)), F_ACC + F_C);
+  RXEXEC = def(p, "exec", &rx_exec, 1); defget(p, "dotAll", &rx_s); defget(p, "flags", &rx_flags); defget(p, "global", &rx_g); defget(p, "hasIndices", &rx_d); defget(p, "ignoreCase", &rx_i); defget(p, "multiline", &rx_m);
+  defget(p, "source", &rx_source); defget(p, "sticky", &rx_y); defget(p, "unicode", &rx_u); defget(p, "unicodeSets", &rx_v);
+  def(p, "compile", &rx_compile, 2); def(p, "toString", &rx_tostring, 0); def(p, "test", &rx_test, 1);
+  defsym(p, SYM_MATCH, "[Symbol.match]", &rx_match, 1); defsym(p, SYM_MATCHALL, "[Symbol.matchAll]", &rx_matchall, 1); defsym(p, SYM_REPLACE, "[Symbol.replace]", &rx_replace, 2);
+  defsym(p, SYM_SEARCH, "[Symbol.search]", &rx_search, 1); defsym(p, SYM_SPLIT, "[Symbol.split]", &rx_split, 2);
+  RegExpStringIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(RegExpStringIteratorProto, "next", &rsi_next, 0); tag(RegExpStringIteratorProto, "RegExp String Iterator");
+}

@@ -1,0 +1,373 @@
+// Promises, async functions, generators, async generators, the job queue and timers.
+// T_PROMISE: d0 state (0 pending, 1 fulfilled, 2 rejected), d1 value, d2 reactions, d3 handled
+// A reaction is [kind, on fulfilled, on rejected, capability / data].
+enum { RX_JS, RX_AWAIT, RX_NATIVE }
+var jobs, jobhead, timers, timerseq, now, unhandled;
+
+fn newpromise() { return newobj(T_PROMISE, PromiseProto, 12); }
+fn enqueue(kind, a, b, c, d) { var j = alloc(T_VEC, 8); j[2] = kind; j[3] = a; j[4] = b; j[5] = c; j[6] = d; push(jobs, j); }
+// jobs: kind 0 = run reaction a with value b, state c; kind 1 = resolve promise a with thenable b through its then c
+fn settle(p, state, v) {
+  var l = p.d2, i;
+  p.d0 = state; p.d1 = v; p.d2 = 0;
+  if (state == 2 && !p.d3) push(unhandled, p);
+  if (l) for (i = 0; i < l.llen; i++) enqueue(0, at(l, i), v, state, 0);
+}
+fn rejectpromise(p, v) { if (p.d0) return 0; settle(p, 2, v); }
+fn resolvepromise(p, v) {
+  var t, s;
+  if (p.d0) return 0;
+  if (v == p) { settle(p, 2, mkerror(TypeErrorProto, "Chaining cycle detected for promise #<Promise>")); return 0; }
+  if (!isobj(v)) { settle(p, 1, v); return 0; }
+  s = sp;
+  try { t = get(v, "then"); } catch (e) { sp = s; settle(p, 2, e); return 0; }
+  if (!callable(t)) { settle(p, 1, v); return 0; }
+  enqueue(1, p, v, t, 0);
+}
+// the functions given to JavaScript; d4 promise, d5 shared "already used" cell
+fn res_fn(this, n, a) { var c = CALLEE; if (c.d5[2]) return UNDEF; c.d5[2] = 1; resolvepromise(c.d4, a[0]); return UNDEF; }
+fn rej_fn(this, n, a) { var c = CALLEE; if (c.d5[2]) return UNDEF; c.d5[2] = 1; rejectpromise(c.d4, a[0]); return UNDEF; }
+var resolver, rejecter;
+fn mkresolvers(p) {
+  var c = alloc(T_VEC, 4);
+  resolver = mknative(&res_fn, "", 1); resolver.d4 = p; resolver.d5 = c;
+  rejecter = mknative(&rej_fn, "", 1); rejecter.d4 = p; rejecter.d5 = c;
+}
+fn react(p, kind, a, b, c) {
+  var r = alloc(T_VEC, 6);
+  r[2] = kind; r[3] = a; r[4] = b; r[5] = c;
+  if (p.d0 == 0) { if (!p.d2) p.d2 = list(); push(p.d2, r); } else enqueue(0, r, p.d1, p.d0, 0);
+  p.d3 = 1;
+}
+// capabilities: [promise, resolve, reject]; resolve 0 means a built-in promise settled directly
+fn cap_exec(this, n, a) { var c = CALLEE.d4; if (c[3] != UNDEF || c[4] != UNDEF) typeerr("Promise executor has already been invoked with non-undefined arguments"); c[3] = a[0]; c[4] = a[1]; return UNDEF; }
+fn newcap(ctor) {
+  var c = alloc(T_VEC, 6), f;
+  if (ctor == PromiseCtor) { c[2] = newpromise(); return c; }
+  if (!isctor(ctor)) typeerr("Promise resolve or reject function is not callable");
+  c[3] = c[4] = UNDEF;
+  f = mknative(&cap_exec, "", 2); f.d4 = c;
+  c[2] = new1(ctor, f);
+  if (!callable(c[3]) || !callable(c[4])) typeerr("Promise resolve or reject function is not callable");
+  return c;
+}
+fn capfuncs(c) { if (!c[3]) { mkresolvers(c[2]); c[3] = resolver; c[4] = rejecter; } return c; }
+fn capresolve(c, v) { if (c[3]) call1(c[3], UNDEF, v); else resolvepromise(c[2], v); }
+fn capreject(c, v) { if (c[3]) call1(c[4], UNDEF, v); else rejectpromise(c[2], v); }
+fn promiseresolve(ctor, v) {
+  var c;
+  if (ty0(v) == T_PROMISE) if (get(v, "constructor") == ctor) return v;
+  c = newcap(ctor); capresolve(c, v);
+  return c[2];
+}
+// wait for v and continue the suspended function g
+fn awaitval(v, g) {
+  var p, s = sp;
+  try { p = promiseresolve(PromiseCtor, v); } catch (e) { sp = s; p = newpromise(); p.d3 = 1; rejectpromise(p, e); }
+  react(p, RX_AWAIT, g, 0, 0);
+}
+fn runreaction(r, v, state) {
+  var h, x, s = sp;
+  if (r[2] == RX_AWAIT) { if (ty(r[3]) == T_AGEN) agstep(r[3], state == 2, v); else asyncstep(r[3], state == 2, v); return 0; }
+  if (r[2] == RX_NATIVE) { icall(state == 1 ? r[3] : r[4], r[5], v); return 0; }
+  h = state == 1 ? r[3] : r[4];
+  if (h) {
+    try { x = call1(h, UNDEF, v); } catch (e) { sp = s; if (r[5]) capreject(r[5], e); return 0; }
+    if (r[5]) capresolve(r[5], x);
+  } else if (r[5]) { if (state == 1) capresolve(r[5], v); else capreject(r[5], v); }
+}
+fn runjobs() {
+  var j, s = sp, t;
+  while (1) {
+    while (jobhead < jobs.llen) {
+      j = at(jobs, jobhead); jobs.lvec[jobhead + 2] = 0; jobhead++;
+      if (j[2] == 0) runreaction(j[3], j[4], j[5]);
+      else {
+        mkresolvers(j[3]); t = rejecter;
+        try { call2(j[5], j[4], resolver, rejecter); } catch (e) { sp = s; call1(t, UNDEF, e); }
+      }
+      sp = s;
+      if (alloced > gclimit) gc();
+      if (jobhead > 1000) { copychars(jobs.lvec + 2, jobs.lvec + 2 + jobhead, jobs.llen - jobhead); jobs.llen -= jobhead; jobhead = 0; }
+    }
+    jobs.llen = jobhead = 0;
+    checkunhandled();
+    if (!runtimer()) return 0;
+  }
+}
+fn checkunhandled() {
+  var i, p;
+  for (i = 0; i < unhandled.llen; i++) { p = at(unhandled, i); if (!p.d3) { p = p.d1; unhandled.llen = 0; puts("(in promise) "); throw p; } }
+  unhandled.llen = 0;
+}
+// ---- timers run in time order on a clock that only they move ----
+fn runtimer() {
+  var i, b = -1, t;
+  for (i = 0; i < timers.llen; i++) { t = at(timers, i); if (t) if (b < 0 || t[2] < at(timers, b)[2] || (t[2] == at(timers, b)[2] && t[3] < at(timers, b)[3])) b = i; }
+  if (b < 0) { timers.llen = 0; return 0; }
+  t = at(timers, b);
+  if (t[2] > now) now = t[2];
+  if (t[5]) { t[2] = now + t[6]; timerseq++; t[3] = timerseq; } else timers.lvec[b + 2] = 0;
+  calllist(t[4], UNDEF, t[7]);
+  return 1;
+}
+fn addtimer(n, a, repeat) {
+  var t = alloc(T_VEC, 10), d = n > 1 ? toint(a[1]) : 0, i;
+  callcheck(a[0]);
+  if (d < 1) d = 1;
+  timerseq++;
+  t[2] = now + d; t[3] = timerseq; t[4] = a[0]; t[5] = repeat; t[6] = d; t[7] = list(); t[8] = timerseq;
+  for (i = 2; i < n; i++) push(t[7], a[i]);
+  for (i = 0; i < timers.llen; i++) if (!at(timers, i)) { timers.lvec[i + 2] = t; return mkint(timerseq); }
+  push(timers, t);
+  return mkint(timerseq);
+}
+fn g_settimeout(this, n, a) { return addtimer(n, a, 0); }
+fn g_setinterval(this, n, a) { return addtimer(n, a, 1); }
+fn g_cleartimeout(this, n, a) { var i; for (i = 0; i < timers.llen; i++) if (at(timers, i)) if (mkint(at(timers, i)[8]) == a[0]) timers.lvec[i + 2] = 0; return UNDEF; }
+fn g_microtask(this, n, a) { callcheck(a[0]); react(p_done(), RX_JS, a[0], 0, 0); return UNDEF; }
+fn p_done() { var p = newpromise(); settle(p, 1, UNDEF); return p; }
+
+// ---- Promise ----
+fn p_ctor(this, n, a) {
+  var p, s, r;
+  if (NT == UNDEF) typeerr("Promise constructor cannot be invoked without 'new'");
+  if (!callable(a[0])) typeerr(concat("Promise resolver ", concat(describe(a[0]), " is not a function")));
+  p = newpromise(); p.proto = protofrom(NT, PromiseProto);
+  mkresolvers(p); r = rejecter; s = sp;
+  try { call2(a[0], UNDEF, resolver, rejecter); } catch (e) { sp = s; call1(r, UNDEF, e); }
+  return p;
+}
+fn pp_then(this, n, a) {
+  var c, cap;
+  needty(this, T_PROMISE, "Promise.prototype.then");
+  c = speciesctor(this, PromiseCtor); cap = newcap(c);
+  react(this, RX_JS, callable(a[0]) ? a[0] : 0, callable(a[1]) ? a[1] : 0, cap);
+  return cap[2];
+}
+fn pp_catch(this, n, a) { return call2(get(this, "then"), this, UNDEF, a[0]); }
+fn retval(this, n, a) { return CALLEE.d4; }
+fn throwval(this, n, a) { throw CALLEE.d4; }
+fn fin_then(this, n, a) { var c = CALLEE, r = call0(c.d4, UNDEF), p = promiseresolve(c.d5, r), f = mknative(c.d6 ? &throwval : &retval, "", 0); f.d4 = a[0]; return call1(get(p, "then"), p, f); }
+fn pp_finally(this, n, a) {
+  var c, f, g;
+  needobj(this, "Promise.prototype.finally");
+  c = speciesctor(this, PromiseCtor);
+  if (!callable(a[0])) return call2(get(this, "then"), this, a[0], a[0]);
+  f = mknative(&fin_then, "", 1); f.d4 = a[0]; f.d5 = c; f.d6 = 0;
+  g = mknative(&fin_then, "", 1); g.d4 = a[0]; g.d5 = c; g.d6 = 1;
+  return call2(get(this, "then"), this, f, g);
+}
+fn p_resolve(this, n, a) { needobj(this, "Promise.resolve"); return promiseresolve(this, a[0]); }
+fn p_reject(this, n, a) { var c; needobj(this, "Promise.reject"); c = newcap(this); capreject(c, a[0]); return c[2]; }
+fn p_withres(this, n, a) { var c, o; needobj(this, "Promise.withResolvers"); c = capfuncs(newcap(this)); o = newplain(); addprop(o, "promise", c[2], 7); addprop(o, "resolve", c[3], 7); addprop(o, "reject", c[4], 7); return o; }
+fn p_try(this, n, a) {
+  var c, r, l, i, s = sp;
+  needobj(this, "Promise.try"); c = newcap(this); l = list(); for (i = 1; i < n; i++) push(l, a[i]);
+  try { r = calllist(a[0], UNDEF, l); } catch (e) { sp = s; capreject(c, e); return c[2]; }
+  capresolve(c, r);
+  return c[2];
+}
+// all, allSettled, any, race. The shared state is [values, remaining, capability, mode, keys]
+enum { PM_ALL, PM_SETTLED, PM_ANY, PM_RACE }
+fn combdone(st) {
+  var v, i, o;
+  st[3] = st[3] - 1;
+  if (st[3]) return 0;
+  if (st[6]) { o = newtable(); for (i = 0; i < st[6].llen; i++) addprop(o, at(st[6], i), at(st[2], i), 7); v = o; }
+  else v = arrfromlist(st[2]);
+  if (st[5] == PM_ANY) { o = mkerror(AggregateErrorProto, "All promises were rejected"); hidden(o, "errors", v); capreject(st[4], o); }
+  else capresolve(st[4], v);
+}
+// element functions: d4 state, d5 index, d6 shared "called" cell, d3x kind in d7: 0 value, 1 fulfilled record, 2 rejected record
+fn comb_fn(this, n, a) {
+  var c = CALLEE, st = c.d4, o, k = c.d6[3];
+  if (c.d6[2]) return UNDEF;
+  c.d6[2] = 1;
+  o = a[0];
+  if (st[5] == PM_SETTLED) {
+    k = c.d1 == "r";
+    o = newplain(); addprop(o, "status", k ? "rejected" : "fulfilled", 7); addprop(o, k ? "reason" : "value", a[0], 7);
+  }
+  st[2].lvec[c.d5 + 2] = o;
+  combdone(st);
+  return UNDEF;
+}
+fn combfn(st, i, cell, rej) { var f = mknative(&comb_fn, "", 1); f.oflags = 0; addprop(f, "length", 3, F_C); addprop(f, "name", "", F_C); f.d4 = st; f.d5 = i; f.d6 = cell; f.d1 = rej ? "r" : ""; return f; }
+fn combine(this, a, mode, keyed) {
+  var cap, st, p, s, res, v, nx, i = 0, cell, f, g, ks, o, d;
+  needobj(this, "Promise combinator");
+  cap = newcap(this); s = sp;
+  p = 0;
+  try {
+    res = get(this, "resolve"); if (!callable(res)) typeerr("Promise resolve or reject function is not callable");
+    st = alloc(T_VEC, 8); st[2] = list(); st[3] = 1; st[4] = cap; st[5] = mode;
+    if (keyed) { if (!isobj(a[0])) typeerr("argument is not an object"); ks = ownkeys(a[0], 3); st[6] = list(); }
+    else p = iteropen(a[0]);
+    while (1) {
+      if (keyed) {
+        if (i + skipped >= ks.llen) break;
+        d = getown(a[0], at(ks, i + skipped));
+        if (!d || d.dflags / 2 % 2 == 0) { skipped++; continue; }
+        v = get(a[0], at(ks, i + skipped)); push(st[6], at(ks, i + skipped));
+      } else { v = iterstep(p); if (!v) break; }
+      push(st[2], UNDEF);
+      nx = call1(res, this, v);
+      if (mode == PM_RACE) { capfuncs(cap); f = cap[3]; g = cap[4]; }
+      else {
+        cell = alloc(T_VEC, 4);
+        st[3] = st[3] + 1;
+        if (mode == PM_ANY) { capfuncs(cap); f = cap[3]; g = combfn(st, i, cell, 1); }
+        else { f = combfn(st, i, cell, 0); if (mode == PM_ALL) { capfuncs(cap); g = cap[4]; } else g = combfn(st, i, cell, 1); }
+      }
+      call2(get(nx, "then"), nx, f, g);
+      i++;
+    }
+    if (mode != PM_RACE) combdone(st);
+  } catch (e) { sp = s; if (p) { sp = p + 3; if (p[2] == FALSE) iterclosequiet(p); } sp = s; skipped = 0; capreject(cap, e); return cap[2]; }
+  sp = s; skipped = 0;
+  return cap[2];
+}
+var skipped;
+fn p_all(this, n, a) { return combine(this, a, PM_ALL, 0); }
+fn p_allsettled(this, n, a) { return combine(this, a, PM_SETTLED, 0); }
+fn p_any(this, n, a) { return combine(this, a, PM_ANY, 0); }
+fn p_race(this, n, a) { return combine(this, a, PM_RACE, 0); }
+fn p_allkeyed(this, n, a) { return combine(this, a, PM_ALL, 1); }
+fn p_allsettledkeyed(this, n, a) { return combine(this, a, PM_SETTLED, 1); }
+
+// ---- generator objects ----
+fn genresume(g, mode, v) {
+  var r;
+  if (ty0(g) != T_GEN) typeerr("next method called on incompatible receiver");
+  if (g.d1 == GS_RUN) typeerr("Generator is already running");
+  if (g.d1 == GS_START && mode) g.d1 = GS_DONE;
+  if (g.d1 == GS_DONE) { if (mode == 1) throw v; return iterresult(mode == 2 ? v : UNDEF, 1); }
+  r = resume(g, mode, v);
+  if (g.d4 == 3) return r;                 // yield* passes the inner result through
+  return iterresult(r, g.d4 == 0);
+}
+fn g_next(this, n, a) { return genresume(this, 0, a[0]); }
+fn g_throw(this, n, a) { return genresume(this, 1, a[0]); }
+fn g_return(this, n, a) { return genresume(this, 2, a[0]); }
+
+// ---- async generators: d2 = queue of [mode, value, promise] ----
+fn agqueue(g) { if (!g.d2) g.d2 = list(); return g.d2; }
+fn agshift(g) { var q = g.d2, r = at(q, 0); copychars(q.lvec + 2, q.lvec + 3, q.llen - 1); q.llen -= 1; q.lvec[q.llen + 2] = 0; return r; }
+fn agstep(g, mode, v) {
+  var r, s = sp;
+  try { r = resume(g, mode, v); } catch (e) { sp = s; g.d1 = GS_DONE; rejectpromise(agshift(g)[4], e); agdrain(g); return 0; }
+  if (g.d4 == 2) { g.d1 = GS_RUN; awaitval(r, g); return 0; }
+  if (g.d4 == 0) { g.d1 = GS_DONE; resolvepromise(agshift(g)[4], iterresult(r, 1)); agdrain(g); return 0; }
+  resolvepromise(agshift(g)[4], iterresult(r, 0));
+  if (g.d2.llen) agcontinue(g);
+}
+fn agcontinue(g) {
+  // the generator is suspended at a yield and a request is waiting
+  var r = at(g.d2, 0), p, s = sp;
+  if (r[2] == 2) {
+    g.d1 = GS_RUN;
+    try { p = promiseresolve(PromiseCtor, r[3]); } catch (e) { sp = s; agstep(g, 1, e); return 0; }
+    react(p, RX_NATIVE, &agretok, &agretbad, g);
+    return 0;
+  }
+  agstep(g, r[2], r[3]);
+}
+fn agretok(g, v) { agstep(g, 2, v); }
+fn agretbad(g, v) { agstep(g, 1, v); }
+fn agdrain(g) {
+  // finished: answer the remaining requests
+  var r, p, s = sp;
+  while (g.d2.llen) {
+    r = at(g.d2, 0);
+    if (r[2] == 2) {
+      g.d1 = GS_AWAITRET;
+      try { p = promiseresolve(PromiseCtor, r[3]); } catch (e) { sp = s; g.d1 = GS_DONE; rejectpromise(agshift(g)[4], e); continue; }
+      react(p, RX_NATIVE, &agdoneok, &agdonebad, g);
+      return 0;
+    }
+    agshift(g);
+    if (r[2] == 1) rejectpromise(r[4], r[3]); else resolvepromise(r[4], iterresult(UNDEF, 1));
+  }
+  g.d1 = GS_DONE;
+}
+fn agdoneok(g, v) { g.d1 = GS_DONE; resolvepromise(agshift(g)[4], iterresult(v, 1)); agdrain(g); }
+fn agdonebad(g, v) { g.d1 = GS_DONE; rejectpromise(agshift(g)[4], v); agdrain(g); }
+fn agrequest(g, mode, v) {
+  var p = newpromise(), r;
+  if (ty0(g) != T_AGEN) { rejectpromise(p, mkerror(TypeErrorProto, "next method called on incompatible receiver")); return p; }
+  agqueue(g);
+  if (mode && g.d1 == GS_START) g.d1 = GS_DONE;
+  if (mode != 2 && g.d1 == GS_DONE) { if (mode) rejectpromise(p, v); else resolvepromise(p, iterresult(UNDEF, 1)); return p; }
+  r = alloc(T_VEC, 6); r[2] = mode; r[3] = v; r[4] = p;
+  push(g.d2, r);
+  if (g.d1 == GS_DONE) agdrain(g);
+  else if (g.d1 == GS_START) agstep(g, 0, v);
+  else if (g.d1 == GS_YIELD) agcontinue(g);
+  return p;
+}
+fn ag_next(this, n, a) { return agrequest(this, 0, a[0]); }
+fn ag_throw(this, n, a) { return agrequest(this, 1, a[0]); }
+fn ag_return(this, n, a) { return agrequest(this, 2, a[0]); }
+
+// ---- %AsyncFromSyncIterator%: d0 iterator, d1 next ----
+var AsyncFromSyncProto;
+fn asyncfromsync(it, nx) { var o = newobj(T_ITER, AsyncFromSyncProto, 10); o.d0 = it; o.d1 = nx; return o; }
+fn afs_done(this, n, a) { return iterresult(a[0], CALLEE.d4); }
+fn afs_close(this, n, a) { var o = CALLEE.d4, f, s = sp; try { f = get(o, "return"); if (!nullish(f)) call0(f, o); } catch { sp = s; } throw a[0]; }
+fn afsfinish(r, cap, it, closing) {
+  // AsyncFromSyncIteratorContinuation
+  var d, v, p, f, s = sp, g = 0;
+  try { d = truthy(get(r, "done")); v = get(r, "value"); } catch (e) { sp = s; rejectpromise(cap, e); return cap; }
+  try { p = promiseresolve(PromiseCtor, v); }
+  catch (e) { sp = s; if (!d && closing) { try { f = get(it, "return"); if (!nullish(f)) call0(f, it); } catch { sp = s; } } rejectpromise(cap, e); return cap; }
+  f = mknative(&afs_done, "", 1); f.d4 = d;
+  if (!d && closing) { g = mknative(&afs_close, "", 1); g.d4 = it; }
+  v = alloc(T_VEC, 6); v[2] = cap;
+  react(p, RX_JS, f, g, v);
+  return cap;
+}
+fn afs_next(this, n, a) { var c = newpromise(), r, s = sp; try { r = n ? call1(this.d1, this.d0, a[0]) : call0(this.d1, this.d0); if (!isobj(r)) typeerr("Iterator result is not an object"); } catch (e) { sp = s; rejectpromise(c, e); return c; } return afsfinish(r, c, this.d0, 1); }
+fn afs_return(this, n, a) {
+  var c = newpromise(), r, s = sp, f;
+  try {
+    f = get(this.d0, "return");
+    if (nullish(f)) { resolvepromise(c, iterresult(a[0], 1)); return c; }
+    r = n ? call1(f, this.d0, a[0]) : call0(f, this.d0);
+    if (!isobj(r)) typeerr("iterator.return() did not return an object");
+  } catch (e) { sp = s; rejectpromise(c, e); return c; }
+  return afsfinish(r, c, this.d0, 0);
+}
+fn afs_throw(this, n, a) {
+  var c = newpromise(), r, s = sp, f;
+  try {
+    f = get(this.d0, "throw");
+    if (nullish(f)) {
+      f = get(this.d0, "return");
+      if (!nullish(f)) if (!isobj(call0(f, this.d0))) typeerr("iterator.return() did not return an object");
+      typeerr("The iterator does not provide a 'throw' method");
+    }
+    r = n ? call1(f, this.d0, a[0]) : call0(f, this.d0);
+    if (!isobj(r)) typeerr("iterator.throw() did not return an object");
+  } catch (e) { sp = s; rejectpromise(c, e); return c; }
+  return afsfinish(r, c, this.d0, 1);
+}
+fn async_dispose(this, n, a) {
+  var c = newpromise(), f, r, s = sp, g, v;
+  try { f = get(this, "return"); if (nullish(f)) { resolvepromise(c, UNDEF); return c; } r = call1(f, this, UNDEF); r = promiseresolve(PromiseCtor, r); } catch (e) { sp = s; rejectpromise(c, e); return c; }
+  g = mknative(&fp_empty, "", 1); v = alloc(T_VEC, 6); v[2] = c;
+  react(r, RX_JS, g, 0, v);
+  return c;
+}
+fn initpromise() {
+  var p = PromiseProto, c = mkctor("Promise", &p_ctor, 1, p);
+  PromiseCtor = c; jobs = list(); timers = list(); unhandled = list();
+  defspecies(c); def(c, "all", &p_all, 1); def(c, "allSettled", &p_allsettled, 1); def(c, "any", &p_any, 1); def(c, "race", &p_race, 1); def(c, "resolve", &p_resolve, 1); def(c, "reject", &p_reject, 1);
+  def(c, "withResolvers", &p_withres, 0); def(c, "try", &p_try, 1); def(c, "allKeyed", &p_allkeyed, 1); def(c, "allSettledKeyed", &p_allsettledkeyed, 1);
+  def(p, "then", &pp_then, 2); def(p, "catch", &pp_catch, 1); def(p, "finally", &pp_finally, 1); tag(p, "Promise");
+  p = GeneratorProto; def(p, "next", &g_next, 1); def(p, "return", &g_return, 1); def(p, "throw", &g_throw, 1); tag(p, "Generator");
+  p = AsyncGeneratorProto; def(p, "next", &ag_next, 1); def(p, "return", &ag_return, 1); def(p, "throw", &ag_throw, 1); tag(p, "AsyncGenerator");
+  defsym(AsyncIteratorProto, SYM_ASYNCITERATOR, "[Symbol.asyncIterator]", &retthis, 0); defsym(AsyncIteratorProto, SYM_ASYNCDISPOSE, "[Symbol.asyncDispose]", &async_dispose, 0);
+  p = AsyncFromSyncProto = newobj(T_OBJ, AsyncIteratorProto, 8); def(p, "next", &afs_next, 1); def(p, "return", &afs_return, 1); def(p, "throw", &afs_throw, 1);
+  gdef("setTimeout", &g_settimeout, 2); gdef("setInterval", &g_setinterval, 2); gdef("clearTimeout", &g_cleartimeout, 1); gdef("clearInterval", &g_cleartimeout, 1); gdef("queueMicrotask", &g_microtask, 1);
+}
