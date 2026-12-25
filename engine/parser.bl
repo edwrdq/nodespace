@@ -19,7 +19,7 @@ enum { D_VAR = 1, D_PARAM, D_LET, D_CONST, D_CLASS, D_FUNC, D_CATCH, D_SCATCH, D
 
 // A function while and after parsing
 fields 2 { fname, fparams, fbody, fscope, fvars, fsrc, fstart, fend, frefs, finner, fparent, fflags, fvarset, flen,
-           farrow, fasync, fgen, fkind, fstrict, fsimple, feval, fcapall, fexpr, fnfuncs, fisdecl, fselfref, fclassfields, fhasuse, fcode, fmodule }
+           farrow, fasync, fgen, fkind, fstrict, fsimple, feval, fcapall, fexpr, fnfuncs, fisdecl, fselfref, fclassfields, fhasuse, fcode, fmodule, fhastla, fmodinfo }
 enum { FK_NORMAL, FK_METHOD, FK_GET, FK_SET, FK_CTOR, FK_DERIVED, FK_FIELD, FK_STATIC, FK_SCRIPT, FK_EVAL }
 
 // What direct eval code may refer to, taken from the calling function
@@ -28,11 +28,11 @@ fields 2 { fsuper, fnewt, finit, fevalcs }
 // A block scope while and after parsing
 fields 2 { sparent, sfn, sset, slex, sfuncs, sswitch }
 
-var strict, infn, inscope, privs, covererr, noin, inclassinit, labels, evalctx, nfuncs, inparams, awaitpos, yieldpos;
+var inmodule, exportnames, strict, infn, inscope, privs, covererr, noin, inclassinit, labels, evalctx, nfuncs, inparams, awaitpos, yieldpos;
 
 fn newscope() { var s = alloc(T_SCOPE, 8); s.sparent = inscope; s.sfn = infn; s.sset = newtable(); s.slex = list(); s.sfuncs = list(); inscope = s; return s; }
 fn newfn(kind) {
-  var f = alloc(T_FDEF, 32);
+  var f = alloc(T_FDEF, 36);
   f.fparams = list(); f.fvars = list(); f.frefs = list(); f.finner = newtable(); f.fvarset = newtable();
   f.fparent = infn; f.fkind = kind; f.fstrict = strict; f.fsimple = 1; f.fsrc = srcstr;
   return f;
@@ -43,11 +43,12 @@ fn redecl(name) { synerr(concat("Identifier '", concat(name, "' has already been
 // ---- declarations ----
 fn declare(name, kind) {
   var s = inscope, p, k;
+  if (exportnames) if (infn.fmodule) if (kind == D_VAR || s == infn.fscope) push(exportnames, name);
   if (kind == D_VAR) {
     // conflicts with any lexical declaration between here and the function
     while (s) {
       p = find(s.sset, name);
-      if (p) { k = p[1]; if (k != D_VAR && k != D_PARAM && k != D_SCATCH && !(k == D_FUNC && s == infn.fscope)) redecl(name); }
+      if (p) { k = p[1]; if (k != D_VAR && k != D_PARAM && k != D_SCATCH && !(k == D_FUNC && s == infn.fscope && !infn.fmodule)) redecl(name); }
       if (s == infn.fscope) break;
       if (!p) tput(s.sset, name, D_VAR);
       s = s.sparent;
@@ -64,7 +65,7 @@ fn declare(name, kind) {
     if (kind == D_FUNC && k == D_FUNC && !strict) return 0;
     redecl(name);
   }
-  if (s == infn.fscope && kind != D_FUNC && kind != D_PARAM) if (find(infn.fvarset, name)) redecl(name);
+  if (s == infn.fscope && (kind != D_FUNC || infn.fmodule) && kind != D_PARAM) if (find(infn.fvarset, name)) redecl(name);
   tput(s.sset, name, kind);
   push(s.slex, name); push(s.slex, kind);
 }
@@ -84,7 +85,7 @@ fn checkid(name) {
   if (find(reserved, name)) synerr(concat("Unexpected token '", concat(name, "'")));
   if (strict) if (name == "implements" || name == "interface" || name == "let" || name == "package" || name == "private" || name == "protected" || name == "public" || name == "static" || name == "yield") synerr("Unexpected strict mode reserved word");
   if (name == "yield") { if (infn.fgen) synerr("Unexpected identifier 'yield'"); if (!yieldpos) yieldpos = tpos + 1; }
-  if (name == "await") { if (infn.fasync || infn.fmodule || infn.fkind == FK_STATIC) synerr("Unexpected reserved word"); if (!awaitpos) awaitpos = tpos + 1; }
+  if (name == "await") { if (infn.fasync || inmodule || infn.fkind == FK_STATIC) synerr("Unexpected reserved word"); if (!awaitpos) awaitpos = tpos + 1; }
   if (name == "arguments") if (inclassinit) synerr("'arguments' is not allowed in class field initializer or static initialization block");
 }
 fn ident() {
@@ -547,6 +548,7 @@ fn unary() {
         if (inparams || inclassinit) synerr("Illegal await-expression in formal parameters of async function");
         n = node(N_AWAIT, 0, 0, 0);
         if (!awaitpos) awaitpos = tpos + 1;
+        if (!infn.fasync) infn.fhastla = 1;
         next();
         n.na = unary(); notarrow(n.na);
         return n;
@@ -689,15 +691,17 @@ fn newexpr() {
   return n;
 }
 fn importexpr() {
-  var e;
+  var e, p = 0;
   next();
   if (isp('.')) {
     next();
     if (tk == TK_ID && !tesc) if (tv == "meta") { if (!infn.fmodule) { e = infn; while (e) { if (e.fmodule) break; e = e.fparent; } if (!e) synerr("Cannot use 'import.meta' outside a module"); } next(); return node(N_IMPORTMETA, 0, 0, 0); }
-    unexpected();
+    if (isword("defer")) p = 1; else if (isword("source")) p = 2; else unexpected();
+    next();
   }
   need('(');
   e = node(N_IMPORT, defexpr(), 0, 0);
+  e.nc = p;
   if (eat(',')) if (!isp(')')) { e.nb = defexpr(); eat(','); }
   need(')');
   return e;
@@ -1021,7 +1025,7 @@ fn functiondecl(start, async) {
   // only plain functions may be declared twice in a block
   if (!top) for (i = 0; i < inscope.sfuncs.llen; i++) { g = at(inscope.sfuncs, i).na; if (g.fname == f.fname) if (async || f.fgen || g.fasync || g.fgen) redecl(f.fname); }
   declare(f.fname, D_FUNC);
-  if (top) { if (!find(infn.fvarset, f.fname)) { tput(infn.fvarset, f.fname, D_FUNC); push(infn.fvars, f.fname); } }
+  if (top) { if (!infn.fmodule) if (!find(infn.fvarset, f.fname)) { tput(infn.fvarset, f.fname, D_FUNC); push(infn.fvars, f.fname); } }
   else if (!strict && !async && !f.fgen) {
     f.fhasuse = 1; n.nb = inscope;
     if (!infn.fnfuncs) infn.fnfuncs = list();
@@ -1189,7 +1193,7 @@ fn switchstmt() {
 fn forstmt() {
   var n, i = 0, sc, aw = 0, k, t, e, of, l, start, d, islet;
   next();
-  if (isword("await")) { if (!infn.fasync && !infn.fmodule) unexpected(); aw = 1; next(); }
+  if (isword("await")) { if (!infn.fasync) { if (!infn.fmodule) unexpected(); infn.fhastla = 1; } aw = 1; next(); }
   need('(');
   sc = newscope();
   noin = 1;
@@ -1256,6 +1260,7 @@ fn forstmt() {
 fn parseprogram(s, kind, str) {
   var f, l;
   setsource(s);
+  inmodule = 0; exportnames = 0;
   strict = str; infn = 0; inscope = 0; privs = 0; covererr = 0; noin = 0; inclassinit = 0; labels = 0; inparams = 0; awaitpos = yieldpos = 0;
   cur = 0; tend = 0; prevend = 0; tnl = 1; toct = 0;
   f = newfn(kind); infn = f;
@@ -1266,5 +1271,169 @@ fn parseprogram(s, kind, str) {
   l = directives(f);
   f.fbody = l;
   while (tk != TK_EOF) push(l, statement(1));
+  return f;
+}
+
+// ---- modules ----
+// fmodinfo: requests [specifier, type, phase], imports (request, name or 0 for the namespace, local),
+// local exports (name, local), indirect exports (name, request, imported name or 0), star exports (request)
+fields 2 { mireqs, miimports, milocal, miindirect, mistar }
+var mi;
+fn modname() {
+  var s = tv;
+  if (tk == TK_STR) { s = atomize(flat(s)); if (!wellformed(s, 0)) synerr("Invalid module export name: contains unpaired surrogate character"); }
+  else if (tk != TK_ID) unexpected();
+  next();
+  return s;
+}
+fn modrequest(phase) {
+  // the specifier and its attributes; returns the index of the request
+  var s, ty = 0, seen, k, i, r;
+  if (tk != TK_STR) unexpected();
+  s = flat(tv); next();
+  if (eatword("with")) {
+    need('{'); seen = newtable();
+    while (!isp('}')) {
+      if (tk == TK_STR) k = atomize(flat(tv)); else { if (tk != TK_ID) unexpected(); k = tv; }
+      next(); need(':');
+      if (tk != TK_STR) unexpected();
+      if (find(seen, k)) synerr(concat("Import attributes has a duplicate key '", concat(k, "'")));
+      tput(seen, k, 1);
+      if (k == "type") ty = atomize(flat(tv)); else synerr(concat("Import attribute '", concat(k, "' is not supported")));
+      next();
+      if (!isp('}')) need(',');
+    }
+    next();
+  }
+  for (i = 0; i < mi.mireqs.llen; i++) { r = at(mi.mireqs, i); if (streq(r[2], s) && r[3] == ty && r[4] == phase) return i; }
+  r = alloc(T_VEC, 6); r[2] = s; r[3] = ty; r[4] = phase; push(mi.mireqs, r);
+  return i;
+}
+fn push3(l, a, b, c) { push(l, a); push(l, b); push(l, c); }
+fn importdecl() {
+  var phase = 0, start, l = list(), i, r, a, b;
+  next();
+  if (tk == TK_STR) { modrequest(0); semi(); return 0; }
+  if (isword("defer")) { i = peekch(); if (i == '*' || i == 0 - '*') { phase = 1; next(); if (!isp('*')) unexpected(); } }
+  else if (isword("source")) {
+    // "source" starts a source phase import when a binding and then "from" follow
+    start = tpos; next();
+    if (tk == TK_ID) { if (!isword("from")) phase = 2; else { a = tpos; next(); if (isword("from")) phase = 2; cur = a; next(); } }
+    if (!phase) { cur = start; next(); }
+  }
+  if (tk == TK_ID) {
+    a = bindident(); declare(a, D_CONST); push(l, phase == 2 ? 1 : "default"); push(l, a);
+    if (!phase && isp(',')) { next(); if (!isp('*') && !isp('{')) unexpected(); }
+  }
+  if (phase == 2) ;
+  else if (isp('*')) { next(); needword("as"); a = bindident(); declare(a, D_CONST); push(l, 0); push(l, a); }
+  else if (isp('{')) {
+    next();
+    while (!isp('}')) {
+      i = tk == TK_STR; b = tpos; a = modname();
+      push(l, a);
+      if (eatword("as")) a = bindident();
+      else { if (i) unexpected(); cur = b; next(); a = bindident(); }
+      declare(a, D_CONST); push(l, a);
+      if (!isp('}')) need(',');
+    }
+    next();
+  }
+  needword("from");
+  r = modrequest(phase); semi();
+  for (i = 0; i < l.llen; i += 2) push3(mi.miimports, r, at(l, i), at(l, i + 1));
+}
+fn addexport(name) {
+  var l = mi.milocal, i;
+  for (i = 0; i < l.llen; i += 2) if (at(l, i) == name) synerr(concat("Duplicate export of '", concat(name, "'")));
+  l = mi.miindirect;
+  for (i = 0; i < l.llen; i += 3) if (at(l, i) == name) synerr(concat("Duplicate export of '", concat(name, "'")));
+}
+fn localexport(name, local) { addexport(name); push(mi.milocal, name); push(mi.milocal, local); }
+fn exportdecl() {
+  var a, b, l, r, i, n, start, f;
+  next();
+  if (isp('*')) {
+    next(); a = 0;
+    if (eatword("as")) a = modname();
+    needword("from"); r = modrequest(0); semi();
+    if (a) { addexport(a); push3(mi.miindirect, a, r, 0); } else push(mi.mistar, r);
+    return 0;
+  }
+  if (isp('{')) {
+    next(); l = list();
+    while (!isp('}')) {
+      push(l, tk == TK_STR ? 1 : tesc ? 2 : 0); a = b = modname();
+      if (eatword("as")) b = modname();
+      push(l, a); push(l, b);
+      if (!isp('}')) need(',');
+    }
+    next();
+    if (eatword("from")) { r = modrequest(0); semi(); for (i = 0; i < l.llen; i += 3) { addexport(at(l, i + 2)); push3(mi.miindirect, at(l, i + 2), r, at(l, i + 1)); } return 0; }
+    semi();
+    for (i = 0; i < l.llen; i += 3) { if (at(l, i) == 1) synerr("Unexpected string"); checkid(at(l, i + 1)); localexport(at(l, i + 2), at(l, i + 1)); }
+    return 0;
+  }
+  if (isword("default")) {
+    next(); start = tpos;
+    a = isword("async"); r = 0;
+    if (a) { if (peekch() == 'f') { next(); if (isword("function")) r = 1; else { cur = start; next(); } } }
+    else if (isword("function")) r = 1;
+    if (r) {
+      next(); n = functionexpr(start, a, 2); f = n.na;
+      if (f.fname) { declare(f.fname, D_FUNC); localexport("default", f.fname); }
+      else { f.fname = "default"; n.nc = "*default*"; declare("*default*", D_FUNC); localexport("default", "*default*"); }
+      push(inscope.sfuncs, n); n.nk = N_FUNCDECL;
+      return n;
+    }
+    if (isword("class")) {
+      n = classexpr(2);
+      if (n.na) { localexport("default", n.na); return node(N_CLASSDECL, n, 0, 0); }
+    } else { n = assign(); semi(); }
+    declare("*default*", D_LET); localexport("default", "*default*");
+    return node(N_EXPDEFAULT, n, 0, 0);
+  }
+  if (!(isword("var") || isword("let") || isword("const") || isword("function") || isword("class") || isword("async"))) unexpected();
+  exportnames = l = list();
+  n = statement(1);
+  exportnames = 0;
+  if (n.nk != N_VAR && n.nk != N_FUNCDECL && n.nk != N_CLASSDECL) synerr("Unexpected token 'export'");
+  for (i = 0; i < l.llen; i++) localexport(at(l, i), at(l, i));
+  return n;
+}
+fn parsemodule(s) {
+  var f, l, n, c, i, j, k, a;
+  setsource(s);
+  inmodule = 1; exportnames = 0; evalctx = 0;
+  strict = 1; infn = 0; inscope = 0; privs = 0; covererr = 0; noin = 0; inclassinit = 0; labels = 0; inparams = 0; awaitpos = yieldpos = 0;
+  cur = 0; tend = 0; prevend = 0; tnl = 1; toct = 0;
+  mi = alloc(T_VEC, 8); mi.mireqs = list(); mi.miimports = list(); mi.milocal = list(); mi.miindirect = list(); mi.mistar = list();
+  f = newfn(FK_SCRIPT); infn = f; f.fmodule = 1; f.fmodinfo = mi;
+  f.fscope = newscope();
+  next();
+  prevend = 1;
+  l = list();
+  f.fbody = l;
+  while (tk != TK_EOF) {
+    n = 0;
+    if (isword("export")) n = exportdecl();
+    else {
+      k = 0;
+      if (isword("import")) { c = peekch(); if (c < 0) c = 0 - c; if (c != '(' && c != '.') k = 1; }
+      if (k) importdecl(); else n = statement(1);
+    }
+    if (n) push(l, n);
+  }
+  // every exported name must be declared; exports of imported names become indirect exports
+  l = mi.milocal; n = list();
+  for (i = 0; i < l.llen; i += 2) {
+    k = at(l, i + 1);
+    if (!find(f.fscope.sset, k) && !find(f.fvarset, k)) synerr(concat("Export '", concat(k, "' is not defined in module")));
+    a = 0;
+    for (j = 0; j < mi.miimports.llen; j += 3) if (at(mi.miimports, j + 2) == k) if (at(mi.miimports, j + 1) || at(mi.mireqs, at(mi.miimports, j))[4] == 0) { push3(mi.miindirect, at(l, i), at(mi.miimports, j), at(mi.miimports, j + 1)); a = 1; }
+    if (!a) { push(n, at(l, i)); push(n, k); }
+  }
+  mi.milocal = n;
+  inmodule = 0;
   return f;
 }

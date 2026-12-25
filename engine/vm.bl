@@ -383,7 +383,7 @@ fn setelem(o, k, v, isstrict) {
 fn setnamed(o, k, v, isstrict) {
   if (o == UNDEF || o == NULL) typeerr(concat("Cannot set properties of ", concat(tostring(o), concat(" (setting '", concat(keystr(k), "')")))));
   if (!setprop(isobj(o) ? o : protoof(o), k, v, o)) if (isstrict) {
-    if (isobj(o)) { if (!isextensible(o)) if (!hasown(o, k)) typeerr(concat("Cannot add property ", concat(keystr(k), ", object is not extensible"))); }
+    if (isobj(o)) { if (!isextensible(o)) if (!find(o, k)) typeerr(concat("Cannot add property ", concat(keystr(k), ", object is not extensible"))); }
     typeerr(concat("Cannot assign to read only property '", concat(keystr(k), concat("' of object '", concat(objtag(o), "'")))));
   }
 }
@@ -931,8 +931,8 @@ hot fn run() {
             t = pc[2];
             if (t) { sp--; a = sp[0]; p = find(a, pc[1]); if (t == 2) { if (p) p[1] = sp[-1]; else addprop(a, pc[1], sp[-1], 7); } else if (!p) addprop(a, pc[1], UNDEF, 7); }
             pc += 3;
-          case OP_IMPORT: sp--; a = importcall(sp[-1], sp[0]); sp[-1] = a; pc++;
-          case OP_IMPORTMETA: sp[0] = importmeta(); sp++; pc++;
+          case OP_IMPORT: sp--; a = importcall(sp[-1], sp[0], pc[1], fp.ffunc.d0.fsrc); sp[-1] = a; pc += 2;
+          case OP_IMPORTMETA: a = importmeta(fp.ffunc.d0.fsrc); sp[0] = a; sp++; pc++;
           default: typeerr(concat("internal: bad opcode ", inttostr(pc[0], 10)));
         }
       }

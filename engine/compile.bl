@@ -58,12 +58,17 @@ fn newvar(name, kind) { return addvar(fs.fscs, name, kind, tmploc(1), captured(f
 
 var dyns;          // dynamic scopes (with, eval) crossed by the last resolve
 fn resolve(name) {
-  var c = fs.fscs, p;
+  var c = fs.fscs, p, own = name == "this" || name == "new.target" || name == "%home" || name == "%fn", f = fs;
   dyns = 0;
   while (c) {
     p = find(c.csnames, name);
+    if (c.csfs != f) {
+      // only arrow functions and eval code share these with the function around them
+      if (own) if (!f.fsfd.farrow && f.fsfd.fkind < FK_SCRIPT) return 0;
+      f = c.csfs;
+    }
     if (p) return p[1];
-    if (c.csdyn) if (!(isstr(name) && (name[4] == '%' || name[4] == '#' || name == "this" || name == "new.target"))) { if (!dyns) dyns = list(); push(dyns, c.csvar); }
+    if (c.csdyn) if (!(isstr(name) && (name[4] == '%' || name[4] == '#' || own))) { if (!dyns) dyns = list(); push(dyns, c.csvar); }
     c = c.cspar;
   }
   return 0;
@@ -284,7 +289,7 @@ fn gen(n) {
     case N_SEQ: gendiscard(n.na); gen(n.nb);
     case N_YIELD: genyield(n);
     case N_AWAIT: gen(n.na); genawait();
-    case N_IMPORT: gen(n.na); if (n.nb) gen(n.nb); else e0(OP_UNDEF, 1); e0(OP_IMPORT, -1);
+    case N_IMPORT: gen(n.na); if (n.nb) gen(n.nb); else e0(OP_UNDEF, 1); e1(OP_IMPORT, n.nc, -1);
     case N_IMPORTMETA: e0(OP_IMPORTMETA, 1);
     default: synerr("Unexpected token");
   }
@@ -909,7 +914,7 @@ fn genclass(n, name, dummy) {
 }
 fn curfsrc() { return fs.fsfd.fsrc; }
 fn newfn2(kind) {
-  var f = alloc(T_FDEF, 32);
+  var f = alloc(T_FDEF, 36);
   f.fparams = list(); f.fvars = list(); f.frefs = list(); f.finner = newtable(); f.fvarset = newtable(); f.fbody = list();
   f.fscope = alloc(T_SCOPE, 8); f.fscope.sset = newtable(); f.fscope.slex = list(); f.fscope.sfuncs = list();
   f.fkind = kind; f.fstrict = 1; f.fsimple = 1;
@@ -1007,6 +1012,7 @@ fn stmt(n) {
         fs.fscs = a;
         e0(OP_POP, -1);
       }
+    case N_EXPDEFAULT: if (n.na.nk == N_CLASS && !n.na.na) genclass(n.na, "default", 0); else gennamed(n.na, "default"); setname("*default*", 1); e0(OP_POP, -1);
     case N_CLASSDECL: genclass(n.na, "default", 0); setname(n.na.na, 1); e0(OP_POP, -1);
     case N_IF:
       setret();
@@ -1279,4 +1285,24 @@ fn evalconflicts(fd, cs) {
       c = c.cspar;
     }
   }
+}
+
+// A module becomes two functions that both take one box per module variable: the first creates the hoisted
+// functions when the module is linked, the second runs the body. names holds (name, declaration kind) pairs.
+fn compilemodule(fd, names, body) {
+  var f = alloc(T_FDEF, 36), st, c, i, l, n, ps = list();
+  copychars(f + 2, fd + 2, 34);
+  for (i = 0; i < names.llen; i += 2) push(ps, 0);
+  f.fkind = FK_NORMAL; f.fparams = ps; f.fcapall = 1; f.farrow = 0; f.fcode = 0; f.fselfref = 0; f.fname = "";
+  f.fasync = body && fd.fhastla;
+  fs = 0; fs = st = newfs(f);
+  c = pushcs(); tmploc(ps.llen);
+  for (i = 0; i < names.llen; i += 2) addvar(c, at(names, i), at(names, i + 1), i / 2, 1);
+  pseudo("this", OP_THIS);
+  if (body) { if (f.fasync) e0(OP_ASYNCSTART, 0); stmts(fd.fbody); }
+  else { l = fd.fscope.sfuncs; for (i = 0; i < l.llen; i++) { n = at(l, i); genfunc(n.na, 0); storevar(resolve(n.nc ? n.nc : n.na.fname), 1); e0(OP_POP, -1); } }
+  e0(OP_UNDEF, 1); genreturn(0);
+  finishfs(st);
+  fs = 0;
+  return mkfunc(f);
 }

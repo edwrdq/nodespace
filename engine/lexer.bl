@@ -60,8 +60,8 @@ fn skipspace() {
       }
       cur += 2;
     }
-    else if (c == '<' && src[cur + 1] == '!' && src[cur + 2] == '-' && src[cur + 3] == '-') linecomment();
-    else if (c == '-' && src[cur + 1] == '-' && src[cur + 2] == '>' && (tnl || prevend == 0)) linecomment();
+    else if (c == '<' && !inmodule && src[cur + 1] == '!' && src[cur + 2] == '-' && src[cur + 3] == '-') linecomment();
+    else if (c == '-' && !inmodule && src[cur + 1] == '-' && src[cur + 2] == '>' && (tnl || prevend == 0)) linecomment();
     else if (c == '#' && src[cur + 1] == '!' && cur == 0) linecomment();
     else if (c >= 11 && isspace(c)) cur++;
     else return 0;

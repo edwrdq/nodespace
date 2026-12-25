@@ -1,3 +1,370 @@
-// Modules (filled in later): dynamic import rejects.
-fn importcall(spec, opts) { var p = newpromise(), s = sp; try { spec = tostring(spec); rejectpromise(p, mkerror(TypeErrorProto, concat("Cannot find module '", concat(spec, "'")))); } catch (e) { sp = s; rejectpromise(p, e); } return p; }
-fn importmeta() { return newtable(); }
+// Modules: loading, linking, evaluation, namespaces, import() and import.meta.
+// The host part: every module source is part of the input, stored under a name relative to the main file.
+enum { MS_NEW, MS_LINKED, MS_EVALUATING, MS_ASYNC, MS_DONE }
+// mfd 0: a synthetic module (JSON, text, bytes, module source)
+fields 2 { mname, mtype, mfd, mreqs, menv, mns, mdefns, mstatus, merr, mdfs, manc, mcycle, morder, mpend, mparents, mcap, mmeta, mbody, msource, mnames }
+var msrcs, mods, morderseq, mstack, ModuleSourceProto, AbsModSource;
+
+fn storemodule(name, src, kind) { push3(msrcs, name, src, kind); }
+fn dirpart(s) { var i = strrfind(s, "/", s.slen); return i < 0 ? "" : substr(s, 0, i + 1); }
+fn resolvename(from, spec) {
+  // ./ and ../ are relative to the importing module
+  var d = flat(dirpart(from)), i;
+  while (1) {
+    if (spec.slen >= 2 && spec[4] == '.' && spec[5] == '/') spec = flat(substr(spec, 2, spec.slen));
+    else if (spec.slen >= 3 && spec[4] == '.' && spec[5] == '.' && spec[6] == '/' && d.slen && !(d.slen >= 3 && streq(flat(substr(d, d.slen - 3, d.slen)), "../"))) {
+      spec = flat(substr(spec, 3, spec.slen));
+      d = flat(dirpart(flat(substr(d, 0, d.slen - 1))));
+    } else break;
+  }
+  return flat(concat(d, spec));
+}
+fn newmodule(name, type) { var m = alloc(T_VEC, 24); m.mname = name; m.mtype = type; m.mreqs = 0; m.mparents = list(); return m; }
+fn synthetic(m, v) {
+  var b = alloc(T_BOX, 4);
+  b.boxval = v; m.menv = newtable(); tput(m.menv, "default", b);
+  m.mreqs = list(); m.mstatus = MS_DONE;
+}
+fn utf8list(s) {
+  var l = list(), i, c;
+  for (i = 0; i < s.slen; i++) {
+    c = cpat(s, i); if (c > 65535) i++;
+    if (c < 128) push(l, c);
+    else if (c < 2048) { push(l, 192 + c / 64); push(l, 128 + c % 64); }
+    else if (c < 65536) { push(l, 224 + c / 4096); push(l, 128 + c / 64 % 64); push(l, 128 + c % 64); }
+    else { push(l, 240 + c / 262144); push(l, 128 + c / 4096 % 64); push(l, 128 + c / 64 % 64); push(l, 128 + c % 64); }
+  }
+  return l;
+}
+fn hexdigit2(c) { return c <= 57 ? c - 48 : c - 87; }
+fn getmodule(from, spec, type) {
+  var name, i, m, s = 0, l, k;
+  name = streq(spec, "<module source>") ? spec : resolvename(from, spec);
+  for (i = 0; i < mods.llen; i++) { m = at(mods, i); if (m.mtype == type) if (streq(m.mname, name)) return m; }
+  m = newmodule(name, type);
+  if (streq(name, "<module source>")) { synthetic(m, UNDEF); m.msource = newobj(T_OBJ, ModuleSourceProto, 8); push(mods, m); return m; }
+  for (i = 0; i < msrcs.llen; i += 3) if (streq(at(msrcs, i), name)) { s = at(msrcs, i + 1); k = at(msrcs, i + 2); }
+  if (!s) typeerr(concat("Cannot find module '", concat(spec, "'")));
+  if (!type) m.mfd = parsemodule(s);
+  else if (type == "json") synthetic(m, jparse(s, 0));
+  else if (type == "text") synthetic(m, s);
+  else if (type == "bytes") {
+    if (k) { l = list(); for (i = 0; i + 1 < s.slen; i += 2) push(l, hexdigit2(s[i + 4]) * 16 + hexdigit2(s[i + 5])); }
+    else l = utf8list(s);
+    s = newtyped(TA_U8, taprotos[TA_U8], l.llen); copychars(s.d0.d0 + 2, l.lvec + 2, l.llen); s.d0.d4 = 1;
+    synthetic(m, s);
+  }
+  else typeerr(concat("Unsupported module type '", concat(type, "'")));
+  push(mods, m);
+  return m;
+}
+fn loadgraph(m) {
+  // load everything m asks for; a failure leaves the modules on the way unloaded
+  var l, i, r, o;
+  if (m.mreqs || !m.mfd) return 0;
+  deep();
+  l = list(); m.mreqs = l; o = m.mfd.fmodinfo.mireqs;
+  try { for (i = 0; i < o.llen; i++) { r = getmodule(m.mname, at(o, i)[2], at(o, i)[3]); push(l, r); if (at(o, i)[4] != 2) loadgraph(r); } }
+  catch (e) { m.mreqs = 0; throw e; }
+}
+
+// ---- names ----
+var rsmod, rslocal;     // result of resolveexport: module and local name (0 for its namespace)
+// 0 not found, 1 ambiguous or circular, 2 found
+fn resolveexport(m, name, seen) {
+  var i, l, r, fm, fl, any = 0, inf;
+  if (!m.mfd) { if (!find(m.menv, name)) return 0; rsmod = m; rslocal = name; return 2; }
+  for (i = 0; i < seen.llen; i += 2) if (at(seen, i) == m && at(seen, i + 1) == name) return 0;
+  push(seen, m); push(seen, name);
+  inf = m.mfd.fmodinfo;
+  l = inf.milocal;
+  for (i = 0; i < l.llen; i += 2) if (at(l, i) == name) { rsmod = m; rslocal = at(l, i + 1); return 2; }
+  l = inf.miindirect;
+  for (i = 0; i < l.llen; i += 3) if (at(l, i) == name) {
+    r = at(m.mreqs, at(l, i + 1));
+    if (at(l, i + 2) <= 1) { rsmod = r; rslocal = at(l, i + 2); return 2; }
+    return resolveexport(r, at(l, i + 2), seen);
+  }
+  if (name == "default") return 0;
+  l = inf.mistar;
+  for (i = 0; i < l.llen; i++) {
+    r = resolveexport(at(m.mreqs, at(l, i)), name, seen);
+    if (r == 1) return 1;
+    if (r) { if (any) { if (rsmod != fm || rslocal != fl) return 1; } else { any = 1; fm = rsmod; fl = rslocal; } }
+  }
+  if (!any) return 0;
+  rsmod = fm; rslocal = fl;
+  return 2;
+}
+fn exportlist(m, set, out, seen) {
+  var i, l, inf, k, t;
+  if (!m.mfd) { if (m.msource) return 0; if (!find(set, "default")) { tput(set, "default", 1); push(out, "default"); } return 0; }
+  for (i = 0; i < seen.llen; i++) if (at(seen, i) == m) return 0;
+  push(seen, m);
+  inf = m.mfd.fmodinfo;
+  l = inf.milocal; for (i = 0; i < l.llen; i += 2) { k = at(l, i); if (!find(set, k)) { tput(set, k, 1); push(out, k); } }
+  l = inf.miindirect; for (i = 0; i < l.llen; i += 3) { k = at(l, i); if (!find(set, k)) { tput(set, k, 1); push(out, k); } }
+  l = inf.mistar;
+  for (i = 0; i < l.llen; i++) {
+    // names of a star export, without its default
+    t = find(set, "default"); if (!t) tput(set, "default", 1);
+    exportlist(at(m.mreqs, at(l, i)), set, out, seen);
+    if (!t) delprop(set, find(set, "default"));
+  }
+}
+fn bindingbox(m, local) {
+  var b;
+  if (local > 1) return find(m.menv, local)[1];
+  b = alloc(T_BOX, 4); b.boxval = local ? modulesource(m) : namespace(m, 0);
+  return b;
+}
+fn namespace(m, defer) {
+  var o, l, i, j, k, a;
+  if (defer) { if (m.mdefns) return m.mdefns; } else if (m.mns) return m.mns;
+  o = newobj(T_MODNS, 0, 10); o.d0 = m; o.d1 = 0;
+  if (defer) m.mdefns = o; else m.mns = o;
+  l = list(); exportlist(m, newtable(), l, list());
+  a = l.lvec + 2;
+  for (i = 1; i < l.llen; i++) { k = a[i]; for (j = i - 1; j >= 0; j -= 1) { if (strcmp(a[j], k) <= 0) break; a[j + 1] = a[j]; } a[j + 1] = k; }
+  for (i = 0; i < l.llen; i++) {
+    k = at(l, i);
+    if (defer && k == "then") continue;
+    if (resolveexport(m, k, list()) == 2) { j = rsmod; addprop(o, tokey(k), bindingbox(j, rslocal), F_W + F_E); }
+  }
+  addprop(o, SYM_TOSTRINGTAG, defer ? "Deferred Module" : "Module", 0);
+  o.oflags = 1; o.d1 = defer;
+  return o;
+}
+// a deferred namespace evaluates its module when it is first looked at
+fn nsneed(o, k) {
+  var m = o.d0, p;
+  if (k) if (!isint(k)) if (k == "then" || ty(k) == T_SYM) return 0;
+  if (m.mstatus == MS_DONE && !m.merr) { o.d1 = 0; return 0; }
+  if (!syncready(m, list())) typeerr("Module is not ready for synchronous evaluation");
+  p = evaluatemodule(m); p.d3 = 1;
+  if (p.d0 == 2) throw p.d1;
+  o.d1 = 0;
+}
+fn sccdone(m) { return m.mcycle ? m.mcycle.mstatus == MS_DONE : m.mstatus == MS_DONE; }
+fn syncready(m, seen) {
+  var i;
+  if (!m.mfd) return 1;
+  for (i = 0; i < seen.llen; i++) if (at(seen, i) == m) return 1;
+  push(seen, m);
+  if (sccdone(m)) return 1;
+  if (m.mstatus >= MS_EVALUATING || m.mfd.fhastla) return 0;
+  for (i = 0; i < m.mreqs.llen; i++) if (!syncready(at(m.mreqs, i), seen)) return 0;
+  return 1;
+}
+
+// ---- linking ----
+fn linkcollect(m, l) {
+  var i;
+  if (!m.mfd || m.mstatus != MS_NEW) return 0;
+  for (i = 0; i < l.llen; i++) if (at(l, i) == m) return 0;
+  deep(); push(l, m);
+  for (i = 0; i < m.mreqs.llen; i++) if (reqphase(m, i) != 2) linkcollect(at(m.mreqs, i), l);
+}
+fn reqphase(m, i) { return at(m.mfd.fmodinfo.mireqs, i)[4]; }
+fn envadd(m, name, kind, v) { var b = alloc(T_BOX, 4); b.boxval = v; tput(m.menv, name, b); push(m.mnames, name); push(m.mnames, kind); }
+fn boxlist(m) { var l = list(), i; for (i = 0; i < m.mnames.llen; i += 2) push(l, find(m.menv, at(m.mnames, i))[1]); return l; }
+fn linkmodule(m) {
+  var l = list(), i;
+  linkcollect(m, l);
+  try { linkall(l); }
+  catch (e) { for (i = 0; i < l.llen; i++) { m = at(l, i); m.menv = 0; m.mns = 0; m.mdefns = 0; } throw e; }
+  for (i = 0; i < l.llen; i++) at(l, i).mstatus = MS_LINKED;
+}
+fn linkall(l) {
+  var i, j, m, x, k, r, b;
+  for (i = 0; i < l.llen; i++) {
+    m = at(l, i); m.menv = newtable(); m.mnames = list();
+    x = m.mfd.fscope.slex;
+    for (j = 0; j < x.llen; j += 2) { k = at(x, j + 1); envadd(m, at(x, j), k == D_FUNC ? D_VAR : k, k == D_FUNC ? UNDEF : 0); }
+    x = m.mfd.fvars;
+    for (j = 0; j < x.llen; j++) envadd(m, at(x, j), D_VAR, UNDEF);
+  }
+  for (i = 0; i < l.llen; i++) {
+    m = at(l, i);
+    x = m.mfd.fmodinfo.miindirect;
+    for (j = 0; j < x.llen; j += 3) if (at(x, j + 2) > 1) if (resolveexport(m, at(x, j), list()) != 2) noexport(m, at(x, j + 1), at(x, j + 2));
+    x = m.mfd.fmodinfo.miimports;
+    for (j = 0; j < x.llen; j += 3) {
+      r = at(m.mreqs, at(x, j)); k = at(x, j + 1); b = find(m.menv, at(x, j + 2));
+      if (k == 0) { b[1].boxval = namespace(r, reqphase(m, at(x, j)) == 1); }
+      else if (k == 1) b[1].boxval = modulesource(r);
+      else { if (resolveexport(r, k, list()) != 2) noexport(m, at(x, j), k); r = rsmod; b[1] = bindingbox(r, rslocal); }
+    }
+  }
+  for (i = 0; i < l.llen; i++) {
+    m = at(l, i);
+    r = compilemodule(m.mfd, m.mnames, 0);
+    m.mbody = compilemodule(m.mfd, m.mnames, 1);
+    calllist(r, UNDEF, boxlist(m));
+  }
+}
+fn noexport(m, i, k) { synerr(concat("The requested module '", concat(at(m.mfd.fmodinfo.mireqs, i)[2], concat("' does not provide an export named '", concat(k, "'"))))); }
+fn modulesource(m) { if (!m.msource) synerr("Source phase import is not available for this module"); return m.msource; }
+
+// ---- evaluation ----
+fn inlist(l, x) { for (var i = 0; i < l.llen; i++) if (at(l, i) == x) return 1; return 0; }
+fn gatherasync(m, out, seen) {
+  // modules with top level await below a deferred import: they cannot wait for the first use
+  var i;
+  if (inlist(seen, m)) return 0;
+  push(seen, m);
+  if (!m.mfd || m.mstatus == MS_EVALUATING || sccdone(m)) return 0;
+  if (m.mfd.fhastla) { if (!inlist(out, m)) push(out, m); return 0; }
+  for (i = 0; i < m.mreqs.llen; i++) if (reqphase(m, i) != 2) gatherasync(at(m.mreqs, i), out, seen);
+}
+fn evaluatemodule(m) {
+  var i, s = sp, st, o;
+  if (!m.mfd) { o = newpromise(); settle(o, 1, UNDEF); return o; }
+  if (m.mstatus >= MS_ASYNC && m.mcycle) m = m.mcycle;
+  if (m.mcap) return m.mcap;
+  m.mcap = newpromise();
+  o = mstack; mstack = st = list();
+  try {
+    if (m.merr) throw m.merr.boxval;
+    evalinner(m, 0);
+    if (m.morder <= 0) resolvepromise(m.mcap, UNDEF);
+  } catch (e) {
+    sp = s;
+    for (i = 0; i < st.llen; i++) moderror(at(st, i), e);
+    if (!m.merr) moderror(m, e);
+    rejectpromise(m.mcap, e);
+  }
+  mstack = o;
+  return m.mcap;
+}
+fn moderror(m, e) { m.mstatus = MS_DONE; m.merr = alloc(T_BOX, 4); m.merr.boxval = e; m.morder = -1; if (!m.mcycle) m.mcycle = m; }
+fn evalinner(m, index) {
+  var l, i, r, st = mstack;
+  if (!m.mfd) return index;
+  if (m.mstatus >= MS_ASYNC) { if (m.merr) throw m.merr.boxval; return index; }
+  if (m.mstatus == MS_EVALUATING) return index;
+  deep();
+  m.mstatus = MS_EVALUATING; m.mdfs = m.manc = index; m.mpend = 0; index++;
+  push(st, m);
+  l = list();
+  for (i = 0; i < m.mreqs.llen; i++) {
+    r = at(m.mreqs, i);
+    if (reqphase(m, i) == 1) gatherasync(r, l, list()); else if (reqphase(m, i) == 0) if (!inlist(l, r)) push(l, r);
+  }
+  for (i = 0; i < l.llen; i++) {
+    r = at(l, i);
+    index = evalinner(r, index);
+    if (!r.mfd) continue;
+    if (r.mstatus == MS_EVALUATING) { if (r.manc < m.manc) m.manc = r.manc; }
+    else { r = r.mcycle; if (r.merr) throw r.merr.boxval; }
+    if (r.morder > 0) { m.mpend += 1; push(r.mparents, m); }
+  }
+  if (m.mpend || m.mfd.fhastla) { morderseq++; m.morder = morderseq; if (!m.mpend) execasync(m); }
+  else calllist(m.mbody, UNDEF, boxlist(m));
+  if (m.manc == m.mdfs) while (1) {
+    r = at(st, st.llen - 1); st.llen -= 1;
+    r.mstatus = r.morder > 0 ? MS_ASYNC : MS_DONE;
+    r.mcycle = m;
+    if (r == m) break;
+  }
+  return index;
+}
+fn execasync(m) { react(calllist(m.mbody, UNDEF, boxlist(m)), RX_NATIVE, &modfulfilled, &modrejected, m); }
+fn gatherready(m, l) {
+  var i, p;
+  for (i = 0; i < m.mparents.llen; i++) {
+    p = at(m.mparents, i);
+    if (inlist(l, p)) continue;
+    if (p.mcycle) if (p.mcycle.merr) continue;
+    p.mpend -= 1;
+    if (!p.mpend) { push(l, p); if (!p.mfd.fhastla) gatherready(p, l); }
+  }
+}
+fn modfulfilled(m, v) {
+  var l, i, j, p, s = sp, ok;
+  if (m.mstatus == MS_DONE) return 0;
+  m.morder = -1; m.mstatus = MS_DONE;
+  if (m.mcap) resolvepromise(m.mcap, UNDEF);
+  l = list(); gatherready(m, l);
+  for (i = 1; i < l.llen; i++) for (j = i; j > 0; j -= 1) { if (at(l, j - 1).morder <= at(l, j).morder) break; p = at(l, j); l.lvec[j + 2] = at(l, j - 1); l.lvec[j + 1] = p; }
+  for (i = 0; i < l.llen; i++) {
+    p = at(l, i);
+    if (p.mstatus == MS_DONE) continue;
+    if (p.mfd.fhastla) { execasync(p); continue; }
+    ok = 1;
+    try { calllist(p.mbody, UNDEF, boxlist(p)); } catch (e) { sp = s; ok = 0; modrejected(p, e); }
+    if (ok) { p.morder = -1; p.mstatus = MS_DONE; if (p.mcap) resolvepromise(p.mcap, UNDEF); }
+  }
+}
+fn modrejected(m, e) {
+  var i;
+  if (m.mstatus == MS_DONE) return 0;
+  moderror(m, e);
+  if (m.mcap) rejectpromise(m.mcap, e);
+  for (i = 0; i < m.mparents.llen; i++) modrejected(at(m.mparents, i), e);
+}
+fn runmain(name) {
+  // the main module; returns 0 after a failure
+  var m, p, s = sp;
+  try { m = getmodule("", name, 0); loadgraph(m); linkmodule(m); p = evaluatemodule(m); p.d3 = 1; runjobs(); }
+  catch (e) { sp = s; reportuncaught(e); return 0; }
+  if (p.d0 == 2) { reportuncaught(p.d1); return 0; }
+  return 1;
+}
+
+// ---- import() and import.meta ----
+fn srcmodule(src) { var i, m; for (i = 0; i < mods.llen; i++) { m = at(mods, i); if (m.mfd) if (m.mfd.fsrc == src) return m; } return 0; }
+fn importtype(o) {
+  var l, i, k, v, ty = 0, bad = 0;
+  if (o == UNDEF) return 0;
+  if (!isobj(o)) typeerr("The second argument of import() must be an object");
+  o = get(o, "with");
+  if (o == UNDEF) return 0;
+  if (!isobj(o)) typeerr("The 'with' option must be an object");
+  l = ownkeys(o, 1);
+  for (i = 0; i < l.llen; i++) {
+    k = at(l, i);
+    if (!isenum(o, k)) continue;
+    v = get(o, k);
+    if (!isstr(v)) typeerr("Import attribute value must be a string");
+    if (k == "type") ty = atomize(flat(v)); else bad = 1;
+  }
+  if (bad) typeerr("Unsupported import attribute");
+  return ty;
+}
+fn importcall(spec, opts, phase, src) {
+  var p = newpromise(), s = sp, m, x;
+  try {
+    spec = flat(tostring(spec));
+    x = importtype(opts);
+    m = srcmodule(src);
+    m = getmodule(m ? m.mname : "", spec, x);
+    if (phase == 2) { resolvepromise(p, modulesource(m)); return p; }
+    loadgraph(m);
+    x = alloc(T_VEC, 6); x[2] = p; x[3] = m; x[4] = phase;
+    react(p_done(), RX_NATIVE, &importlink, &importlink, x);
+  } catch (e) { sp = s; rejectpromise(p, e); }
+  return p;
+}
+fn importlink(x, v) {
+  var s = sp, m = x[3], l, i;
+  try { linkmodule(m); } catch (e) { sp = s; rejectpromise(x[2], e); return 0; }
+  if (x[4] == 1) {
+    l = list(); gatherasync(m, l, list());
+    x[5] = l.llen + 1;
+    for (i = 0; i < l.llen; i++) react(evaluatemodule(at(l, i)), RX_NATIVE, &importok, &importbad, x);
+    importok(x, 0);
+  } else { x[5] = 1; react(evaluatemodule(m), RX_NATIVE, &importok, &importbad, x); }
+}
+fn importok(x, v) { x[5] -= 1; if (!x[5]) resolvepromise(x[2], namespace(x[3], x[4] == 1)); }
+fn importbad(x, e) { rejectpromise(x[2], e); }
+fn importmeta(src) { var m = srcmodule(src); if (!m) return newtable(); if (!m.mmeta) m.mmeta = newtable(); return m.mmeta; }
+fn ams_ctor(this, n, a) { typeerr("Abstract class AbstractModuleSource not directly constructable"); }
+fn ams_tag(this, n, a) { return isobj(this) && ty(this) == T_OBJ && this.proto == ModuleSourceProto ? "ModuleSource" : UNDEF; }
+fn initmodule(host) {
+  var pr = newplain();
+  AbsModSource = mknative(&ams_ctor, "AbstractModuleSource", 0); AbsModSource.d3 = 1;
+  addprop(AbsModSource, "prototype", pr, 0); addprop(pr, "constructor", AbsModSource, 5); defget(pr, SYM_TOSTRINGTAG, &ams_tag);
+  ModuleSourceProto = newobj(T_OBJ, pr, 8);
+  addprop(host, "AbstractModuleSource", AbsModSource, 5);
+}

@@ -15,6 +15,7 @@ The engine sees one stream: scripts separated by control characters at the start
   U+0001           the next script
   U+0002 name      source text of a module, stored under its name
   U+0003 name      the same, and it is the module to run
+  U+0004 name      a binary module, in hexadecimal
 """
 import os, re, sys, subprocess, threading, time, json, collections, tempfile, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -96,7 +97,9 @@ def run(tests, tmp, jobs, limit, listing, log, engine, partial):
             for q, s in seen.items():
                 nmod += 1
                 if q == p and 'module' in fl: continue
-                extra += [put('m%d' % nmod, '\n\x02' + os.path.relpath(q, os.path.dirname(p)) + '\n'), q]
+                rel = os.path.relpath(q, os.path.dirname(p))
+                if q.endswith(('.bin', '.png')): extra.append(put('m%d' % nmod, '\n\x04' + rel + '\n' + open(q, 'rb').read().hex()))
+                else: extra += [put('m%d' % nmod, '\n\x02' + rel + '\n'), q]
             if extra: extra.append(sep)
         modes = ['module'] if 'module' in fl else ['raw'] if 'raw' in fl else ['strict'] if 'onlyStrict' in fl else ['sloppy'] if 'noStrict' in fl else ['sloppy', 'strict']
         for mode in modes:

@@ -446,6 +446,7 @@ fn initmisc() {
   def(o, "log", &c_log, 0); def(o, "info", &c_log, 0); def(o, "debug", &c_log, 0); def(o, "error", &c_nop, 0); def(o, "warn", &c_nop, 0); def(o, "trace", &c_nop, 0); def(o, "group", &c_group, 0); def(o, "groupEnd", &c_groupend, 0); def(o, "assert", &c_assert, 0); def(o, "dir", &c_log, 0);
   gdef("print", &g_print, 1);
   o = newplain(); addprop(globalobj, "$262", o, 5); def(o, "evalScript", &h_eval, 1); def(o, "gc", &h_gc, 0); def(o, "detachArrayBuffer", &h_detach, 1); addprop(o, "global", globalobj, 5);
+  initmodule(o);
 }
 fn initlibrary() {
   initarray(); initstring(); inititer(); initnumber(); initpromise(); initcoll(); initregexp(); initmisc(); initdate(); inittyped();

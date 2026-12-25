@@ -57,20 +57,27 @@ fn uncaughttext(e) {
   return inspect(e);
 }
 fn main() {
-  var c, b, ok = 1, bol = 1;
+  // The input is a sequence of parts, each started by a control character at the start of a line:
+  // 1 script, 2 module source, 3 main module, 4 binary module source in hexadecimal. The last three have a name line.
+  var c = 1, b, ok = 1, bol, kind, name;
   sp = __heap; fp = 0; pc = 0;
   initnum();
   initrealm();
-  while (ok) {
+  msrcs = list(); mods = list();
+  while (c > 0) {
+    kind = c; bol = 1; name = 0;
     b = list();
     while (1) {
       c = readutf8();
-      if (c < 0 || (c == 1 && bol)) break;
+      if (c < 0 || (c >= 1 && c <= 4 && bol)) break;
       bol = c == 10;
+      if (bol && kind > 1 && !name) { name = bufstr(b); b = list(); continue; }
       pushcp(b, c);
     }
-    ok = topscript(bufstr(b));
-    if (c < 0) break;
-    bol = 1;
+    if (c > 0 && b.llen) b.llen -= 1;     // the line end before a separator is not part of the text
+    b = bufstr(b);
+    if (kind == 1) ok = topscript(b);
+    else { storemodule(name, b, kind == 4); if (kind == 3) ok = runmain(name); }
+    if (!ok) return 0;
   }
 }

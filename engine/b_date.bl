@@ -142,7 +142,8 @@ fn d_ctor(this, n, a) {
   o = newobj(T_DATE, protofrom(NT, DateProto), 8); o.d0 = v;
   return o;
 }
-fn d_now(this, n, a) { return mkint(EPOCH + now); }
+var nowcalls;
+fn d_now(this, n, a) { nowcalls++; if (nowcalls % 8 == 0) now++; return mkint(EPOCH + now); }   // programs that wait in a loop must get somewhere
 fn d_parse(this, n, a) { return parsedate(tostring(a[0])); }
 fn d_utc(this, n, a) { return argdate(n ? n : 1, a); }
 fn dp_tostring(this, n, a) { return datestr(thisdate(this), 0); }

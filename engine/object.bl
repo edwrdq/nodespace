@@ -147,7 +147,7 @@ fn getown(o, k) {
       i = numerickey(k);
       if (i != -2) { if (!tavalid(o, i)) return 0; return newdesc(taget(o, i), 7); }
     case T_PROXY: return proxygetown(o, k);
-    case T_MODNS: p = find(o, k); if (p) if (ty2(p[1]) == T_BOX) { if (!p[1].boxval) referr(concat("Cannot access '", concat(k, "' before initialization"))); return newdesc(p[1].boxval, F_W + F_E); }
+    case T_MODNS: if (o.d1) nsneed(o, k); p = find(o, k); if (p) if (ty2(p[1]) == T_BOX) { if (!p[1].boxval) referr(concat("Cannot access '", concat(keystr(k), "' before initialization"))); return newdesc(p[1].boxval, F_W + F_E); }
   }
   p = find(o, k);
   if (!p) return 0;
@@ -216,8 +216,9 @@ fn defown(o, k, d) {
       return 1;
     }
   }
+  if (t == T_MODNS) if (o.d1) nsneed(o, k);
   if (t == T_MODNS) if (find(o, k)) {
-    if (isstr(k)) { if (d.dmask / 4) if (d.dflags / 4) return 0; if (d.dmask / 2 % 2) if (d.dflags / 2 % 2 == 0) return 0; if (isaccessor(d)) return 0; if (d.dmask % 2) if (d.dflags % 2 == 0) return 0;
+    if (isstr(k) || isint(k)) { if (d.dmask / 4) if (d.dflags / 4) return 0; if (d.dmask / 2 % 2) if (d.dflags / 2 % 2 == 0) return 0; if (isaccessor(d)) return 0; if (d.dmask % 2) if (d.dflags % 2 == 0) return 0;
       if (d.dval) return sametest(d.dval, getown(o, k).dval); return 1; }
   }
   cu = getown(o, k);
@@ -353,6 +354,7 @@ fn hasprop(o, k) {
   while (o) {
     if (ty(o) == T_PROXY) return proxyhas(o, k);
     if (ty(o) == T_TYPED) if (numerickey(k) != -2) return tavalid(o, numerickey(k));
+    if (ty(o) == T_MODNS) { if (o.d1) nsneed(o, k); return find(o, k) != 0; }
     if (hasown(o, k)) return 1;
     o = o.proto;
   }
@@ -400,7 +402,8 @@ hot fn setprop(o, k, v, recv) {
     else if (t == T_TYPED) {
       i = numerickey(k);
       if (i != -2) { if (o == recv) { taput(o, i, v); return 1; } if (!tavalid(o, i)) return 1; break; }
-    } else if (t == T_STRO || t == T_MODNS) { d = getown(o, k); if (d && t == T_MODNS) return 0; if (d) if (d.dflags % 2 == 0 && !isaccessor(d)) return 0; }
+    } else if (t == T_MODNS) return 0;
+    else if (t == T_STRO) { d = getown(o, k); if (d) if (d.dflags % 2 == 0 && !isaccessor(d)) return 0; }
     p = find(o, k);
     if (p) {
       if (p[2] >= F_ACC) { r = p[1].setter; if (r == UNDEF) return 0; call1(r, recv, v); return 1; }
@@ -448,6 +451,7 @@ fn delete(o, k) {
     else if (k == "length" && t == T_ARRAY) return 0;
   } else if (t == T_STRO) { d = getown(o, k); if (d) if (d.dflags < 4) return 0; }
   else if (t == T_TYPED) { i = numerickey(k); if (i != -2) return !tavalid(o, i); }
+  if (t == T_MODNS) if (o.d1) nsneed(o, k);
   p = find(o, k);
   if (!p) return 1;
   if (p[2] / 4 % 2 == 0) return 0;
@@ -486,7 +490,9 @@ fn siftdown(a, i, n) {
 fn ownkeys(o, which) {
   var l = list(), t = ty(o), i, n, k, d, syms = 0;
   if (t == T_PROXY) return proxyownkeys(o, which);
+  if (t == T_MODNS) if (o.d1) nsneed(o, 0);
   if (o.oflags > 1) fnprops(o);
+  if (t == T_MODNS) { if (which % 2) for (i = 0; i < o.np; i++) { k = o.props[i * 3 + 2]; if (!isint(k)) if (ty(k) == T_SYM) continue; push(l, k); } which = which / 2 * 2; }
   if (which % 2) {
     if (t == T_STRO) { n = o.d0.slen; for (i = 0; i < n; i++) push(l, mkint(i)); }
     if (t == T_TYPED) { n = talen(o); for (i = 0; i < n; i++) push(l, mkint(i)); }
