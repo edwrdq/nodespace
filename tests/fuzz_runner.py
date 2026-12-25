@@ -19,7 +19,49 @@ def gen(rng):
                                -2**rng.randint(0, 61), rng.randint(-2**62, 2**62), 2**62 - rng.randint(-1, 2), rng.randint(-2**70, 2**70) if rng.random() < .3 else 7])
     e = out.append
     def push(n): e('  ' + num(n))
-    for a in range(24): push(a); push(rng.randint(-50, 50)); e(OPS['store'])
+    for a in range(28): push(a); push(rng.randint(-50, 50)); e(OPS['store'])
+    def label():
+        nlab[0] += 1
+        return lab(nlab[0] - 1)
+    def cell(a): push(a); e(OPS['load'])
+    def effect():
+        """Something small that changes a cell, at a constant or a computed address."""
+        k = rng.random()
+        if k < .5: push(rng.randrange(24)); cell(rng.randrange(24)); push(rng.randint(-3, 9)); e(OPS[rng.choice(['add', 'sub'])]); e(OPS['store'])
+        elif k < .8: cell(rng.randrange(24)); push(8); e(OPS['mod']); push(12); e(OPS['add']); push(rng.randint(-5, 20)); e(OPS['store'])
+        else: cell(rng.randrange(24)); e(OPS['putn']); push(32); e(OPS['putc'])
+    def switch(level):
+        """A loop around a chain of tests of one cell, as compilers write a switch: a search tree or a list."""
+        top, end, dflt, c, cnt = label(), label(), label(), rng.randrange(24), 24 + level
+        vals = sorted(rng.sample(range(-3, 30), rng.randint(3, 20)))
+        if rng.random() < .3: vals = [v * rng.choice([1, 40, 1000]) for v in vals]
+        cases = [(v, label()) for v in vals]
+        def test(v, op, l):
+            cell(c)
+            if v or rng.random() < .5: push(v); e(OPS['sub'])
+            e({'jz': '\n\t ', 'jn': '\n\t\t'}[op] + l)
+        def tree(cs):
+            if len(cs) < 3:
+                for v, l in cs: test(v, 'jz', l)
+                e('\n \n' + dflt); return
+            m, less = rng.randrange(1, len(cs)), label()
+            test(cs[m][0], 'jn', less); tree(cs[m:]); e('\n  ' + less); tree(cs[:m])
+        push(cnt); push(rng.randint(2, 12)); e(OPS['store'])
+        e('\n  ' + top)
+        push(cnt); cell(cnt); push(1); e(OPS['sub']); e(OPS['store']); cell(cnt); e('\n\t\t' + end)
+        for _ in range(rng.randrange(3)): effect()
+        if rng.random() < .8: push(c); cell(rng.randrange(24)); push(rng.choice([8, 16, 31, 2**63])); e(OPS['mod']); e(OPS['store'])
+        if rng.random() < .3: cell(rng.randrange(24)); push(c); e(OPS['swap']); e(OPS['store'])
+        if rng.random() < .7: tree(cases)
+        else:
+            rng.shuffle(cases)
+            for v, l in cases: test(v, 'jz', l)
+            if rng.random() < .5: e('\n \n' + dflt)
+        for v, l in cases:
+            e('\n  ' + l)
+            for _ in range(rng.randrange(4)): effect()
+            if rng.random() < .85: e('\n \n' + (top if rng.random() < .8 else end))
+        e('\n  ' + dflt); effect(); e('\n \n' + top); e('\n  ' + end)
     def body(depth, n, level):
         for _ in range(n):
             r = rng.random()
@@ -35,7 +77,9 @@ def gen(rng):
                 push(k); e(OPS[rng.choice(['div', 'mod'])])
             elif r < .80: push(rng.randrange(24)); e(OPS['load']); depth += 1
             elif r < .84: push(rng.randrange(24)); e(OPS['swap']); e(OPS['store']); depth -= 1
-            elif r < .87:
+            elif r < .855 and level < 3: switch(level)
+            elif r < .862: push(8); e(OPS['mod']); push(12); e(OPS['add']); e(OPS['swap']); e(OPS['store']); depth -= 2
+            elif r < .885:
                 push(8); e(OPS['mod']); push(12); e(OPS['add']); e(OPS['load'])
             elif r < .90: e(OPS['dup']); e(OPS['putn']); push(10); e(OPS['putc'])
             elif level < 3:

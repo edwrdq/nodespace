@@ -29,6 +29,7 @@ hot fn bitlen(n) {
     while (p2(hi) <= n) { lo = hi; hi *= 2; }
   }
   // invariant: n < 2^hi, and n >= 2^lo unless lo is 0
+  if (hi == 61) { while (lo < hi) { m = (lo + hi) / 2; if (n < P2[m]) hi = m; else lo = m + 1; } return lo; }
   while (lo < hi) { m = (lo + hi) / 2; if (n < p2(m)) hi = m; else lo = m + 1; }
   return lo;
 }
@@ -41,6 +42,73 @@ fn initnum() {
   NAN = special(1); INF = special(2); NINF = special(3); NZERO = special(4);
 }
 macro neg(v) = 0 - v;
+const T27 = 134217728;
+const T51 = 2251799813685248;
+const T52 = 4503599627370496;
+const T53 = 9007199254740992;
+const T54 = 18014398509481984;
+
+// Numbers with a fraction are multiplied, added, divided and rooted without leaving 62 bits:
+// long integers are exact as well, but much slower.
+hot fn packf(q, e, s) {
+  // q * 2^e with 2^52 <= q <= 2^53, already rounded; s is the sign
+  var d;
+  if (q == T53) { q = T52; e++; }
+  if (e >= 0) {
+    if (e == 0) return s ? 1 - q * 2 : q * 2 + 1;
+    if (e == 1 && q == T52) return s ? 1 - T53 * 2 : T53 * 2 + 1;
+    if (e > 971) return s ? NINF : INF;
+  } else if (e >= -52) {
+    if (q % 2 == 0 || e == -52) { d = P2[0 - e]; if (q % d == 0) { q = q / d; return s ? 1 - q * 2 : q * 2 + 1; } }
+  }
+  d = alloc(T_FLOAT, 4);
+  d.fm = s ? 0 - q : q; d.fe = e;
+  return d;
+}
+hot fn mulfrac(a, b, e) {
+  // a * b * 2^e for 2^52 <= |a|, |b| < 2^53, in halves of 26 and 27 bits
+  var s = 0, a0, b0, c, l;
+  if (a < 0) { s = 1; a = 0 - a; }
+  if (b < 0) { s = 1 - s; b = 0 - b; }
+  a0 = a % T27; a = a / T27; b0 = b % T27; b = b / T27;
+  l = a0 * b0; c = a * b0 + a0 * b + l / T27;
+  a = a * b + c / T27; l = c % T27 * T27 + l % T27;     // the product is a * 2^54 + l
+  if (a >= T51) {
+    b = a * 2 + l / T53; l = l % T53; e += 53;
+    if (l > T52 || (l == T52 && b % 2)) b++;
+  } else {
+    b = a * 4 + l / T52; l = l % T52; e += 52;
+    if (l > T51 || (l == T51 && b % 2)) b++;
+  }
+  if (e < -1074) return 0;
+  return packf(b, e, s);
+}
+hot fn round62(m, e) {
+  // m * 2^e for |m| < 2^62; bits lost before may be folded into the lowest one
+  var s = 0, k, d, q;
+  if (m < 0) { s = 1; m = 0 - m; }
+  if (m >= T53) {
+    if (m < 144115188075855872) { if (m < 36028797018963968) k = m < T54 ? 1 : 2; else k = m < 72057594037927936 ? 3 : 4; }
+    else if (m < 1152921504606846976) { if (m < 288230376151711744) k = 5; else k = m < 576460752303423488 ? 6 : 7; }
+    else k = m < 2305843009213693952 ? 8 : 9;
+    e += k; if (e < -1074) return mkfloat(s ? 0 - m : m, e - k);
+    d = P2[k]; q = m / d; m = (m - q * d) * 2;
+    if (m > d || (m == d && q % 2)) q++;
+    return packf(q, e, s);
+  }
+  if (m >= T52 && e >= -1074) return packf(m, e, s);
+  return mkfloat(s ? 0 - m : m, e);
+}
+hot fn addfrac(m, e, n, f) {
+  // m * 2^e + n * 2^f for e >= f and |m|, |n| < 2^53; 2^52 <= |m| if e is much larger
+  var d = e - f, x;
+  if (d < 9) return round62(m * P2[d] + n, f);
+  if (m < T52 && m > -T52) return mkfloat(m * p2(d) + n, f);
+  d = P2[d > 67 ? 60 : d - 7];
+  if (n < 0) { n = 0 - n; x = n / d; x = 0 - (x * 2 + (x * d != n)); }
+  else { x = n / d; x = x * 2 + (x * d != n); }
+  return round62(m * 256 + x, e - 8);
+}
 
 // round m * 2^e to a double
 hot fn mkfloat(m, e) {
@@ -67,6 +135,26 @@ hot fn mkfloat(m, e) {
   d = alloc(T_FLOAT, 4);
   d.fm = s ? 0 - q : q; d.fe = e;
   return d;
+}
+hot fn divfrac(m, n, e) {
+  // m / n * 2^e for 0 < |m| < 2^53 and 0 < n < 2^53: long division, nine bits at a time
+  var s = 0, q, d, i;
+  if (m < 0) { s = 1; m = 0 - m; }
+  if (m < T52) { d = 53 - bitlen(m); m = m * P2[d]; e -= d; }
+  if (n < T52) { d = 53 - bitlen(n); n = n * P2[d]; e += d; }
+  q = 0; if (m >= n) { q = 1; m -= n; }
+  for (i = 0; i < 6; i++) { m = m * 512; d = m / n; m -= d * n; q = q * 512 + d; }
+  q = q * 2 + (m != 0);
+  return round62(s ? 0 - q : q, e - 55);
+}
+fn sqrtfrac(m, e) {
+  // the root of m * 2^e, 2^52 <= m < 2^53: first 27 bits, then the rest from the remainder
+  var x = T27, y, q, r;
+  if (fmodi(e, 2)) { m = m * 2; e -= 1; }
+  while (1) { y = (x + m / x) / 2; if (y >= x) break; x = y; }
+  r = (m - x * x) * T27; y = 2 * x; q = r / y; r = (r - q * y) * T27 - q * q; x = x * T27 + q;
+  if (r < 0) { r = r + 2 * x - 1; x -= 1; }
+  return round62(x * 2 + (r != 0), fdiv(e - 54, 2) - 1);
 }
 // any integer to a JavaScript number
 hot fn mknum(n) { if (n <= MAXSAFE) if (n >= -MAXSAFE) return n * 2 + 1; return mkfloat(n, 0); }
@@ -102,9 +190,7 @@ hot fn numadd(a, b) {
   }
   if (isspecial(b)) { if (b == NZERO) return a; return b; }
   unpack(a); m = um; e = ue; unpack(b);
-  if (e > ue) return mkfloat(m * p2(e - ue) + um, ue);
-  if (e < ue) return mkfloat(m + um * p2(ue - e), e);
-  return mkfloat(m + um, e);
+  return e >= ue ? addfrac(m, e, um, ue) : addfrac(um, ue, m, e);
 }
 fn numsub(a, b) { if (isint(a) && isint(b)) return mknum(intval(a) - intval(b)); return numadd(a, numneg(b)); }
 fn isneg(a) { return isint(a) ? a < 0 : a == NINF || a == NZERO || a.fm < 0; }
@@ -124,7 +210,10 @@ hot fn nummul(a, b) {
     return isneg(a) == isneg(b) ? INF : NINF;
   }
   unpack(a); m = um; e = ue; unpack(b);
-  if (m * um == 0) return isneg(a) == isneg(b) ? 1 : NZERO;
+  if (!m || !um) return isneg(a) == isneg(b) ? 1 : NZERO;
+  if (um < 512 && um > -512) return round62(m * um, e + ue);
+  if (m < 512 && m > -512) return round62(m * um, e + ue);
+  if (iabs(m) >= T52) if (iabs(um) >= T52) { a = mulfrac(m, um, e + ue); if (a) return a; }
   return mkfloat(m * um, e + ue);
 }
 fn numdiv(a, b) {
@@ -136,7 +225,7 @@ fn numdiv(a, b) {
   if (a == 1 || a == NZERO) return s ? NZERO : 1;
   unpack(a); m = um; e = ue; unpack(b);
   if (um < 0) { um = 0 - um; m = 0 - m; }
-  return mkratio(m, um, e - ue);
+  return divfrac(m, um, e - ue);
 }
 fn nummod(a, b) {
   var m, e, s = 0;
@@ -175,6 +264,7 @@ fn numsqrt(a) {
   if (isneg(a)) return NAN;
   unpack(a);
   var m = um, e = ue, k, r;
+  if (m >= T52) return sqrtfrac(m, e);
   k = 116 - bitlen(m);
   if (k < 0) k = 0;
   if (iabs(e - k) % 2) k++;

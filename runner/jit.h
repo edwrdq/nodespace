@@ -1,6 +1,9 @@
 // x86-64 compiler for Whitespace.
 // Inside a basic block the top of the stack is tracked symbolically and kept in
 // registers; at block boundaries everything is written back to the real stack.
+// Values read from or written to constant addresses are remembered in registers
+// until a store to an unknown address, a call or a place that can be jumped to.
+// Chains of tests of one such cell against constants become jump tables.
 //   rbx heap base   r12 data stack pointer   r13 heap limit   r14 Ctx
 //   rax, rdx scratch; the registers in POOL hold cached stack values.
 #pragma once
@@ -42,7 +45,7 @@ struct Asm {
   uint8_t *call() { b(0xe8); d(0); return p; }
   static void patch(uint8_t *at, uint8_t *to) { int32_t v = (int32_t)(to - at); memcpy(at - 4, &v, 4); }
 };
-enum { CC_O = 0, CC_AE = 3, CC_E = 4, CC_NE = 5, CC_S = 8, CC_L = 12, CC_G = 15 };
+enum { CC_O = 0, CC_AE = 3, CC_A = 7, CC_E = 4, CC_NE = 5, CC_S = 8, CC_L = 12, CC_G = 15 };
 
 struct Jit {
   Asm a;
@@ -64,6 +67,12 @@ struct Jit {
   std::vector<Ent> vs;
   int base = 0;
   int refs[16] = {};
+  struct Known { int64_t addr; Ent e; };                 // what the cell at a constant address holds
+  std::vector<Known> known;                              // oldest first; each register entry owns a reference
+  std::vector<bool> isTarget;
+  struct Tree { bool ok = false; uint8_t *rest = nullptr; std::vector<uint8_t *> outs; int64_t lo = 0; std::vector<size_t> to; std::vector<uint8_t *> uses; };
+  std::unordered_map<size_t, Tree> trees;                // by the instruction where the chain of tests starts
+  std::vector<bool> inner;                               // tests inside a chain that starts elsewhere
   uint8_t *tAdd, *tSub, *tMul, *tDiv, *tMod, *tCmp, *tLoad, *tStore, *tPutc, *tPutn, *tGetc, *tGetn, *tEnd, *tRet;
 
   static bool imm32(int64_t v) { return v == (int64_t)(int32_t)v; }
@@ -106,6 +115,19 @@ struct Jit {
     return {REG, r, 0};
   }
   void loadTo(int r, const Ent &e) { if (e.k == CONST) a.movi(r, e.v); else a.mov(r, e.r); }
+  void forget(int64_t addr) {
+    for (size_t i = 0; i < known.size(); i++) if (known[i].addr == addr) { rel(known[i].e); known.erase(known.begin() + (ptrdiff_t)i); return; }
+  }
+  void forgetAll() { for (Known &k : known) rel(k.e); known.clear(); }
+  void remember(int64_t addr, const Ent &e) {
+    forget(addr);
+    if (e.k != REG && e.k != CONST) return;
+    if (known.size() >= 3) { rel(known[0].e); known.erase(known.begin()); }
+    if (e.k == REG) refs[e.r]++;
+    known.push_back({addr, e});
+  }
+  const Ent *recall(int64_t addr) { for (Known &k : known) if (k.addr == addr) return &k.e; return nullptr; }
+  // Write the cached stack back. Remembered cells stay valid where execution simply continues.
   void flush() {
     for (size_t i = 0; i < vs.size(); i++) {
       Ent &e = vs[i];
@@ -122,6 +144,7 @@ struct Jit {
     vs.clear();
     base = 0;
     memset(refs, 0, sizeof refs);
+    for (Known &k : known) if (k.e.k == REG) refs[k.e.r]++;
   }
   uint8_t *thunk(cell (*f)(Ctx *)) {
     uint8_t *start = a.p;
@@ -264,136 +287,262 @@ struct Jit {
     from.push_back(a.jcc(CC_AE));
     return r;
   }
-  void compile() {
-    size_t n = prog.size();
-    at.resize(n);
-    const int64_t DIRECT = 1 << 17;  // tagged; the initial heap limit
-    std::vector<bool> isTarget(n + 1);
-    for (size_t i = 0; i < n; i++) {
-      const Ins &in = prog[i];
-      if (freeRegs() < 5) flush();
-      at[i] = a.p;
-      Op nx = i + 1 < n ? prog[i + 1].op : END;
-      switch (in.op) {
-        case PUSH: push({CONST, 0, in.arg}); break;
-        case DUP: case COPY: {
-          size_t k = in.op == DUP ? 0 : (size_t)in.arg;
-          if (k > 100000000) die(4, "copy from outside the stack");
-          if (k < vs.size()) {
-            Ent &e = vs[vs.size() - 1 - k];
-            if (e.k == REGK || e.k == SLOT) e = reg(e);
-            Ent c = e;
-            if (c.k == REG) refs[c.r]++;
-            push(c);
-          } else push({SLOT, 0, base - (int64_t)(k - vs.size()) - 1});
-          break;
-        }
-        case SWAP: {
-          Ent y = pop(), x = pop();
-          if (y.k == SLOT) y = reg(y);
-          if (x.k == SLOT) x = reg(x);
-          push(y); push(x);
-          break;
-        }
-        case DROP: rel(pop()); break;
-        case SLIDE: {
-          Ent t = pop();
-          if (t.k == SLOT) t = reg(t);
-          int64_t k = in.arg;
-          while (k > 0 && !vs.empty()) { rel(pop()); k--; }
-          if (k > 100000000) die(4, "slide past the end of the stack");
-          base -= (int)k;
-          push(t);
-          break;
-        }
-        case ADD: binary(ADD, tAdd); break;
-        case SUB:
-          if (nx == JZ || nx == JN) { compare(nx == JN, (size_t)prog[i + 1].arg); at[++i] = a.p; }
-          else binary(SUB, tSub);
-          break;
-        case MUL: binary(MUL, tMul); break;
-        case DIV: binary(DIV, tDiv); break;
-        case MOD: {
-          if (nx == JZ && !vs.empty() && smallConst(vs.back())) {
-            int64_t v = vs.back().v;
-            if (v > 2 && v < ((int64_t)1 << 30) && ((v >> 1) & ((v >> 1) - 1)) == 0) {
-              Ent y = pop(), x = reg(pop());
-              flush();
-              Stub s{{}, nullptr, x, y, 0, tMod, -1, CC_E, (size_t)prog[i + 1].arg};
-              a.test1(x.r);
-              s.from.push_back(a.jcc(CC_NE));
-              a.b(0x48 | x.r >> 3); a.b(0xf7); a.b(0xc0 | (x.r & 7)); a.d(v - 2);
-              fix.push_back({a.jcc(CC_E), (size_t)prog[i + 1].arg});
-              s.back = a.p;
-              stubs.push_back(s);
-              at[++i] = a.p;
-              break;
-            }
-          }
-          binary(MOD, tMod);
-          break;
-        }
-        case LOAD: {
-          Ent x = pop();
-          if (x.k == CONST && x.v >= 0 && !isBig(x.v) && x.v < DIRECT) {
-            int d = alloc();
-            a.rm(0x8b, d, RBX, x.v * 4);
-            push({REG, d, 0});
+  static const int64_t DIRECT = 1 << 17;                 // tagged; the initial heap limit
+
+  // ---- chains of tests ----
+  // A test reads a constant address, may subtract a constant, and jumps on zero or negative.
+  bool isTest(size_t i, int64_t &addr, int64_t &k, size_t &j) {
+    if (i + 2 >= prog.size() || prog[i].op != PUSH || prog[i + 1].op != LOAD) return false;
+    addr = prog[i].arg; k = 0;
+    if (addr < 0 || isBig(addr) || addr >= DIRECT) return false;
+    if (prog[i + 2].op == JZ || prog[i + 2].op == JN) { j = i + 2; return true; }
+    if (i + 4 >= prog.size() || prog[i + 2].op != PUSH || prog[i + 3].op != SUB || (prog[i + 4].op != JZ && prog[i + 4].op != JN)) return false;
+    k = prog[i + 2].arg; j = i + 4;
+    if (isBig(k) || k > (1 << 24) || k < -(1 << 24)) return false;
+    k >>= 1;
+    return true;
+  }
+  static const int64_t FAR = (int64_t)1 << 40;
+  struct Part { int64_t lo, hi; size_t to; };
+  // Which instruction follows the tests for each value in lo..hi? Tests have no effects, so they can be decided here.
+  void walk(size_t i, int64_t addr, int64_t lo, int64_t hi, int depth, std::vector<Part> &out, std::vector<size_t> &seen) {
+    if (lo > hi) return;
+    size_t entry = prog.size();                          // the first label on the way: a place that can be jumped to
+    for (int n = 0; n < 40 && (prog[i].op == LABEL || prog[i].op == JMP); n++) {
+      if (prog[i].op == LABEL && isTarget[i] && entry == prog.size()) entry = i;
+      i = prog[i].op == JMP ? (size_t)prog[i].arg : i + 1;
+    }
+    int64_t a2, k; size_t j;
+    if (depth > 60 || seen.size() > 4000 || !isTest(i, a2, k, j) || a2 != addr) { out.push_back({lo, hi, entry}); return; }
+    seen.push_back(i);
+    size_t to = (size_t)prog[j].arg;
+    if (prog[j].op == JN) {
+      walk(to, addr, lo, std::min(hi, k - 1), depth + 1, out, seen);
+      walk(j + 1, addr, std::max(lo, k), hi, depth + 1, out, seen);
+    } else {
+      walk(j + 1, addr, lo, std::min(hi, k - 1), depth + 1, out, seen);
+      if (k >= lo && k <= hi) walk(to, addr, k, k, depth + 1, out, seen);
+      walk(j + 1, addr, std::max(lo, k + 1), hi, depth + 1, out, seen);
+    }
+  }
+  Tree &tree(size_t i) {
+    auto it = trees.find(i);
+    if (it != trees.end()) return it->second;
+    Tree &t = trees[i];
+    int64_t addr, k; size_t j;
+    if (!isTest(i, addr, k, j)) return t;
+    std::vector<Part> parts; std::vector<size_t> seen;
+    walk(i, addr, -FAR, FAR, 0, parts, seen);
+    int64_t lo = FAR, hi = -FAR;
+    for (Part &p : parts) { if (p.lo > -FAR) lo = std::min(lo, p.lo); if (p.hi < FAR) hi = std::max(hi, p.hi); }
+    std::sort(seen.begin(), seen.end());
+    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+    if (seen.size() < 5 || seen.size() > 4000 || lo > hi || hi - lo > 2000) return t;
+    for (Part &p : parts) if (p.to == prog.size()) return t;
+    t.ok = true; t.lo = lo; t.to.assign((size_t)(hi - lo + 1), i);
+    for (Part &p : parts) for (int64_t v = std::max(lo, p.lo); v <= std::min(hi, p.hi); v++) t.to[(size_t)(v - lo)] = p.to;
+    for (size_t x : seen) if (x != i) inner[x] = true;
+    return t;
+  }
+  bool starts(size_t i) { if (inner[i]) return false; auto it = trees.find(i); return it != trees.end() && it->second.ok; }
+  // Jump straight to where the chain of tests at i leads; returns the jump taken for values outside the table.
+  uint8_t *dispatch(size_t i, Tree &t) {
+    flush();
+    const Ent *e = recall(prog[i].arg);
+    if (e && e->k == REG) a.mov(RAX, e->r); else a.rm(0x8b, RAX, RBX, prog[i].arg * 4);
+    a.b(0x48); a.b(0xd1); a.b(0xc8);                     // ror rax, 1: a big integer becomes an enormous index
+    if (t.lo) a.ri(5, RAX, t.lo);
+    a.ri(7, RAX, (int64_t)t.to.size() - 1);
+    uint8_t *out = a.jcc(CC_A);
+    a.b(0x48); a.b(0x8d); a.b(0x15); a.d(0);             // lea rdx, [rip + table]
+    t.uses.push_back(a.p);
+    a.b(0xff); a.b(0x24); a.b(0xc2);                     // jmp [rdx + rax*8]
+    return out;
+  }
+  // A jump to a few plain instructions followed by a dispatch gets its own copy of them,
+  // so that the processor can predict each place separately.
+  bool copyDispatch(size_t i) {
+    for (int n = 0; n < 40 && (prog[i].op == LABEL || prog[i].op == JMP); n++) i = prog[i].op == JMP ? (size_t)prog[i].arg : i + 1;
+    size_t j = i;
+    for (;; j++) {
+      if (j > i + 14 || j + 1 >= prog.size()) return false;
+      if (starts(j)) break;
+      Op o = prog[j].op, nx = prog[j + 1].op;
+      if (o > ADD && o != SUB && o != LOAD && o != STORE && o != LABEL) return false;
+      if (o == SUB && (nx == JZ || nx == JN)) return false;
+    }
+    Tree &t = tree(j);
+    if (t.to.size() < 16) return false;
+    for (size_t k = i; k < j; k++) if (prog[k].op != LABEL) { if (freeRegs() < 5) flush(); step(k, false); }
+    t.outs.push_back(dispatch(j, t));
+    forgetAll();
+    return true;
+  }
+
+  // Compile instruction i (and the next one if they belong together).
+  void step(size_t &i, bool real) {
+    const Ins &in = prog[i];
+    Op nx = i + 1 < prog.size() ? prog[i + 1].op : END;
+    switch (in.op) {
+      case PUSH: push({CONST, 0, in.arg}); break;
+      case DUP: case COPY: {
+        size_t k = in.op == DUP ? 0 : (size_t)in.arg;
+        if (k > 100000000) die(4, "copy from outside the stack");
+        if (k < vs.size()) {
+          Ent &e = vs[vs.size() - 1 - k];
+          if (e.k == REGK || e.k == SLOT) e = reg(e);
+          Ent c = e;
+          if (c.k == REG) refs[c.r]++;
+          push(c);
+        } else push({SLOT, 0, base - (int64_t)(k - vs.size()) - 1});
+        break;
+      }
+      case SWAP: {
+        Ent y = pop(), x = pop();
+        if (y.k == SLOT) y = reg(y);
+        if (x.k == SLOT) x = reg(x);
+        push(y); push(x);
+        break;
+      }
+      case DROP: rel(pop()); break;
+      case SLIDE: {
+        Ent t = pop();
+        if (t.k == SLOT) t = reg(t);
+        int64_t k = in.arg;
+        while (k > 0 && !vs.empty()) { rel(pop()); k--; }
+        if (k > 100000000) die(4, "slide past the end of the stack");
+        base -= (int)k;
+        push(t);
+        break;
+      }
+      case ADD: binary(ADD, tAdd); break;
+      case SUB:
+        if (nx == JZ || nx == JN) { compare(nx == JN, (size_t)prog[i + 1].arg); i++; if (real) at[i] = a.p; }
+        else binary(SUB, tSub);
+        break;
+      case MUL: binary(MUL, tMul); break;
+      case DIV: binary(DIV, tDiv); break;
+      case MOD: {
+        if (nx == JZ && !vs.empty() && smallConst(vs.back())) {
+          int64_t v = vs.back().v;
+          if (v > 2 && v < ((int64_t)1 << 30) && ((v >> 1) & ((v >> 1) - 1)) == 0) {
+            Ent y = pop(), x = reg(pop());
+            flush();
+            Stub s{{}, nullptr, x, y, 0, tMod, -1, CC_E, (size_t)prog[i + 1].arg};
+            a.test1(x.r);
+            s.from.push_back(a.jcc(CC_NE));
+            a.b(0x48 | x.r >> 3); a.b(0xf7); a.b(0xc0 | (x.r & 7)); a.d(v - 2);
+            fix.push_back({a.jcc(CC_E), (size_t)prog[i + 1].arg});
+            s.back = a.p;
+            stubs.push_back(s);
+            i++; if (real) at[i] = a.p;
             break;
           }
-          if (x.k != REGK) x = reg(x);
+        }
+        binary(MOD, tMod);
+        break;
+      }
+      case LOAD: {
+        Ent x = pop();
+        if (x.k == CONST && x.v >= 0 && !isBig(x.v) && x.v < DIRECT) {
+          if (const Ent *e = recall(x.v)) {
+            if (e->k == REG) refs[e->r]++;
+            push(*e);
+            break;
+          }
           int d = alloc();
-          Stub s{{}, nullptr, x, {CONST, 0, 0}, 0, tLoad, d, -1, 0};
-          int r = address(x, s.from);
-          a.rx(0x8b, d, r);
-          s.back = a.p;
-          stubs.push_back(s);
-          rel(x);
+          a.rm(0x8b, d, RBX, x.v * 4);
+          remember(x.v, {REG, d, 0});
           push({REG, d, 0});
           break;
         }
-        case STORE: {
-          Ent y = pop(), x = pop();
-          bool imm = y.k == CONST && imm32(y.v);
-          if (!imm) y = reg(y);
-          if (x.k == CONST && x.v >= 0 && !isBig(x.v) && x.v < DIRECT) {
-            if (imm) { a.b(0x48); a.b(0xc7); a.b(0x83); a.d(x.v * 4); a.d(y.v); }
-            else a.rm(0x89, y.r, RBX, x.v * 4);
-          } else {
-            if (x.k != REGK) x = reg(x);
-            Stub s{{}, nullptr, x, y, 0, tStore, -1, -1, 0};
-            int r = address(x, s.from);
-            if (imm) { a.b(0x48 | (r >> 3) << 1); a.b(0xc7); a.b(4); a.b(0x80 | (r & 7) << 3 | 3); a.d(y.v); }
-            else a.rx(0x89, y.r, r);
-            s.back = a.p;
-            stubs.push_back(s);
-          }
-          rel(x); rel(y);
-          break;
-        }
-        case LABEL: flush(); at[i] = a.p; break;
-        case CALL: flush(); fix.push_back({a.call(), (size_t)in.arg}); break;
-        case JMP: flush(); fix.push_back({a.jmp(), (size_t)in.arg}); break;
-        case JZ: case JN: {
-          Ent x = reg(pop());
-          flush();
-          a.rr(0x85, x.r, x.r);
-          fix.push_back({a.jcc(in.op == JZ ? CC_E : CC_S), (size_t)in.arg});
-          break;
-        }
-        case RET: flush(); a.b(0xc3); break;
-        case END: flush(); Asm::patch(a.jmp(), tEnd); break;
-        default: {
-          Ent x = pop();
-          if (x.k != CONST) x = reg(x);
-          loadTo(RAX, x);
-          rel(x);
-          Asm::patch(a.call(), in.op == PUTC ? tPutc : in.op == PUTN ? tPutn : in.op == GETC ? tGetc : tGetn);
-        }
+        if (x.k != REGK) x = reg(x);
+        int d = alloc();
+        Stub s{{}, nullptr, x, {CONST, 0, 0}, 0, tLoad, d, -1, 0};
+        int r = address(x, s.from);
+        a.rx(0x8b, d, r);
+        s.back = a.p;
+        stubs.push_back(s);
+        rel(x);
+        push({REG, d, 0});
+        break;
       }
+      case STORE: {
+        Ent y = pop(), x = pop();
+        bool imm = y.k == CONST && imm32(y.v);
+        if (!imm) y = reg(y);
+        if (x.k == CONST && x.v >= 0 && !isBig(x.v) && x.v < DIRECT) {
+          if (imm) { a.b(0x48); a.b(0xc7); a.b(0x83); a.d(x.v * 4); a.d(y.v); }
+          else a.rm(0x89, y.r, RBX, x.v * 4);
+          remember(x.v, y);
+        } else {
+          if (x.k != REGK) x = reg(x);
+          Stub s{{}, nullptr, x, y, 0, tStore, -1, -1, 0};
+          int r = address(x, s.from);
+          if (imm) { a.b(0x48 | (r >> 3) << 1); a.b(0xc7); a.b(4); a.b(0x80 | (r & 7) << 3 | 3); a.d(y.v); }
+          else a.rx(0x89, y.r, r);
+          s.back = a.p;
+          stubs.push_back(s);
+          forgetAll();                                   // the address may be any of the remembered ones
+        }
+        rel(x); rel(y);
+        break;
+      }
+      case LABEL:
+        if (!isTarget[i]) break;                         // nothing jumps here: simply go on
+        flush(); forgetAll();
+        if (real) at[i] = a.p;
+        break;
+      case CALL: flush(); fix.push_back({a.call(), (size_t)in.arg}); forgetAll(); break;
+      case JMP:
+        if (real && copyDispatch(i)) break;
+        flush(); fix.push_back({a.jmp(), (size_t)in.arg}); forgetAll();
+        break;
+      case JZ: case JN: {
+        Ent x = reg(pop());
+        flush();
+        a.rr(0x85, x.r, x.r);
+        fix.push_back({a.jcc(in.op == JZ ? CC_E : CC_S), (size_t)in.arg});
+        break;
+      }
+      case RET: flush(); a.b(0xc3); forgetAll(); break;
+      case END: flush(); Asm::patch(a.jmp(), tEnd); break;
+      default: {
+        Ent x = pop();
+        if (x.k != CONST) x = reg(x);
+        loadTo(RAX, x);
+        rel(x);
+        Asm::patch(a.call(), in.op == PUTC ? tPutc : in.op == PUTN ? tPutn : in.op == GETC ? tGetc : tGetn);
+        if (in.op == GETC || in.op == GETN) forgetAll();
+      }
+    }
+  }
+  void compile() {
+    size_t n = prog.size();
+    at.resize(n);
+    isTarget.resize(n + 1); inner.resize(n + 1);
+    for (const Ins &in : prog) if (in.op == CALL || in.op == JMP || in.op == JZ || in.op == JN) isTarget[(size_t)in.arg] = true;
+    for (size_t i = 0; i + 1 < n; i++) if (prog[i].op == PUSH && prog[i + 1].op == LOAD && !inner[i]) tree(i);
+    for (size_t i = 0; i < n; i++) {
+      if (freeRegs() < 5) { forgetAll(); if (freeRegs() < 5) flush(); }
+      at[i] = a.p;
+      if (starts(i)) {
+        Tree &t = tree(i);
+        t.outs.push_back(dispatch(i, t));
+        forgetAll();
+        t.rest = a.p;                                    // the tests themselves, for values outside the table
+      }
+      step(i, true);
     }
     emitStubs();
     for (auto &f : fix) Asm::patch(f.first, at[f.second]);
+    while ((uintptr_t)a.p % 8) a.b(0xcc);
+    for (auto &kv : trees) {
+      if (kv.second.uses.empty()) continue;
+      for (uint8_t *o : kv.second.outs) Asm::patch(o, kv.second.rest);
+      for (uint8_t *u : kv.second.uses) Asm::patch(u, a.p);
+      for (size_t x : kv.second.to) a.q((int64_t)at[x]);
+    }
   }
 };
 
