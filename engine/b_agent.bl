@@ -171,7 +171,7 @@ fn dowait(a, async) {
   var i, v, t, w, r, o = a[0], until;
   atcheck(o, 1); if (ty(o.d0) != T_SABUF) typeerr("[object Int32Array] is not a shared typed array.");
   i = atindex(o, a[1]); v = o.d3 == TA_BI ? tobigint(a[2]) : mkint(toint32(tonumber(a[2]))); t = tonumber(a[3]);
-  if (!async && !mainblock && (!agents.llen || curagent == at(agents, 0))) typeerr("Atomics.wait cannot be called in this context");
+  if (!async && !mainblock && curagent == mainagent) typeerr("Atomics.wait cannot be called in this context");
   if (t == NAN || t == INF) until = NEVER;
   else { until = isint(t) ? intval(t) : t == NINF || t == NZERO ? 0 : trunc(t); if (!isint(t)) if (mknum(until) != t) until++; until = now + (until < 0 ? 0 : until); }
   if (!sametest(taget(o, i), v)) return waitresult(async, 0, "not-equal");

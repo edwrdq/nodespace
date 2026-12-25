@@ -1052,7 +1052,7 @@ hot fn run() {
             if (t == 3) { sp[-2] = a; sp--; pc = pc[2]; }
             else {
               if (!isobj(a)) typeerr("Iterator result is not an object");
-              if (truthy(get(a, "done"))) { a = get(a, "value"); sp[-2] = a; sp--; if (t == 2) pc = pc[2]; else pc = pc[1]; }
+              if (truthy(get(a, "done"))) { a = get(a, "value"); if (t == 2) { sp[-2] = a; sp--; pc = pc[2]; } else { sp[-4] = a; sp -= 3; pc = pc[1]; } }   // only the value is left
               else { if (pc[3]) a = get(a, "value"); sp[-2] = a; sp--; pc += 4; }
             }
           case OP_WITHGET, OP_WITHCALL: sp--; a = sp[0]; if (withhas(a, pc[1])) { b = withval(a, pc[1], pc[2]); sp[0] = b; sp++; if (pc[0] == OP_WITHCALL) { sp[0] = a.proto != evproto ? a : UNDEF; sp++; } pc = pc[3]; } else pc += 4;

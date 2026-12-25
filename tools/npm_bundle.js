@@ -2,7 +2,7 @@
 // usage: node tools/npm_bundle.js program.js bundle.js expected.txt
 // The packages are used exactly as npm delivers them (build/npm/node_modules). Like node does, each file becomes the
 // body of a function (exports, require, module, __filename, __dirname). There are no Node modules: requiring one throws.
-const fs = require('fs'), path = require('path'), vm = require('vm'), { createRequire, isBuiltin } = require('module');
+const fs = require('fs'), path = require('path'), vm = require('vm'), { createRequire, isBuiltin } = require('module'), util = require('util');
 const [program, out, expected] = process.argv.slice(2);
 const ROOT = path.resolve(__dirname, '..', 'build', 'npm'), files = new Map(), links = {};
 function pkgOf(file) { for (let d = path.dirname(file); d.length >= ROOT.length; d = path.dirname(d)) if (fs.existsSync(d + '/package.json') && JSON.parse(fs.readFileSync(d + '/package.json')).name) return d; }
@@ -32,8 +32,8 @@ const wrap = (name, src) => `__files[${JSON.stringify(name)}] = function (export
 // ---- programs made of ES modules: node loads them with vm.SourceTextModule; the engine finds each module by its path ----
 async function esm() {
   const lines = [], mods = new Map(), parts = new Map();
-  const ctx = vm.createContext({ setTimeout, clearTimeout });
-  ctx.console = vm.runInContext('(function (f) { return { log: function () { f(Array.prototype.slice.call(arguments)); }, warn: function () {}, error: function () {} }; })', ctx)(v => { lines.push(v.map(String).join(' ')); });
+  const ctx = vm.createContext({ setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask });
+  ctx.console = vm.runInContext('(function (f) { return { log: function () { f(Array.prototype.slice.call(arguments)); }, warn: function () {}, error: function () {} }; })', ctx)(v => { lines.push(util.format(...v)); });
   const add = (file, name, src) => { const m = new vm.SourceTextModule(src, { context: ctx, identifier: name }); mods.set(file, m); m.file = file; m.modname = name; parts.set(name, src); return m; };
   const main = add(path.resolve(program), path.basename(program), fs.readFileSync(program, 'utf8')), bare = [];
   await main.link((spec, from) => {
@@ -79,8 +79,8 @@ function __require(from, name) {
 }`;
 const text = f => { let s = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '').replace(/^#!.*/, ''); return f.endsWith('.json') ? 'module.exports = ' + s : s; };
 if (program.endsWith('.mjs')) { esm(); return; }
-const lines = [], show = v => { lines.push(v.map(x => typeof x === 'string' ? x : String(x)).join(' ')); };
-const ctx = vm.createContext({ setTimeout, clearTimeout });
+const lines = [], show = v => { lines.push(util.format(...v)); };
+const ctx = vm.createContext({ setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask });
 ctx.console = vm.runInContext('(function (f) { return { log: function () { f(Array.prototype.slice.call(arguments)); }, warn: function () {}, error: function () {}, info: function () {}, debug: function () {} }; })', ctx)(show);
 vm.runInContext(START, ctx);
 ctx.__find = (from, name) => {
@@ -88,7 +88,10 @@ ctx.__find = (from, name) => {
   if (r === null) return undefined;
   const i = r === '(empty)' ? r : id(r);
   (links[from] = links[from] || {})[name] = i;
-  if (!files.has(i)) { files.set(i, r === '(empty)' ? '' : text(r)); vm.runInContext(wrap(i, files.get(i)), ctx, { filename: i }); }
+  if (!files.has(i)) { files.set(i, r === '(empty)' ? '' : text(r)); try { vm.runInContext(wrap(i, files.get(i)), ctx, { filename: i }); } catch (e) {
+      // not a script (an ES module, say): requiring it throws, but the rest of the program goes on
+      files.set(i, `throw new SyntaxError(${JSON.stringify(e.message)})`); vm.runInContext(wrap(i, files.get(i)), ctx);
+    } }
   return i;
 };
 const main = wrap('(main)', fs.readFileSync(program, 'utf8'));

@@ -13,7 +13,7 @@ names = [a for a in sys.argv[1:] if a[0] != '-'] or sorted(os.path.basename(f) f
 def one(n):
     b, e = f'{OUT}/{n}.js', f'{OUT}/{n}.expected'
     f = f'tests/npm/{n}' if n.endswith('js') else f'tests/npm/{n}.js'
-    r = subprocess.run(['node', '--no-warnings', '--experimental-vm-modules', 'tools/npm_bundle.js', f, b, e], capture_output=True, timeout=60)
+    r = subprocess.run(['node', '--no-warnings', '--experimental-vm-modules', 'tools/npm_bundle.js', f, b, e], capture_output=True, timeout=60, env=dict(os.environ, TZ='UTC'))   # the engine has no local time zone
     if r.returncode: return n, 0, 'node: ' + r.stderr.decode(errors='replace')[-600:]
     want = open(e, 'rb').read(); t = time.time()
     if '--node' in sys.argv: return n, 0, None if want else 'prints nothing'

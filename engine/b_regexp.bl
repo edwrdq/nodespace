@@ -349,6 +349,19 @@ fn bracequant() {
   rp++;
   return 1;
 }
+// Classes by their text and flags: programs repeat the same large sets in many expressions.
+var clscache;
+fn classkey(end) {
+  // the key for the text from rp up to the character end, or 0
+  var i = rp;
+  if (rv || (rnamed && !ru)) return 0;
+  while (i < rn && rs[i] != end) i += rs[i] == '\\' ? 2 : 1;
+  if (i >= rn || i - rp < 3) return 0;
+  i = atomize(flat(concat(ri ? ru ? "iu" : "i-" : ru ? "-u" : "--", substr(rxsrc, rp - 1, i + 1))));
+  if (!clscache || clscache.np > 500) clscache = newtable();
+  return i;
+}
+fn cachedclass(key, end) { var p = key ? find(clscache, key) : 0; if (!p) return 0; while (rs[rp] != end) rp += rs[rp] == '\\' ? 2 : 1; rp++; return p[1]; }
 fn parseterm() {
   var c = rs[rp], n, g0 = rcount, quant = 1, d, v, greedy, st;
   switch (c) {
@@ -356,7 +369,7 @@ fn parseterm() {
     case '$': rp++; return rnode(RN_ASSERT, rmul ? R_EOLM : R_EOL, 0, 0, 0);
     case '(': n = parsegroup(); if (n.rk == RN_LOOK) quant = !ru && !n.rb;
     case '.': rp++; n = rnode(RN_ANY, rdot, 0, 0, 0);
-    case '[': rp++; if (rv) n = vnode(vclass()); else n = parseclass();
+    case '[': rp++; if (rv) n = vnode(vclass()); else { v = classkey(']'); n = cachedclass(v, ']'); if (!n) { n = parseclass(); if (v) addprop(clscache, v, n, 7); } }
     case '*', '+', '?': rxerr("Nothing to repeat");
     case '{': if (ru) rxerr("Nothing to repeat"); if (bracequant()) rxerr("Nothing to repeat"); rp++; n = charnode(c);
     case ']', '}': if (ru) rxerr("Lone quantifier brackets"); rp++; n = charnode(c);
@@ -374,7 +387,8 @@ fn parseterm() {
         rp++; if (rxcur() != '<') rxerr("Invalid named reference");
         rp++; v = groupname(); n = list(); n = rnode(RN_REF, n, ri, v, 0);
         push(rrefs, n);
-      } else { n = classescape(); n = n ? classnode(n) : charnode(charescape(0)); }
+      } else if ((d == 'p' || d == 'P') && ru && !rv) { v = classkey('}'); n = cachedclass(v, '}'); if (!n) { n = classnode(classescape()); if (v) addprop(clscache, v, n, 7); } }
+      else { n = classescape(); n = n ? classnode(n) : charnode(charescape(0)); }
     default: c = rxnext(); n = charnode(c);
   }
   if (rp >= rn) return n;

@@ -9,7 +9,7 @@ for l in open(R + '/build/engine.map'):
     if len(p) >= 2 and p[0].isdigit(): marks.append((int(p[0]), p[1]))
 marks.sort(); keys = [m[0] for m in marks]
 src = b''.join(open(f, 'rb').read() for f in sys.argv[1:]) + b'\0'
-r = subprocess.run([R + '/build/wsrun', '--profile', '--nul', '--time', '60', R + '/engine.ws'], input=src, capture_output=True)
+r = subprocess.run([R + '/build/wsrun', '--profile', '--nul', '--time', '25', '--mem', '3000', R + '/engine.ws'], input=src, capture_output=True)
 c = collections.Counter(); tot = 0
 for l in r.stderr.decode(errors='replace').splitlines():
     p = l.split()

@@ -57,8 +57,12 @@ static inline void putByte(char c) {
   if (outLen == sizeof outBuf) flushOut();
   outBuf[outLen++] = c;
 }
+static std::vector<u32> profile;         // executions of every instruction, for --profile
+static bool optProfile = false;
+static void showProfile() { if (optProfile) for (size_t i = 0; i < profile.size(); i++) if (profile[i]) dprintf(2, "%zu %u\n", i, profile[i]); }
 [[noreturn]] static void die(int code, const char *msg) {
   flushOut();
+  showProfile();
   if (optInterp) dprintf(2, "wsrun: %s (instruction %zu)\n", msg, curIns);
   else dprintf(2, "wsrun: %s\n", msg);
   _exit(code);
@@ -409,8 +413,6 @@ static char *readProgram(const char *file) {
 }
 
 // ---------- exact interpreter (slow, checks everything) ----------
-static std::vector<u32> profile;
-static bool optProfile = false;
 static void interpret() {
   std::vector<size_t> calls;
   cell *sp = stackBase;
@@ -472,6 +474,7 @@ static void onSegv(int, siginfo_t *si, void *) {
 }
 static void onAlarm(int) {
   flushOut();
+  showProfile();
   if (write(2, "wsrun: time limit exceeded\n", 27)) {}
   _exit(124);
 }
@@ -538,6 +541,6 @@ int main(int argc, char **argv) {
   profile.resize(prog.size());
   interpret();
   flushOut();
-  if (optProfile) for (size_t i = 0; i < prog.size(); i++) if (profile[i]) fprintf(stderr, "%zu %u\n", i, profile[i]);
+  showProfile();
   return 0;
 }
