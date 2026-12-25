@@ -819,10 +819,11 @@ fn genfunc(fd, name) {
   if (!fd.fcode) { if (name && name != 0 - 1 && !fd.fname) { fd.fname = name; } compilefn(fd); }
   e1(OP_FUNC, fd, 1);
 }
+var sparecode;              // the instructions of the last finished function: its list is used again
 fn newfs(fd) {
   var f = alloc(T_FS, 24);
   f.fslast = -9;
-  f.fsfd = fd; f.fscode = list(); f.fspar = fs; f.fscs = fs ? fs.fscs : 0;
+  f.fsfd = fd; if (sparecode) { f.fscode = sparecode; sparecode = 0; } else f.fscode = list(); f.fspar = fs; f.fscs = fs ? fs.fscs : 0;
   f.fsups = list(); f.fshand = list(); f.fslab = list(); f.fsfix = list();
   return f;
 }
@@ -836,6 +837,7 @@ fn finishfs(f) {
   // resolve labels to absolute addresses and store the code in the function definition
   var fd = f.fsfd, c = f.fscode, v = alloc(T_VEC, even(c.llen + 2)), i, x, u, k, h;
   copychars(v + 2, c.lvec + 2, c.llen);
+  c.llen = 0; sparecode = c;
   x = f.fsfix;
   for (i = 0; i < x.llen; i += 2) v[at(x, i) + 2] = v + 2 + f.fslab.lvec[at(x, i + 1) + 2];
   k = alloc(T_VEC, 8);

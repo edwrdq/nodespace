@@ -27,24 +27,33 @@ macro intval(v) = (v - 1) / 2;
 macro isobj(v) = v % 2 == 0 && ty(v) >= T_OBJ;
 macro even(n) = (n + 1) / 2 * 2;
 
-var bump, bumpend, top, hiwater, alloced, gclimit, chunks, H0, gcruns;
+var bump, bumpend, top, hiwater, alloced, gclimit, H0, gcruns;
 array freel[66];
 var UNDEF, NULL, TRUE, FALSE, NAN, INF, NINF, NZERO;
 var sp, fp, pc;              // JavaScript stack pointer, frame pointer, program counter
 
-fn newchunk(n) {
-  // turn the rest of the current chunk into a free block so that the heap stays walkable
-  if (bump > hiwater) hiwater = bump;
-  if (bumpend > bump) { bump[0] = bump * 64; bump[1] = (bumpend - bump) * 2; if (bump + 2 > hiwater) hiwater = bump + 2; }
-  var prev = 0, c = chunks;
-  while (c) {
+// free runs of more than 64 cells, by size: bin i has those of 64 * 2^i cells and more
+array bins[40];
+fn binof(n) { var i = 0; n = n / 128; while (n) { n = n / 2; i++; } return i; }
+fn takechunk(i, n) {
+  // from bin i, one of at least n cells
+  var c = bins[i], prev = 0, k = 0;
+  for (; c && k < 16; k++) {
     if (c[1] / 2 >= n) {
-      if (prev) prev[2] = c[2]; else chunks = c[2];
+      if (prev) prev[2] = c[2]; else bins[i] = c[2];
       bump = c; bumpend = c + c[1] / 2;
-      return 0;
+      return 1;
     }
     prev = c; c = c[2];
   }
+  return 0;
+}
+fn newchunk(n) {
+  var i, p = bump;
+  // the rest of the current chunk becomes a free block, so that the heap stays walkable
+  if (p > hiwater) hiwater = p;
+  if (bumpend > p) { bump = bumpend; freerun(p, bumpend); if (p + 2 > hiwater) hiwater = p + 2; }
+  for (i = n <= 64 ? 0 : binof(n); i < 40; i++) if (bins[i]) if (takechunk(i, n)) return 0;
   // every cell below hiwater must have been written: mark() may look at any of them
   for (; hiwater < top; hiwater++) hiwater[0] = 0;
   bump = top;
@@ -95,7 +104,8 @@ fn gc() {
   mark(__heap, sp + 16);
   while (ms > msbase) { ms--; p = ms[0]; mark(p + 2, p + p[1] / 2); }
   for (i = 0; i <= 64; i++) freel[i] = 0;
-  chunks = 0; run = 0; alloced = 0;
+  for (i = 0; i < 40; i++) bins[i] = 0;
+  run = 0; alloced = 0;
   p = H0;
   while (1) {
     if (p < top) {
@@ -110,8 +120,8 @@ fn gc() {
     } else { if (run) freerun(run, p); break; }
   }
   bump = bumpend = 0;
-  gclimit = alloced * 2;
-  if (gclimit < 8000000) gclimit = 8000000;
+  gclimit = alloced * 2 + 6000000;
+  if (gclimit < 12000000) gclimit = 12000000;
 }
 fn freerun(p, e) {
   var n = e - p;
@@ -120,16 +130,17 @@ fn freerun(p, e) {
   if (p + 3 > hiwater) hiwater = p + 3;
   if (n <= 64) for (; hiwater < e; hiwater++) hiwater[0] = 0;
   if (n <= 64) { p[2] = freel[n]; freel[n] = p; }
-  else { p[2] = chunks; chunks = p; }
+  else { e = binof(n); p[2] = bins[e]; bins[e] = p; }
 }
 
 // ---- growable lists ----
 fields 2 { llen, lvec }
-fn list() { var l = alloc(T_LIST, 4); l.lvec = alloc(T_VEC, 10); return l; }
+var emptyvec;               // what every list without elements points to
+fn list() { var l = alloc(T_LIST, 4); l.lvec = emptyvec; return l; }
 hot fn push(l, v) {
   var n = l.llen, d = l.lvec;
-  if (n + 2 >= d[1] / 2) {
-    var e = alloc(T_VEC, n * 2 + 18);
+  if (n * 2 + 4 >= d[1]) {
+    var e = alloc(T_VEC, n < 4 ? 8 : n < 8 ? 14 : n * 2 + 18);
     for (var i = 2; i < n + 2; i++) e[i] = d[i];
     l.lvec = d = e;
   }
@@ -267,7 +278,8 @@ fn initmem() {
   H0 = __heap + VSTK_SIZE; H0 = H0 + H0 % 2;
   bump = bumpend = top = hiwater = H0;
   for (sp = __heap; sp < H0; sp++) sp[0] = 0;      // the collector may look a little above the stack pointer
-  sp = __heap; gclimit = 8000000;
+  sp = __heap; gclimit = 12000000;
+  emptyvec = alloc(T_VEC, 2);
   atomcap = 4096; atomtab = alloc(T_VEC, atomcap + 2);
 }
 // called once at startup for every string literal in the engine
