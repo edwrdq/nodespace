@@ -1,0 +1,372 @@
+// Math functions with the formulas of fdlibm (Sun Microsystems, 1993), the library JavaScript engines have in common: every step is
+// a double operation, so the last digit comes out as in node 26. The operators +. -. *. /. work on JavaScript numbers.
+const K_LG = 0; const K_EP = 7; const K_EQ = 12; const K_ATH = 17; const K_ATL = 21; const K_AT = 25; const K_APS = 36; const K_AQS = 42; const K_SS = 46;
+const K_CC = 52; const K_TT = 58; const K_CB = 71; const K_LN2HI = 76; const K_LN2LO = 77; const K_IVLN2HI = 78; const K_IVLN2LO = 79; const K_IVLN10 = 80; const K_L10HI = 81;
+const K_L10LO = 82; const K_INVLN2 = 83; const K_PIHI = 84; const K_PILO = 85; const K_INVPIO2 = 86; const K_PI1 = 87; const K_PI1T = 88; const K_PI2 = 89; const K_PI2T = 90;
+const K_PI3 = 91; const K_PI3T = 92; const K_HALF = 93; const K_THIRD = 94; const K_LN2 = 95; const K_E1 = 96; const K_ONE5 = 97; const K_TWOTHIRDS = 98; const K_PIO4LO = 99;
+const K_SEVEN32 = 100; const K_PIO2LO = 101;
+var fktab;             // the constants: groups of coefficients, then single numbers
+fn fconst(i) { return fktab.lvec[i + 2]; }
+macro num(n) = (n) * 2 + 1;
+fn fkinit() {
+  // sixteen hexadecimal digits each
+  var s = "", l = list(), i, m, e;
+  s = concat(s, "3fe55555555555933fd999999997fa043fd24924942293593fcc71c51d8e78af3fc7466496cb03de3fc39a09d078c69f3fc2f112df3e52443fc555555555553ebf66c16c16bebd933f11566aaf25de2c");
+  s = concat(s, "bebbbd41c5d26bf13e66376972bea4d0bfa11111111110f43f5a01a019fe5585bf14ce199eaadbb73ed0cfca86e65239be8afdb76e09c32d3fddac670561bb4f3fe921fb54442d183fef730bd281f69b");
+  s = concat(s, "3ff921fb54442d183c7a2b7f222f65e23c81a62633145c073c7007887af0cbbd3c91a62633145c073fd555555555550dbfc999999998ebc43fc24924920083ffbfbc71c6fe2316713fb745cdc54c206e");
+  s = concat(s, "bfb3b0f2af749a6d3fb10d66a0d03d51bfadde2d52defd9a3fa97b4b24760debbfa2b4442c6a6c2f3f90ad3ae322da113fc5555555555555bfd4d61203eb6f7d3fc9c1550e884455bfa48228b5688f3b");
+  s = concat(s, "3f49efe07501b2883f023de10dfdf709c0033a271c8a2d4b40002ae59c598ac8bfe6066c1b8d01593fb3b8c5b12e9282bfc55555555555493f8111111110f8a6bf2a01a019c161d53ec71de357b1fe7d");
+  s = concat(s, "be5ae5e68a2b9ceb3de5d93a5acfd57c3fa555555555554cbf56c16c16c151773efa01a019cb1590be927e4f809c52ad3e21ee9ebdb4b1c4bda8fae9be8838d43fd55555555555633fc111111110fe7a");
+  s = concat(s, "3faba1ba1bb341fe3f9664f48406d6373f8226e3e96e84933f6d6d22c95603283f57dbc8fee083153f4344d8f2f265013f3026f71a8d10683f147e88a03792a63f12b80f32f0a7e9bef375cbdb605373");
+  s = concat(s, "3efb2a7074bf7ad43ffe03e60f61e692bffe28e092f024203ff9f1604a49d6c2bfe844cbbee751d93fc2b000d4e4edd73fe62e42fee000003dea39ef35793c763ff71547652000003de705fc2eefa200");
+  s = concat(s, "3fdbcb7b1526e50e3fd34413509f60003d59fef311f12b363ff71547652b82fe400921fb54442d183ca1a62633145c073fe45f306dc9c8833ff921fb544000003dd0b4611a6263313dd0b4611a600000");
+  s = concat(s, "3ba3198a2e0370733ba3198a2e000000397b839a252049c13fe00000000000003fd55555555555553fe62e42fefa39ef4005bf0a8b1457693ff80000000000003fe55555555555553c81a62633145c07");
+  s = concat(s, "3fd20000000000003c91a62633145c07");
+  s = flat(s);
+  for (i = 0; i < s.slen; i += 16) { m = hexpart(s, i, 3); e = m % 2048; push(l, mkfloat((m >= 2048 ? -1 : 1) * (T52 + hexpart(s, i + 3, 13)), e - 1075)); }
+  fktab = l;
+}
+fn hexpart(s, i, n) { var v = 0; for (n += i; i < n; i++) v = v * 16 + hexval(s[i + 4]); return v; }
+fn poly(z, i, n, step) {
+  // c0 + z (c1 + z (c2 + ...)) with n coefficients, step apart, from place i
+  var p = fktab.lvec + 2 + i, r = p[(n - 1) * step];
+  for (n -= 2; n >= 0; n -= 1) r = p[n * step] +. z *. r;
+  return r;
+}
+var nk, nm;            // left by norm: |v| = nm * 2^(nk - 52) with 53 bits in nm
+fn norm(v) { var b; unpack(v); nm = iabs(um); b = 53 - bitlen(nm); if (b > 0) nm *= P2[b]; else if (b) nm = nm / 2; nk = ue + 52 - b; }
+// the upper 32 bits of |v| as a double, the sign aside
+fn high(v) { if (v == 1) return 0; norm(v); return (nk + 1022) * 1048576 + nm / 4294967296; }
+fn lowzero(v) { if (v == 1) return v; norm(v); nm -= nm % 4294967296; return mkfloat(isneg(v) ? 0 - nm : nm, nk - 52); }
+fn scale(v, k) { unpack(v); return mkfloat(um, ue + k); }
+fn fabs(v) { return isneg(v) ? numneg(v) : v; }
+
+fn flogparts(f) {
+  // the series of log(1 + f)
+  var s = f /. (num(2) +. f), z = s *. s, w = z *. z;
+  var t = w *. poly(w, K_LG + 1, 3, 2);
+  z = z *. poly(w, K_LG, 4, 2) +. t;
+  flogs = s;
+  return z;
+}
+var flogs, flogk, flogh;
+fn flogsplit(v) {
+  // v = 2^flogk * (1 + f) with 1 + f between sqrt(1/2) and sqrt(2)
+  var i;
+  norm(v); flogk = nk; flogh = nm / 4294967296 - 1048576;
+  i = flogh + 0x95f64 >= 1048576; flogk += i;
+  return mkfloat(nm - (i ? T53 : T52), i ? -53 : -52);
+}
+fn flog(v) {
+  var f = flogsplit(v), h = flogh, k = num(flogk), r, s, t;
+  if ((h + 2) % 1048576 < 3) {
+    if (f == 1) return k == 1 ? 1 : k *. fconst(K_LN2HI) +. k *. fconst(K_LN2LO);
+    r = f *. f *. (fconst(K_HALF) -. fconst(K_THIRD) *. f);
+    return k == 1 ? f -. r : k *. fconst(K_LN2HI) -. ((r -. k *. fconst(K_LN2LO)) -. f);
+  }
+  r = flogparts(f); s = flogs;
+  if (h > 0x6147a && h <= 0x6b851 || (h == 0x6147a)) {
+    t = fconst(K_HALF) *. f *. f;
+    r = s *. (t +. r);
+    return k == 1 ? f -. (t -. r) : k *. fconst(K_LN2HI) -. ((t -. (r +. k *. fconst(K_LN2LO))) -. f);
+  }
+  r = s *. (f -. r);
+  return k == 1 ? f -. r : k *. fconst(K_LN2HI) -. ((r -. k *. fconst(K_LN2LO)) -. f);
+}
+fn flog1p(v) {
+  // for finite v > -1
+  var h = high(v), neg = isneg(v), k = 1, f, c = 1, u, hu = 1, t, r, s, z;
+  if (h < 0x3e200000) return h < 0x3c900000 ? v : v -. v *. v *. fconst(K_HALF);
+  if (neg ? h <= 0x3fd2bec4 : h < 0x3FDA827A) { k = 0; f = v; }
+  if (k) {
+    if (h < 0x43400000) { u = num(1) +. v; norm(u); k = nk; c = k > 0 ? num(1) -. (u -. v) : v -. (u -. num(1)); c = c /. u; norm(u); }
+    else { norm(v); k = nk; }
+    hu = nm / 4294967296 - 1048576;
+    if (hu < 0x6a09e) f = mkfloat(nm - T52, -52); else { k++; f = mkfloat(nm - T53, -53); hu = (1048576 - hu) / 4; }
+  }
+  t = fconst(K_HALF) *. f *. f; u = num(k);
+  if (!hu) {
+    if (f == 1) return k ? u *. fconst(K_LN2HI) +. (c +. u *. fconst(K_LN2LO)) : 1;
+    r = t *. (num(1) -. fconst(K_TWOTHIRDS) *. f);
+    return k ? u *. fconst(K_LN2HI) -. ((r -. (u *. fconst(K_LN2LO) +. c)) -. f) : f -. r;
+  }
+  s = f /. (num(2) +. f); z = s *. s; r = s *. (t +. z *. poly(z, K_LG, 7, 1));
+  return k ? u *. fconst(K_LN2HI) -. ((t -. (r +. (u *. fconst(K_LN2LO) +. c))) -. f) : f -. (t -. r);
+}
+fn flog2(v) {
+  var f = flogsplit(v), k = num(flogk), t = fconst(K_HALF) *. f *. f, r = flogparts(f), h, l, a, w;
+  r = flogs *. (t +. r);
+  h = lowzero(f -. t); l = (f -. h) -. t +. r;
+  a = h *. fconst(K_IVLN2HI); l = (l +. h) *. fconst(K_IVLN2LO) +. l *. fconst(K_IVLN2HI);
+  w = k +. a;
+  return l +. ((k -. w) +. a) +. w;
+}
+fn flog10(v) {
+  var k, z;
+  norm(v); k = nk; if (k < 0) k++;
+  v = mkfloat(nm, nk - k - 52); z = num(k) *. fconst(K_L10LO) +. fconst(K_IVLN10) *. flog(v);
+  return z +. num(k) *. fconst(K_L10HI);
+}
+var fxhi, fxlo;
+fn fexpsplit(v, h) {
+  // v = k ln 2 + fxhi - fxlo; the sum of the last two is left in v by the caller
+  var k, neg = isneg(v);
+  if (h < 0x3FF0A2B2) k = neg ? -1 : 1;
+  else k = trunc(neg ? fconst(K_INVLN2) *. v -. fconst(K_HALF) : fconst(K_INVLN2) *. v +. fconst(K_HALF));
+  fxhi = v -. num(k) *. fconst(K_LN2HI); fxlo = num(k) *. fconst(K_LN2LO);
+  return k;
+}
+fn fexp(v) {
+  var h = high(v), k = 0, t, c, hi, lo;
+  if (h >= 0x40862E42) {
+    if (numcmp(v, 1) > 0) { if (numcmp(v, mkfloat(T52 + 0x62E42FEFA39EF, -43)) > 0) return INF; }
+    else if (numcmp(v, mkfloat(0 - T52 - 0x74910D52D3051, -43)) < 0) return 1;
+  }
+  if (h > 0x3fd62e42) { if (v == 3) return fconst(K_E1); k = fexpsplit(v, h); hi = fxhi; lo = fxlo; v = hi -. lo; }
+  else if (h < 0x3e300000) return num(1) +. v;
+  t = v *. v; c = v -. t *. poly(t, K_EP, 5, 1);
+  if (!k) return num(1) -. ((v *. c) /. (c -. num(2)) -. v);
+  return scale(num(1) -. ((lo -. (v *. c) /. (num(2) -. c)) -. hi), k);
+}
+fn fexpm1(v) {
+  var h = high(v), k = 0, c = 1, neg = isneg(v), f, s, r, t, e, y;
+  if (h >= 0x4043687A) { if (neg) return -1; if (h >= 0x40862E42) if (numcmp(v, mkfloat(T52 + 0x62E42FEFA39EF, -43)) > 0) return INF; }
+  if (h > 0x3fd62e42) { k = fexpsplit(v, h); v = fxhi -. fxlo; c = (fxhi -. v) -. fxlo; }
+  else if (h < 0x3c900000) return v;
+  f = fconst(K_HALF) *. v; s = v *. f; r = num(1) +. s *. poly(s, K_EQ, 5, 1);
+  t = num(3) -. r *. f; e = s *. ((r -. t) /. (num(6) -. v *. t));
+  if (!k) return v -. (v *. e -. s);
+  e = v *. (e -. c) -. c -. s;
+  if (k == -1) return fconst(K_HALF) *. (v -. e) -. fconst(K_HALF);
+  if (k == 1) return numcmp(v, mkfloat(-1, -2)) < 0 ? num(-2) *. (e -. (v +. fconst(K_HALF))) : num(1) +. num(2) *. (v -. e);
+  if (k <= -2 || k > 56) return scale(num(1) -. (e -. v), k) -. num(1);
+  if (k < 20) y = (num(1) -. mkfloat(1, 0 - k)) -. (e -. v);
+  else y = (v -. (e +. mkfloat(1, 0 - k))) +. num(1);
+  return scale(y, k);
+}
+fn fatan(v) {
+  var h = high(v), neg = isneg(v), i = -1, z, w, t;
+  if (h < 0x3e400000) return v;
+  if (h >= 0x44100000) { z = fconst(K_ATH + 3) +. fconst(K_ATL + 3); return neg ? numneg(z) : z; }
+  if (h >= 0x3fdc0000) {
+    v = fabs(v);
+    if (h < 0x3fe60000) { i = 0; v = (num(2) *. v -. num(1)) /. (num(2) +. v); }
+    else if (h < 0x3ff30000) { i = 1; v = (v -. num(1)) /. (v +. num(1)); }
+    else if (h < 0x40038000) { i = 2; v = (v -. fconst(K_ONE5)) /. (num(1) +. fconst(K_ONE5) *. v); }
+    else { i = 3; v = -1 /. v; }
+    if (v == 1) { z = fconst(K_ATH + i); return neg ? numneg(z) : z; }
+  }
+  z = v *. v; w = z *. z;
+  t = w *. poly(w, K_AT + 1, 5, 2); z = v *. (z *. poly(w, K_AT, 6, 2) +. t);
+  if (i < 0) return v -. z;
+  z = fconst(K_ATH + i) -. ((z -. fconst(K_ATL + i)) -. v);
+  return neg ? numneg(z) : z;
+}
+fn fatan2(y, x) {
+  var sy, sx = isneg(x), z, k, h;
+  if (y == NAN || x == NAN) return NAN;
+  if (x == 3) return y == NZERO || y == 1 ? y : isspec(y) ? half_pi(isneg(y)) : fatan(y);
+  sy = isneg(y);
+  if (y == 1 || y == NZERO) { if (!sx) return y; return sy ? numneg(fconst(K_PIHI)) : fconst(K_PIHI); }
+  if (x == 1 || x == NZERO) return half_pi(sy);
+  if (x == INF || x == NINF) {
+    if (y == INF || y == NINF) { z = scale(fconst(K_PIHI), -2); if (sx) z = num(3) *. fconst(K_PIHI) /. num(4); return sy ? numneg(z) : z; }
+    z = sx ? fconst(K_PIHI) : 1; return sy ? numneg(z) : z;
+  }
+  if (y == INF || y == NINF) return half_pi(sy);
+  h = high(y); k = fdiv(h - high(x), 1048576);
+  if (k > 60) return half_pi(sy);
+  z = y /. x;
+  if (sx && k < -60) z = 1; else if (z == 1 || z == NZERO) z = 1; else z = fatan(fabs(z));
+  if (sx) z = fconst(K_PIHI) -. (z -. fconst(K_PILO));
+  return sy ? numneg(z) : z;
+}
+fn half_pi(neg) { var z = fconst(K_ATH + 3); return neg ? numneg(z) : z; }
+fn asinratio(t) { return t *. poly(t, K_APS, 6, 1) /. (num(1) +. t *. poly(t, K_AQS, 4, 1)); }
+fn fasin(v) {
+  // for |v| <= 1
+  var h = high(v), neg = isneg(v), t, s, r, w, c;
+  if (v == 3 || v == -1) return half_pi(neg);
+  if (h < 0x3fe00000) { if (h < 0x3e400000) return v; return v +. v *. asinratio(v *. v); }
+  t = (num(1) -. fabs(v)) *. fconst(K_HALF); r = asinratio(t); s = numsqrt(t);
+  if (h >= 0x3FEF3333) t = fconst(K_ATH + 3) -. (num(2) *. (s +. s *. r) -. fconst(K_PIO2LO));
+  else {
+    w = lowzero(s); c = (t -. w *. w) /. (s +. w);
+    r = num(2) *. s *. r -. (fconst(K_PIO2LO) -. num(2) *. c);
+    t = fconst(K_ATH + 1) -. (r -. (fconst(K_ATH + 1) -. num(2) *. w));
+  }
+  return neg ? numneg(t) : t;
+}
+fn facos(v) {
+  var h = high(v), z, s, w;
+  if (v == 3) return 1;
+  if (v == -1) return fconst(K_PIHI);
+  if (h < 0x3fe00000) { if (h <= 0x3c600000) return fconst(K_ATH + 3); z = asinratio(v *. v); return fconst(K_ATH + 3) -. (v -. (fconst(K_PIO2LO) -. v *. z)); }
+  if (isneg(v)) { z = (num(1) +. v) *. fconst(K_HALF); s = numsqrt(z); w = asinratio(z) *. s -. fconst(K_PIO2LO); return fconst(K_PIHI) -. num(2) *. (s +. w); }
+  z = (num(1) -. v) *. fconst(K_HALF); s = numsqrt(z); w = lowzero(s);
+  return num(2) *. (w +. (asinratio(z) *. s +. (z -. w *. w) /. (s +. w)));
+}
+fn fsinh(v) {
+  var h = high(v), a = fabs(v), o = isneg(v) ? numneg(fconst(K_HALF)) : fconst(K_HALF), t;
+  if (h < 0x40360000) {
+    if (h < 0x3e300000) return v;
+    t = fexpm1(a);
+    return h < 0x3ff00000 ? o *. (num(2) *. t -. t *. t /. (t +. num(1))) : o *. (t +. t /. (t +. num(1)));
+  }
+  if (h < 0x40862E42) return o *. fexp(a);
+  t = fexp(fconst(K_HALF) *. a);
+  return o *. t *. t;
+}
+fn fcosh(v) {
+  var h = high(v), a = fabs(v), t, w;
+  if (h < 0x3fd62e43) { t = fexpm1(a); w = num(1) +. t; return h < 0x3c800000 ? w : num(1) +. (t *. t) /. (w +. w); }
+  if (h < 0x40360000) { t = fexp(a); return fconst(K_HALF) *. t +. fconst(K_HALF) /. t; }
+  if (h < 0x40862E42) return fconst(K_HALF) *. fexp(a);
+  w = fexp(fconst(K_HALF) *. a);
+  return fconst(K_HALF) *. w *. w;
+}
+fn ftanh(v) {
+  var h = high(v), a = fabs(v), t;
+  if (h < 0x3e300000) return v;
+  if (h >= 0x40360000) a = 3;
+  else if (h >= 0x3ff00000) a = num(1) -. num(2) /. (fexpm1(num(2) *. a) +. num(2));
+  else { t = fexpm1(num(-2) *. a); a = numneg(t) /. (t +. num(2)); }
+  return isneg(v) ? numneg(a) : a;
+}
+fn fasinh(v) {
+  var h = high(v), a = fabs(v), t;
+  if (h < 0x3e300000) return v;
+  if (h > 0x41b00000) a = flog(a) +. fconst(K_LN2);
+  else if (h > 0x40000000) a = flog(num(2) *. a +. num(1) /. (numsqrt(v *. v +. num(1)) +. a));
+  else { t = v *. v; a = flog1p(a +. t /. (num(1) +. numsqrt(num(1) +. t))); }
+  return isneg(v) ? numneg(a) : a;
+}
+fn facosh(v) {
+  // for v > 1
+  var h = high(v), t;
+  if (h >= 0x41b00000) return flog(v) +. fconst(K_LN2);
+  if (h > 0x40000000) return flog(num(2) *. v -. num(1) /. (v +. numsqrt(v *. v -. num(1))));
+  t = v -. num(1);
+  return flog1p(t +. numsqrt(num(2) *. t +. t *. t));
+}
+fn fatanh(v) {
+  // for |v| < 1
+  var h = high(v), a = fabs(v), t;
+  if (h < 0x3e300000) return v;
+  t = a +. a;
+  if (h < 0x3fe00000) t = t +. t *. a /. (num(1) -. a); else t = t /. (num(1) -. a);
+  t = fconst(K_HALF) *. flog1p(t);
+  return isneg(v) ? numneg(t) : t;
+}
+fn fcbrt(v) {
+  var h, neg = isneg(v), t, r, k = 0, m;
+  v = fabs(v); h = high(v);
+  if (h < 1048576) { h = high(scale(v, 54)) / 3 + 696219795; } else h = h / 3 + 715094163;
+  t = mkfloat((h % 1048576 + 1048576) * 4294967296, h / 1048576 - 1075);
+  r = t *. t *. (t /. v);
+  t = t *. ((fconst(K_CB) +. r *. (fconst(K_CB + 1) +. r *. fconst(K_CB + 2))) +. ((r *. r) *. r) *. (fconst(K_CB + 3) +. r *. fconst(K_CB + 4)));
+  norm(t); m = nm + 0x80000000; t = mkfloat(m - m % 0x40000000, nk - 52);      // 23 bits
+  r = v /. (t *. t); r = (r -. t) /. (t +. t +. r);
+  t = t +. t *. r;
+  return neg ? numneg(t) : t;
+}
+// ---- sine, cosine, tangent ----
+fn ksin(x, y, tail) {
+  var z, v, r;
+  if (x == 1) return y;
+  if (high(x) < 0x3e400000) return x;
+  z = x *. x; v = z *. x; r = poly(z, K_SS + 1, 5, 1);
+  if (!tail) return x +. v *. (fconst(K_SS) +. z *. r);
+  return x -. ((z *. (fconst(K_HALF) *. y -. v *. r) -. y) -. v *. fconst(K_SS));
+}
+fn kcos(x, y) {
+  var h = high(x), z, r, q, i;
+  if (h < 0x3e400000) return 3;
+  z = x *. x; r = z *. poly(z, K_CC, 6, 1); r = z *. r -. x *. y; i = fconst(K_HALF) *. z;
+  if (h < 0x3FD33333) return num(1) -. (i -. r);
+  if (h > 0x3fe90000) q = fconst(K_SEVEN32); else { h -= 0x200000; q = mkfloat((h % 1048576 + 1048576) * 4294967296, h / 1048576 - 1075); }
+  return (num(1) -. q) -. ((i -. q) -. r);
+}
+fn cotan(x, y) {
+  // -1 / (x + y) with the error of the sum and of the quotient put back
+  var w = x +. y, z = lowzero(w), a = -1 /. w, t = lowzero(a);
+  return t +. a *. (num(1) +. t *. z +. t *. (y -. (z -. x)));
+}
+fn ktan(x, y, one) {
+  // tan for one = 1, otherwise -1 / tan
+  var h = high(x), neg = isneg(x), z, w, r, v, s, t;
+  if (h < 0x3e300000) return one ? x : cotan(x, y);
+  if (h >= 0x3FE59428) { if (neg) { x = numneg(x); y = numneg(y); } x = (fconst(K_ATH + 1) -. x) +. (fconst(K_PIO4LO) -. y); y = 1; }
+  z = x *. x; w = z *. z;
+  r = poly(w, K_TT + 1, 6, 2); v = z *. poly(w, K_TT + 2, 6, 2); s = z *. x;
+  r = y +. z *. (s *. (r +. v) +. y) +. fconst(K_TT) *. s; w = x +. r;
+  if (h >= 0x3FE59428) { v = one ? 3 : -1; t = v -. num(2) *. (x -. (w *. w /. (w +. v) -. r)); return neg ? numneg(t) : t; }
+  if (one) return w;
+  return cotan(x, r);
+}
+var ryhi, rylo;
+fn frem(v) {
+  // v modulo pi / 2 as ryhi + rylo, between -pi / 4 and pi / 4; the quadrant is returned
+  var h = high(v), neg = isneg(v), a = fabs(v), n, r, w, t, i, q;
+  if (h > 0x413921fb) {
+    t = reduce(a); q = trigq; i = fxpi() / 2;
+    if (t > i / 2) { t -= i; q++; }
+    ryhi = mkfloat(t, 0 - FX); unpack(ryhi); n = ue + FX;
+    rylo = mkfloat(t - (n >= 0 ? um * p2(n) : um / p2(0 - n)), 0 - FX);
+  } else {
+    if (h < 0x4002d97c) q = 1; else q = trunc(a *. fconst(K_INVPIO2) +. fconst(K_HALF));
+    n = num(q); r = a -. n *. fconst(K_PI1); w = n *. fconst(K_PI1T); ryhi = r -. w;
+    i = h / 1048576 - high(ryhi) / 1048576;
+    if (i > 16) {
+      t = r; w = n *. fconst(K_PI2); r = t -. w; w = n *. fconst(K_PI2T) -. ((t -. r) -. w); ryhi = r -. w;
+      i = h / 1048576 - high(ryhi) / 1048576;
+      if (i > 49) { t = r; w = n *. fconst(K_PI3); r = t -. w; w = n *. fconst(K_PI3T) -. ((t -. r) -. w); ryhi = r -. w; }
+    }
+    rylo = (r -. ryhi) -. w;
+  }
+  if (neg) { ryhi = numneg(ryhi); rylo = numneg(rylo); return fmodi(0 - q, 4); }
+  return q % 4;
+}
+fn fsin(v, q) {
+  // the sine of v and q right angles
+  var r;
+  if (high(v) <= 0x3fe921fb) return q ? kcos(v, 1) : ksin(v, 1, 0);
+  q = (q + frem(v)) % 4;
+  r = q % 2 ? kcos(ryhi, rylo) : ksin(ryhi, rylo, 1);
+  return q > 1 ? numneg(r) : r;
+}
+fn ftan(v) { var q; if (high(v) <= 0x3fe921fb) return ktan(v, 1, 1); q = frem(v); return ktan(ryhi, rylo, q % 2 == 0); }
+
+// ---- the functions of Math ----
+fn marg(a) { if (!fktab) fkinit(); return tonumber(a[0]); }
+fn m_log(this, n, a) { var v = marg(a); if (v == 1 || v == NZERO) return NINF; if (v == NAN || v == INF) return v; return isneg(v) ? NAN : flog(v); }
+fn m_log2(this, n, a) { var v = marg(a); if (v == 1 || v == NZERO) return NINF; if (v == NAN || v == INF) return v; return isneg(v) ? NAN : v == 3 ? 1 : flog2(v); }
+fn m_log10(this, n, a) { var v = marg(a); if (v == 1 || v == NZERO) return NINF; if (v == NAN || v == INF) return v; return isneg(v) ? NAN : flog10(v); }
+fn m_log1p(this, n, a) { var v = marg(a); if (v == 1 || v == NZERO || v == NAN || v == INF) return v; if (v == -1) return NINF; return numcmp(v, -1) < 0 ? NAN : flog1p(v); }
+fn m_exp(this, n, a) { var v = marg(a); if (v == NAN || v == INF) return v; return v == NINF ? 1 : v == 1 || v == NZERO ? 3 : fexp(v); }
+fn m_expm1(this, n, a) { var v = marg(a); if (v == NAN || v == INF || v == 1 || v == NZERO) return v; return v == NINF ? -1 : fexpm1(v); }
+fn m_sin(this, n, a) { var v = marg(a); if (v == 1 || v == NZERO) return v; return isspec(v) ? NAN : fsin(v, 0); }
+fn m_cos(this, n, a) { var v = marg(a); if (v == 1 || v == NZERO) return 3; return isspec(v) ? NAN : fsin(v, 1); }
+fn m_tan(this, n, a) { var v = marg(a); if (v == 1 || v == NZERO) return v; return isspec(v) ? NAN : ftan(v); }
+fn m_atan(this, n, a) { var v = marg(a); if (v == NAN || v == NZERO || v == 1) return v; return isspec(v) ? half_pi(v == NINF) : fatan(v); }
+fn inunit(v) { return !(v == NAN || v == INF || v == NINF || numcmp(v, 3) > 0 || numcmp(v, -1) < 0); }
+fn m_asin(this, n, a) { var v = marg(a); if (v == NZERO || v == 1) return v; return inunit(v) ? fasin(v) : NAN; }
+fn m_acos(this, n, a) { var v = marg(a); if (v == NZERO || v == 1) return half_pi(0); return inunit(v) ? facos(v) : NAN; }
+fn m_atan2(this, n, a) { var y = marg(a); return fatan2(y, tonumber(a[1])); }
+fn m_sinh(this, n, a) { var v = marg(a); return isspec(v) || v == 1 ? v : fsinh(v); }
+fn m_cosh(this, n, a) { var v = marg(a); if (v == NZERO || v == 1) return 3; return v == NAN ? NAN : isspec(v) ? INF : fcosh(v); }
+fn m_tanh(this, n, a) { var v = marg(a); return v == INF ? 3 : v == NINF ? -1 : isspec(v) || v == 1 ? v : ftanh(v); }
+fn m_asinh(this, n, a) { var v = marg(a); return isspec(v) || v == 1 ? v : fasinh(v); }
+fn m_acosh(this, n, a) { var v = marg(a); if (v == NAN || v == INF) return v; return v == 3 ? 1 : numcmp(v, 3) < 0 ? NAN : facosh(v); }
+fn m_atanh(this, n, a) { var v = marg(a); if (v == NZERO || v == 1) return v; if (!inunit(v)) return NAN; return v == 3 ? INF : v == -1 ? NINF : fatanh(v); }
+fn m_cbrt(this, n, a) { var v = marg(a); return isspec(v) || v == 1 ? v : fcbrt(v); }
+fn m_hypot(this, n, a) {
+  var i, l = list(), inf = 0, nan = 0, v, m = 1, s = 1, c = 1, y, t;
+  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (v == INF || v == NINF) inf = 1; else if (v == NAN) nan = 1; else { v = fabs(v); if (numcmp(v, m) > 0) m = v; push(l, v); } }
+  if (inf) return INF;
+  if (nan) return NAN;
+  if (m == 1) return 1;
+  // the largest is divided out, and the squares are added with a correction
+  for (i = 0; i < n; i++) { v = at(l, i) /. m; y = v *. v -. c; t = s +. y; c = (t -. s) -. y; s = t; }
+  return numsqrt(s) *. m;
+}

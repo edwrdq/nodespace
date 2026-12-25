@@ -5,15 +5,22 @@
 3. [x] JS integers, strings, variables, control flow, functions
 4. [x] JS decimals
 5. [x] objects, arrays, closures, exceptions, GC
-6. [ ] test262
+6. [x] test262: 100% (54,111 of 54,111)
 7. [x] benchmarks against node: `tools/bench.py`. The user decided on no README (2026-12-25): do not create one.
 
 Setup: `tools/setup.sh`, then `make`.
 
 Tests: `make test` runs all of them side by side (about half a minute). `tools/test262.py --log` runs all of test262 (about 90 s, 16 cores) and adds a line to `TEST262.md`; failures are in `results/full-failures.txt`.
 
-## Where milestone 6 stands (2026-12-25)
-- Done: Temporal (16 calendars, named time zones), Intl locale layer (`engine/b_intl.bl`: Intl.Locale, getCanonicalLocales, supportedValuesOf, and `canonlist`, `bestavail`, `loclookup`, `coerceopts`, `matcheropt`, `iclass`, `i_supported` for the services).
-- Next: the Intl services. NumberFormat first (PluralRules, RelativeTimeFormat, DurationFormat and DateTimeFormat need its digits), then DateTimeFormat (also Temporal's toLocaleString), ListFormat, Collator, Segmenter, DisplayNames. Their locale data should go into `tools/gen_locale.js`.
-- Three staging tests passed only because `Intl` was missing and fail until the services exist: internalUsage, quote-string-for-nul-character, revoked-get-function-realm-typeerror.
-- Outside Intl: `$262.agent` and Atomics.waitAsync (162 tests), regular expression properties of strings (52), and small groups listed in `results/full-failures.txt`.
+## The current goal (2026-12-25, from START_TIME, at least 16 hours)
+Work in this order, then start again; never let the test262 rate drop.
+1. Speed: `tools/bench.py`, `tools/hot.py file.js` (instructions per engine function; `-s` sampled, `-l` per bytecode case). The runner must learn nothing about JavaScript.
+2. Unmodified npm packages: programs in `tests/npm/`, run by `tests/npm.py` (67 of 67 equal to node). Add a package to `build/npm` with npm install, write a program, copy `package.json` and the lock file back.
+3. Intl: all services exist. Known gaps: `formatRange` picks other fields than ICU in rare cases, generic zone names with a country ("Côte d'Ivoire Time").
+4. Agents and Atomics.waitAsync: done.
+5. test262 failures: none left.
+6. Random programs against node: `tests/fuzz_js.py` (shrink with `tests/fuzz_js_shrink.py`), `fuzz_syntax.py`, `fuzz_intl.py` (`COUNT SEED dtf` for dates), `fuzz_dates.py`, `fuzz_numbers.py`. What is left of `fuzz_js` with other seeds is wording of a few error messages.
+
+Where things are: `engine/b_math.bl` Math functions, `b_callsite.bl` error messages, `b_numfmt.bl`, `b_tzformat.bl` dates, `b_numzcoll.bl` collation, `b_num*.bl` other Intl services; generated tables in `*data.bl` and `unicode.bl` (scripts in `tools/gen_*.js`).
+
+Commit with `sh tools/save.sh "message"`, which also pushes.

@@ -17,6 +17,11 @@ def run(cmd, data):
     except subprocess.TimeoutExpired: return b'TIMEOUT'
     return r.stdout if r.returncode == 0 else r.stdout + b'\nexit code %d: ' % r.returncode + r.stderr[-300:]
 WANT = {}      # node's answers, asked for before the machine is busy: node's timers follow the real clock
+def answer(f):
+    # a stored answer is for what depends on how the local node was compiled
+    t = f[:-3] + '.txt'
+    return open(t, 'rb').read() if os.path.exists(t) else run(['node', f], b'')
+
 def program(f, mode):
     src = open(f, 'rb').read()
     want = WANT[f]; got = run(MODES[mode], src + b'\0')
@@ -38,7 +43,7 @@ def reproducible():
     return 'engine.ws is what the sources compile to', None if r.returncode == 0 and open('build/again.ws', 'rb').read() == open(E, 'rb').read() else 'differs: run make'
 def main():
     files = ['tests/fizzbuzz.js'] + sorted(glob.glob('tests/js/*.js'))
-    with cf.ThreadPoolExecutor(4) as ex: WANT.update(zip(files, ex.map(lambda f: run(['node', f], b''), files)))
+    with cf.ThreadPoolExecutor(4) as ex: WANT.update(zip(files, ex.map(answer, files)))
     jobs = [(only_whitespace,), (protected,), (reproducible,)] + [(program, 'tests/fizzbuzz.js', m) for m in MODES]
     for f in sorted(glob.glob('tests/js/*.js')):
         jobs += [(program, f, 'runner'), (program, f, 'strict, floor division')]

@@ -151,8 +151,6 @@ fn bi_asint(this, n, a) {
 // ---- Math: fixed point with 128 fraction bits, rounded once at the end ----
 const FX = 128;
 var LN2, FPI, rndstate;
-fn tofx(v) { return isint(v) ? intval(v) * p2(FX) : v.fe + FX >= 0 ? v.fm * p2(v.fe + FX) : v.fm < 0 ? 0 - (0 - v.fm) / p2(0 - v.fe - FX) : v.fm / p2(0 - v.fe - FX); }
-fn fxmul(a, b) { return fdiv(a * b, p2(FX)); }
 fn sgndiv(a, b) { return (a < 0) == (b < 0) ? iabs(a) / iabs(b) : 0 - iabs(a) / iabs(b); }
 fn fxln2() { if (!LN2) { var i, s = 0, t = p2(FX + 20); for (i = 1; i < FX + 24; i++) { t = t / 2; s += t / i; } LN2 = s / p2(20); } return LN2; }
 fn atanrecip(k) { var t = p2(FX + 20) / k, s = t, i = 3, g = -1; while (t) { t = t / (k * k); s += g * (t / i); g = 0 - g; i += 2; } return s; }
@@ -242,105 +240,9 @@ hot fn qexp(r, err) {
   return surely(EXPT[j] + mul60(EXPS[j], s) * 65536, err * 3 + 2 * QERR, k - 84);
 }
 // sine of v plus q right angles for small v: the number, or 0
-hot fn qsin(v, q) {
-  var m, e, neg = 0, r, j, z, t, s, c;
-  if (isint(v)) { m = intval(v); e = 0; } else { m = v.fm; e = v.fe; }
-  if (m < 0) { neg = 1; m = 0 - m; }
-  if (m < T52) { r = 53 - bitlen(m); m = m * P2[r]; e -= r; }
-  if (e > -33) return 0;                        // up to 2^20
-  if (!PI84) PI84 = fxpi() / P2[45];
-  r = e >= -84 ? m * p2(e + 84) : m / p2(0 - e - 84);
-  if (r >= PI84) { t = r / PI84; r = r - t * PI84; } else t = 0;
-  if (neg) t = 0 - t;
-  q = (t + q) % 4; if (q < 0) q += 4;
-  r = r / 65536;
-  j = (r + 1152921504606846976) / 2305843009213693952; z = r - j * 2305843009213693952;
-  c = z < 0; if (c) z = 0 - z;
-  if (!SINT[j]) { t = j * p2(121); s = fxsin(t); t = fxcos(t); SINT[j] = s / P2[44] + 1; SINS[j] = s / p2(68); SINT[j + 202] = t / P2[44]; SINS[j + 202] = t / p2(68); }
-  t = mul68(z, z); m = t / 2;                   // 1 - cos z
-  t = mul68(t, z); s = z - t / 6;               // sin z
-  t = mul68(t, z); m -= t / 24;
-  t = mul68(t, z); s += t / 120;
-  t = mul68(t, z); m += t / 720;
-  t = mul68(t, z); s -= t / 5040;
-  if (c) s = 0 - s;
-  if (q % 2) {
-    // cos(j + z) = cos j cos z - sin j sin z
-    t = mul60(SINS[j], s < 0 ? 0 - s : s); if (s < 0) t = 0 - t;
-    r = SINT[j + 202] - (mul60(SINS[j + 202], m) + t) * 65536;
-  } else {
-    t = mul60(SINS[j + 202], s < 0 ? 0 - s : s); if (s < 0) t = 0 - t;
-    r = SINT[j] + (t - mul60(SINS[j], m)) * 65536;
-    if (neg) r = 0 - r;
-  }
-  if (q >= 2) r = 0 - r;
-  return surely(r, 2 * QERR, -84);
-}
 fn qlogv(v) { return isint(v) ? qlog(intval(v), 0) : qlog(v.fm, v.fe); }
 fn fxlogv(v) { return isint(v) ? fxlog(intval(v), 0) : fxlog(v.fm, v.fe); }
-fn m_exp(this, n, a) {
-  var v = tonumber(a[0]), r, q;
-  if (isspec(v)) return v == NINF ? 1 : v == NZERO ? 3 : v;
-  if (v == 1) return 3;
-  r = tofx(v);
-  if (r > 710 * p2(FX)) return INF;
-  if (r < -746 * p2(FX)) return 1;
-  if (iabs(r) < p2(FX - 60)) return numadd(3, v);
-  q = qexp(r / P2[44], 2); if (q) return q;
-  r = fxexp(r);
-  return mkfloat(r, expk - FX);
-}
-fn m_expm1(this, n, a) {
-  var v = tonumber(a[0]), r;
-  if (isspec(v)) return v == NINF ? -1 : v;
-  if (v == 1) return v;
-  r = tofx(v);
-  if (r > 710 * p2(FX)) return INF;
-  if (r < -60 * p2(FX)) return -1;
-  if (iabs(r) < p2(FX - 54)) return v;
-  r = fxexp(r);
-  if (expk >= 0) return mkfloat(r * p2(expk) - p2(FX), 0 - FX);
-  return mkfloat(r - p2(FX - expk), expk - FX);
-}
 // ln(1 + d / 2^k) for |d / 2^k| < 2^-20, with enough bits for results close to 0
-fn lognear(d, k) {
-  var x = d * p2(400 - k), t = x, s = x, i;
-  for (i = 2; t; i++) { t = 0 - sgndiv(t * d, p2(k)); s += sgndiv(t, i); }
-  return mkfloat(s, -400);
-}
-fn logof(v) { var r;
-  if (!isint(v)) if (v.fe >= -54 && v.fe < -20) { r = v.fm - p2(0 - v.fe); if (iabs(r) < p2(-20 - v.fe)) return lognear(r, 0 - v.fe); }
-  r = surely(qlogv(v), QERR, -84); if (r) return r; return mkfloat(fxlogv(v), 0 - FX); }
-fn m_log(this, n, a) { var v = tonumber(a[0]); if (v == 1 || v == NZERO) return NINF; if (v == NAN || v == INF) return v; if (isneg(v)) return NAN; return logof(v); }
-fn m_log1p(this, n, a) {
-  var v = tonumber(a[0]), e;
-  if (v == 1 || v == NZERO || v == NAN || v == INF) return v;
-  if (v == -1) return NINF;
-  if (numcmp(v, -1) < 0) return NAN;
-  if (isint(v)) return mkfloat(fxlog(intval(v) + 1, 0), 0 - FX);
-  if (v.fe < -110) return v;
-  if (v.fe < -72) return lognear(v.fm, 0 - v.fe);
-  if (v.fe >= 0) return logof(v);
-  return mkfloat(fxlog(p2(0 - v.fe) + v.fm, v.fe), 0 - FX);
-}
-fn m_log2(this, n, a) {
-  var v = tonumber(a[0]), m, e, b;
-  if (v == 1 || v == NZERO) return NINF;
-  if (v == NAN || v == INF) return v;
-  if (isneg(v)) return NAN;
-  if (isint(v)) { m = intval(v); e = 0; } else { m = v.fm; e = v.fe; }
-  b = bitlen(m) - 1;
-  if (m == p2(b)) return mkint(b + e);
-  return mkratio(fxlogv(v), fxln2(), 0);
-}
-fn m_log10(this, n, a) {
-  var v = tonumber(a[0]), i;
-  if (v == 1 || v == NZERO) return NINF;
-  if (v == NAN || v == INF) return v;
-  if (isneg(v)) return NAN;
-  if (isintegral(v)) for (i = 0; i < 309; i++) { n = p10(i); if (n >= trunc(v)) { if (n == trunc(v) || mknum(n) == v || sametest(mknum(n), v)) return mkint(i); break; } }
-  return mkratio(fxlogv(v), fxlog(10, 0), 0);
-}
 // sine and cosine of a fixed point angle reduced to quadrant q
 var trigq;
 fn reduce(v) {
@@ -361,117 +263,8 @@ fn bigpi(bits) {
   return (16 * a - 4 * b) / p2(20);
 }
 fn atanr2(k, g) { var t = p2(g) / k, s = t, i = 3, sg = -1; while (t) { t = t / (k * k); s += sg * (t / i); sg = 0 - sg; i += 2; } return s; }
-fn fxsin(r) { var s = r, t = r, i, r2 = r * r / p2(FX); for (i = 2; t; i += 2) { t = 0 - sgndiv(sgndiv(t * r2, p2(FX)), i * (i + 1)); s += t; } return s; }
-fn fxcos(r) { var s = p2(FX), t = s, i, r2 = r * r / p2(FX); for (i = 1; t; i += 2) { t = 0 - sgndiv(sgndiv(t * r2, p2(FX)), i * (i + 1)); s += t; } return s; }
 fn tiny(v) { return !isint(v) && v.fe < -82; }
-fn sinq(r, q) { switch (q) { case 0: return fxsin(r); case 1: return fxcos(r); case 2: return 0 - fxsin(r); default: return 0 - fxcos(r); } }
-fn m_sin(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? v : NAN; if (v == 1 || tiny(v)) return v; r = qsin(v, 0); if (r) return r; r = reduce(v); return mkfloat(sinq(r, trigq), 0 - FX); }
-fn m_cos(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? 3 : NAN; if (v == 1) return 3; r = qsin(v, 1); if (r) return r; r = reduce(v); return mkfloat(sinq(r, (trigq + 1) % 4), 0 - FX); }
-fn m_tan(this, n, a) {
-  var v = tonumber(a[0]), r, s, c;
-  if (isspec(v)) return v == NZERO ? v : NAN;
-  if (v == 1 || tiny(v)) return v;
-  r = reduce(v); s = sinq(r, trigq); c = sinq(r, (trigq + 1) % 4);
-  if (c < 0) { c = 0 - c; s = 0 - s; }
-  return mkratio(s, c, 0);
-}
-fn fxatan(x) {
-  // x is any fixed point value
-  var neg = x < 0, inv = 0, i, x2, s, t, k = 0, o = p2(FX);
-  if (neg) x = 0 - x;
-  if (x > o) { inv = 1; x = o * o / x; }
-  while (k < 4) { x = x * o / (o + isqrt(o * o + x * x)); k++; }
-  x2 = x * x / o; s = t = x;
-  for (i = 3; t; i += 2) { t = 0 - sgndiv(t * x2, o); s += sgndiv(t, i); }
-  s = s * 16;
-  if (inv) s = fxpi() / 2 - s;
-  return neg ? 0 - s : s;
-}
-fn m_atan(this, n, a) { var v = tonumber(a[0]); if (v == NAN || v == NZERO || v == 1) return v; if (v == INF) return mkfloat(fxpi(), -1 - FX); if (v == NINF) return mkfloat(0 - fxpi(), -1 - FX); if (tiny(v)) return v; if (!isint(v)) if (v.fe > 60) return mkfloat(isneg(v) ? 0 - fxpi() : fxpi(), -1 - FX); return mkfloat(fxatan(tofx(v)), 0 - FX); }
-fn m_asin(this, n, a) { var v = tonumber(a[0]), x, o = p2(FX); if (v == NAN || v == NZERO || v == 1) return v; if (isspec(v) || iabs(tofx(v)) > o) return NAN; if (tiny(v)) return v; x = tofx(v); if (iabs(x) == o) return mkfloat(x < 0 ? 0 - fxpi() : fxpi(), -1 - FX); return mkfloat(fxatan(sgndiv(x * o, isqrt(o * o - x * x))), 0 - FX); }
-fn m_acos(this, n, a) { var v = tonumber(a[0]), x, o = p2(FX); if (v == NAN || (isspec(v) && v != NZERO)) return NAN; x = v == NZERO ? 0 : tofx(v); if (iabs(x) > o) return NAN; if (x == o) return 1; if (x == 0 - o) return mkfloat(fxpi(), 0 - FX); return mkfloat(fxpi() / 2 - fxatan(sgndiv(x * o, isqrt(o * o - x * x))), 0 - FX); }
-fn m_atan2(this, n, a) {
-  var y = tonumber(a[0]), x = tonumber(a[1]), r, sy, sx, q;
-  if (y == NAN || x == NAN) return NAN;
-  sy = isneg(y); sx = isneg(x);
-  if (y == 1 || y == NZERO) { if (sx) return mkfloat(sy ? 0 - fxpi() : fxpi(), 0 - FX); return y; }
-  if (x == 1 || x == NZERO) return mkfloat(sy ? 0 - fxpi() : fxpi(), -1 - FX);
-  if (y == INF || y == NINF) { r = x == INF ? fxpi() / 4 : x == NINF ? fxpi() * 3 / 4 : fxpi() / 2; return mkfloat(sy ? 0 - r : r, 0 - FX); }
-  if (x == INF) return sy ? NZERO : 1;
-  if (x == NINF) return mkfloat(sy ? 0 - fxpi() : fxpi(), 0 - FX);
-  // ratio |y/x| in fixed point
-  unpack(y); r = iabs(um); q = ue; unpack(x); q -= ue;
-  if (q > 200) return mkfloat(sy ? 0 - fxpi() : fxpi(), -1 - FX);
-  if (q < -200) { if (sx) return mkfloat(sy ? 0 - fxpi() : fxpi(), 0 - FX); return numdiv(y, x); }
-  r = q >= 0 ? r * p2(q + FX) / iabs(um) : r * p2(FX) / (iabs(um) * p2(0 - q));
-  if (!sx && r < p2(FX - 40)) return numdiv(y, x);
-  r = fxatan(r);
-  if (sx) r = fxpi() - r;
-  return mkfloat(sy ? 0 - r : r, 0 - FX);
-}
-fn m_sinh(this, n, a) {
-  var v = tonumber(a[0]), x, r, k, s;
-  if (isspec(v) || v == 1 || tiny(v)) return v;
-  x = tofx(v); s = x < 0; x = iabs(x);
-  if (x > 711 * p2(FX)) return s ? NINF : INF;
-  if (x < p2(FX - 10)) return mkfloat(fxsinh(s ? 0 - x : x), 0 - FX);
-  r = fxexp(x); k = expk;
-  r = r * p2(k) - p2(2 * FX) / r / p2(k);
-  return mkfloat(s ? 0 - r : r, -1 - FX);
-}
-fn fxsinh(r) { var s = r, t = r, i, r2 = r * r / p2(FX); for (i = 2; t; i += 2) { t = sgndiv(sgndiv(t * r2, p2(FX)), i * (i + 1)); s += t; } return s; }
-fn m_cosh(this, n, a) {
-  var v = tonumber(a[0]), x, r;
-  if (v == NZERO || v == 1) return 3;
-  if (isspec(v)) return v == NAN ? NAN : INF;
-  x = iabs(tofx(v));
-  if (x > 711 * p2(FX)) return INF;
-  r = fxexp(x);
-  return mkfloat(r * p2(expk) + p2(2 * FX) / r / p2(expk), -1 - FX);
-}
-fn m_tanh(this, n, a) {
-  var v = tonumber(a[0]), x, r, s, t;
-  if (v == INF) return 3;
-  if (v == NINF) return -1;
-  if (isspec(v) || v == 1 || tiny(v)) return v;
-  x = tofx(v); s = x < 0; x = iabs(x);
-  if (x > 30 * p2(FX)) return s ? -1 : 3;
-  if (x < p2(FX - 10)) { r = fxsinh(x); t = isqrt(p2(2 * FX) + r * r); }
-  else { r = fxexp(x) * p2(expk); t = p2(2 * FX) / r; x = r; r = x - t; t = x + t; }
-  return mkratio(s ? 0 - r : r, t, 0);
-}
-fn m_asinh(this, n, a) {
-  var v = tonumber(a[0]), x, s, o = p2(FX);
-  if (isspec(v) || v == 1 || tiny(v)) return v;
-  x = tofx(v); s = x < 0; x = iabs(x);
-  if (x < p2(FX - 10)) { x = fxatanh(x * o / isqrt(o * o + x * x)); } else x = fxlog(x + isqrt(x * x + o * o), 0 - FX);
-  return mkfloat(s ? 0 - x : x, 0 - FX);
-}
-fn m_acosh(this, n, a) { var v = tonumber(a[0]), x, o = p2(FX); if (v == NAN || v == INF) return v; if (numcmp(v, 3) < 0) return NAN; if (v == 3) return 1; x = tofx(v); return mkfloat(fxlog(x + isqrt(x * x - o * o), 0 - FX), 0 - FX); }
-fn fxatanh(x) { var o = p2(FX), t = x, s = x, i, x2 = x * x / o; for (i = 3; t; i += 2) { t = t * x2 / o; s += t / i; } return s; }
-fn m_atanh(this, n, a) {
-  var v = tonumber(a[0]), x, s, o = p2(FX);
-  if (v == NAN || v == NZERO || v == 1) return v;
-  if (v == 3) return INF;
-  if (v == -1) return NINF;
-  if (numcmp(v, 3) > 0 || numcmp(v, -1) < 0) return NAN;
-  if (tiny(v)) return v;
-  x = tofx(v); s = x < 0; x = iabs(x);
-  x = x < p2(FX - 6) ? fxatanh(x) : (fxlog(o + x, 0 - FX) - fxlog(o - x, 0 - FX)) / 2;
-  return mkfloat(s ? 0 - x : x, 0 - FX);
-}
 fn m_sqrt(this, n, a) { return numsqrt(tonumber(a[0])); }
-fn icbrt(n) { var x = p2(bitlen(n) / 3 + 1), y; while (1) { y = (2 * x + n / (x * x)) / 3; if (y >= x) return x; x = y; } }
-fn m_cbrt(this, n, a) {
-  var v = tonumber(a[0]), m, e, s, k, r;
-  if (isspec(v) || v == 1) return v;
-  unpack(v); m = um; e = ue; s = m < 0; m = iabs(m);
-  k = 180 - bitlen(m);
-  while (iabs(e - k) % 3) k++;
-  m = m * p2(k); r = icbrt(m);
-  r = r * 2 + (r * r * r != m);
-  return mkfloat(s ? 0 - r : r, (e - k) / 3 - 1);
-}
 fn numpow(a, b) {
   var s = 0, r, k;
   if (b == NAN) return NAN;
@@ -533,18 +326,6 @@ fn m_min(this, n, a) {
   var r = INF, i, v, bad = 0;
   for (i = 0; i < n; i++) { v = tonumber(a[i]); if (v == NAN) bad = 1; else if (numcmp(v, r) < 0 || (v == NZERO && r == 1)) r = v; }
   return bad ? NAN : r;
-}
-fn m_hypot(this, n, a) {
-  var i, l = list(), inf = 0, nan = 0, v, e = 0, s = 0, k;
-  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (v == INF || v == NINF) inf = 1; else if (v == NAN) nan = 1; push(l, v); }
-  if (inf) return INF;
-  if (nan) return NAN;
-  for (i = 0; i < n; i++) { unpack(at(l, i)); if (ue < e) e = ue; }
-  for (i = 0; i < n; i++) { unpack(at(l, i)); if (um) { k = um * p2(ue - e); s += k * k; } }
-  if (s == 0) return 1;
-  k = 120 - bitlen(s); if (k < 0) k = 0; k = (k + 1) / 2;
-  s = s * p2(2 * k); v = isqrt(s);
-  return mkfloat(v * 2 + (v * v != s), e - k - 1);
 }
 fn m_imul(this, n, a) { var x = toint32(tonumber(a[0])), y = toint32(tonumber(a[1])); return mkint(toint32m(x * y)); }
 fn toint32m(v) { v = fmodi(v, 4294967296); return v >= 2147483648 ? v - 4294967296 : v; }

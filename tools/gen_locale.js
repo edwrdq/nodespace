@@ -35,6 +35,7 @@ for (const r of regions) {
   const k = r.toLowerCase(); for (const [p, f] of [['c', cals], ['w', week]]) if (r === '001' || f(r) !== f('001')) put(p + k, f(r));
   const z = L('und-' + r).getTimeZones(); if (z && z.length) put('z' + k, z.join(' '));
 }
+for (const r of Intl.supportedValuesOf ? [...new Set(xml('supplemental/supplementalData.xml').matchAll(/<hours preferred="\w"[^>]*regions="([^"]*)"/g).flatMap(m => m[1].split(/\s+/)))] : []) if (/^[A-Z]{2}$/.test(r)) try { put('h' + lc(r), new Intl.Locale('und-' + r).getHourCycles()[0]); } catch {}
 for (const m of xml('supplemental/supplementalData.xml').matchAll(/<hours preferred="(\w)"[^>]*regions="([^"]*)"/g)) for (const x of m[2].split(/\s+/)) if (x) put('h' + lc(x), { H: 'h23', h: 'h12', K: 'h11', k: 'h24' }[m[1]]);
 // supported locales
 const langs = require('./gen_intl.js').LANGS;

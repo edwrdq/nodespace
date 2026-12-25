@@ -147,8 +147,6 @@ fn arrpush(o, v) { arrput(o, o.d1, v); }
 // [value, get, set, flags, present] ; value/get/set are 0 when absent, present is a mask of W, E, C
 fields 2 { dval, dget, dset, dflags, dmask }
 fn newdesc(v, fl) { var d = alloc(T_VEC, 8); d.dval = v; d.dflags = fl; d.dmask = 7; return d; }
-fn strkeyindex(k) { return isint(k) ? intval(k) : -1; }
-
 // Own property as a descriptor, or 0.
 fn getown(o, k) {
   var t = ty(o), p, d, i, v;
@@ -472,7 +470,6 @@ hot fn put(o, k, v) {
   // o[k] = v, throwing on failure
   if (!setprop(isobj(o) ? o : protoof(o), k, v, o)) cantset(o, k);
 }
-fn objtag(o) { if (isobj(o)) return concat(ty(o) == T_ARRAY ? "[object Array]" : "#<Object>", ""); return tostring(o); }
 fn delete(o, k) {
   var t = ty(o), i, p, d;
   if (t == T_PROXY) return proxydelete(o, k);

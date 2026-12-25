@@ -65,7 +65,9 @@ exports.dates = (t, cal, names) => {
 const T5 = Date.UTC(2021, 8, 5, 5, 4, 7);
 exports.times = (t, names) => {
   // for the 12-hour and the 24-hour clock: hour in one and two digits, alone, with minutes, with seconds; the same with a flexible day period
-  const out = [], p = (o, d) => exports.pattern(t, parts(t, o, d || T5).map(x => o.dayPeriod && x.type === 'dayPeriod' ? { ...x, flex: 1 } : x), names, 'short');
+  const out = [], period = (o, h) => val(parts(t, o, Date.UTC(2021, 8, 5, h, 4, 7)), 'dayPeriod');
+  // some locales use the flexible day periods (in the evening) of their own accord
+  const p = (o, d) => { const flex = o.dayPeriod || period(o, 13) !== period(o, 20); return exports.pattern(t, parts(t, o, d || T5).map(x => flex && x.type === 'dayPeriod' ? { ...x, flex: 1 } : x), names, 'short'); };
   for (const hc of ['h12', 'h23']) for (const b of [undefined, 'short']) for (const hour of ['numeric', '2-digit']) for (const r of [{}, { minute: '2-digit' }, { minute: '2-digit', second: '2-digit' }]) { const o = { hourCycle: hc, hour, ...r }; if (b) o.dayPeriod = b; out.push(p(o)); }
   out.push(p({ minute: '2-digit', second: '2-digit' }), p({ minute: 'numeric' }), p({ second: 'numeric' }));
   // where the zone goes, for a time and for a date; then what joins a date and a time, by the form of the month and by style
@@ -76,6 +78,15 @@ exports.times = (t, names) => {
   for (const d of ['full', 'long', 'medium', 'short']) out.push(swap(p({ dateStyle: d, timeStyle: 'short' }), p({ dateStyle: d }), p({ timeStyle: 'short' })));
   // time styles for both clocks
   for (const hc of ['h12', 'h23']) for (const s of ['full', 'long', 'medium', 'short']) out.push(p({ timeStyle: s, hourCycle: hc }));
+  // the width of the hour depends on how minutes and seconds were asked for, and on the zone: hour in one digit, for both clocks
+  const n = 'numeric', w = '2-digit';
+  for (const hc of ['h12', 'h23']) {
+    const forms = [{ minute: n }, { minute: n, second: n }, { minute: n, second: w }, { minute: w, second: n }, { minute: w, second: w }, { minute: w }, {}];
+    for (const hour of [n, w]) {
+      for (const r of forms.slice(0, 4)) out.push(p({ hourCycle: hc, hour, ...r }));
+      for (const timeZoneName of ['short', 'shortOffset', 'shortGeneric']) for (const r of forms) out.push(p({ hourCycle: hc, hour, ...r, timeZoneName }));
+    }
+  }
   if (out.some(x => x.includes('?'))) console.error('time pattern', t, out.map((x, i) => x.includes('?') ? i + x : '').join(' '));
   return out.map(x => x.replace(/\u202f/g, '\u202f')).join('|');
 };
@@ -92,11 +103,13 @@ exports.zones = t => {
   const g = z('Asia/Dubai', 'shortOffset').match(/^(.*?)([+\u2212\-\u200e]+)4(.*)$/) || ['', 'GMT', '+', ''];
   // the separators of ranges within a month and within a day
   const mid = (o, d) => { const q = new Intl.DateTimeFormat(t, { timeZone: 'UTC', ...o }).formatRangeToParts(SAMPLE, SAMPLE + d), i = q.findIndex(x => x.source === 'endRange'); return i > 0 && q[i - 1].type === 'literal' ? q[i - 1].value.replace(/^\./, '') : sep; };
-  return [z('UTC', 'short'), z('UTC', 'long'), g[1], g[3], sep, mid({ year: 'numeric', month: 'long', day: 'numeric' }, 864e5 * 3), mid({ hour: 'numeric', minute: '2-digit' }, 36e5)].join('|');
+  // sign and end of offsets: plus and minus in the short form, then in the long form
+  const off = ['shortOffset', 'longOffset'].flatMap(n => ['Asia/Dubai', 'Asia/Dubai', 'America/Bogota', 'America/Bogota'].map((tz, i) => (z(tz, n).match(/^.*?([+\u2212\-\u200e]+)0?[45](?::00)?(.*)$/) || ['', i < 2 ? '+' : '-', ''])[1 + i % 2]));
+  return [z('UTC', 'short'), z('UTC', 'long'), g[1], g[3], sep, mid({ year: 'numeric', month: 'long', day: 'numeric' }, 864e5 * 3), mid({ hour: 'numeric', minute: '2-digit' }, 36e5), ...off].join('|');
 };
 // Zones that share all their names form a group, named after its first zone. A text that is only an offset is left out.
 const zval = (t, z, n, d) => { const v = val(new Intl.DateTimeFormat(t, { timeZone: z, timeZoneName: n }).formatToParts(d), 'timeZoneName'); return /GMT[+\u2212-]|[+\u2212-]\u200e?\d|\d:\d/.test(v) ? '' : v; };
-const JAN = Date.UTC(2021, 0, 5), JUL = Date.UTC(2021, 6, 5), znames = (t, z) => ['short', 'long'].flatMap(n => [zval(t, z, n, JAN), zval(t, z, n, JUL)]);
+const JAN = Date.UTC(2024, 0, 5), JUL = Date.UTC(2024, 6, 5), znames = (t, z) => ['short', 'long'].flatMap(n => [zval(t, z, n, JAN), zval(t, z, n, JUL)]);
 let zgroups; const groupsOf = () => { if (!zgroups) { const m = new Map(); for (const z of Intl.supportedValuesOf('timeZone')) if (z !== 'UTC') { const k = ['en', 'de', 'fr', 'ja', 'zh', 'es', 'pt', 'ko', 'ar', 'ru'].map(l => znames(l, z).join('|')).join('/'); if (/[^|/]/.test(k)) m.set(k, [...m.get(k) || [], z]); } zgroups = [...m.values()]; } return zgroups; };
 // [zone, first zone of its group] for the other zones, under the names of the time zone database too
 exports.zoneGroups = () => { const main = new Map(), known = new Set(Intl.supportedValuesOf('timeZone')), r = []; for (const [, to, from] of fs.readFileSync('/usr/share/zoneinfo/tzdata.zi', 'utf8').matchAll(/^L (\S+) (\S+)$/gm)) if (known.has(from) && !known.has(to)) main.set(from, to); for (const g of groupsOf()) for (const z of g) { if (z !== g[0]) r.push([z, g[0]]); if (main.has(z)) r.push([main.get(z), g[0]]); } return r; };

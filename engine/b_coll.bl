@@ -200,7 +200,6 @@ fn fr_register(this, n, a) {
   return UNDEF;
 }
 fn fr_unregister(this, n, a) { var l, i, r = FALSE; needty(this, T_FINREG, "FinalizationRegistry.prototype.unregister"); if (!canweak(a[0])) typeerr("Invalid unregisterToken"); l = this.d1; for (i = 0; i < l.llen; i++) if (at(l, i) == a[0]) { l.lvec[i + 2] = 0; r = TRUE; } return r; }
-fn fr_cleanup(this, n, a) { needty(this, T_FINREG, "FinalizationRegistry.prototype.cleanupSome"); if (a[0] != UNDEF) callcheck(a[0]); return UNDEF; }
 fn initcoll() {
   var p, c, f;
   p = MapProto = newplain(); c = mkctor("Map", &map_ctor, 0, p); MapCtor = c; defspecies(c); def(c, "groupBy", &map_groupby, 2);

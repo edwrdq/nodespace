@@ -17,7 +17,7 @@ TOK = re.compile(r'''
  |(?P<id>[A-Za-z_$][A-Za-z0-9_$]*)
  |(?P<chr>'(?:\\x[0-9a-fA-F]{2}|\\.|[^\\'])')
  |(?P<str>"(?:\\.|[^\\"])*")
- |(?P<op><=|>=|==|!=|&&|\|\||\+=|-=|\*=|/=|%=|\+\+|--|[-+*/%<>=!&?:;,.(){}\[\]])
+ |(?P<op>[-+*/]\.(?![0-9])|<=|>=|==|!=|&&|\|\||\+=|-=|\*=|/=|%=|\+\+|--|[-+*/%<>=!&?:;,.(){}\[\]])
 ''', re.X | re.S)
 ESC = {'n': 10, 't': 9, 'r': 13, '0': 0, 'b': 8, 'f': 12, 'v': 11, '\\': 92, "'": 39, '"': 34}
 KEYWORDS = {'const', 'data', 'enum', 'fields', 'var', 'array', 'macro', 'fn', 'hot', 'if', 'else', 'while', 'for', 'do', 'break',
@@ -42,7 +42,8 @@ def lex(src, fname):
     out.append(('eof', '', (fname, line)))
     return out
 
-PREC = {'||': 1, '&&': 2, '==': 3, '!=': 3, '<': 4, '>': 4, '<=': 4, '>=': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6}
+FLOAT = {'+.': 'numadd', '-.': 'numsub', '*.': 'nummul', '/.': 'numdiv'}     # arithmetic on JavaScript numbers
+PREC = {'+.': 5, '-.': 5, '*.': 6, '/.': 6, '||': 1, '&&': 2, '==': 3, '!=': 3, '<': 4, '>': 4, '<=': 4, '>=': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6}
 BUILTIN = {'putc': 1, 'putn': 1, 'readc': 0, 'readn': 0, 'halt': 0}
 
 class Fn:
@@ -219,12 +220,12 @@ class Parser:
     def binary(s, lv):
         a = s.unary()
         while True:
-            k, op, _ = s.t[s.i]
+            k, op, pos = s.t[s.i]
             p = PREC.get(op, 0) if k == 'op' else 0
             if p < lv: return a
             s.i += 1
             b = s.binary(p + 1)
-            a = ('and' if op == '&&' else 'or', a, b) if p < 3 else ('bin', op, a, b)
+            a = ('call', FLOAT[op], [a, b], pos) if op in FLOAT else ('and' if op == '&&' else 'or', a, b) if p < 3 else ('bin', op, a, b)
     def unary(s):
         if s.eat('!'): return ('not', s.unary())
         if s.eat('-'):

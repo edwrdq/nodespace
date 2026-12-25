@@ -23,8 +23,6 @@ fn speciesctor(o, dflt) {
   if (!isctor(c)) typeerr("object.constructor[Symbol.species] is not a constructor");
   return c;
 }
-fn setlen(o, n) { if (ty(o) == T_ARRAY) if (o.oflags % 2 == 0 && !o.d2) { setarrlen2(o, n); return 0; } put(o, "length", mknum(n)); }
-fn setarrlen2(o, n) { if (n > 4294967295) rangeerr("Invalid array length"); if (!setarrlen(o, n)) typeerr("Cannot delete property of array"); }
 fn delthrow(o, k) { if (!delete(o, k)) cantdelete(o, k); }
 // an array whose elements can be moved directly: dense, extensible, no holes in from..to
 fn densearr(o, n) {

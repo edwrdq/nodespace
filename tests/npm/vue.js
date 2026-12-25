@@ -1,0 +1,4 @@
+// shims
+const V = require('vue/dist/vue.cjs.prod.js'), { renderToString } = require('@vue/server-renderer/dist/server-renderer.cjs.prod.js'), C = require('@vue/compiler-dom/dist/compiler-dom.cjs.prod.js'), p = x => console.log(typeof x === 'string' ? x : JSON.stringify(x));
+const s = V.reactive({ n: 1, l: [1, 2] }), d = V.computed(() => s.n * 2 + s.l.length); V.watchEffect(() => p('eff ' + d.value)); s.n = 5; s.l.push(3); V.watch(() => s.n, (a, b) => p(['w', a, b])); s.n++; const r = V.toRefs(s); r.n.value = 9; p(d.value); p([V.isReactive(s.l), V.isRef(r.n), V.unref(r.n)]);
+p(C.compile('<div :class="{a: x}" @click="go($event)"><p v-for="(i, k) in l" :key="k">{{ i | f }}</p><span v-if="a">1</span><b v-else>2</b><slot name="q" v-bind="z"/></div>', { mode: 'function', prefixIdentifiers: false }).code);

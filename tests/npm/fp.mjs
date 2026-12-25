@@ -1,0 +1,7 @@
+// shims
+import * as O from 'fp-ts/Option'; import * as E from 'fp-ts/Either'; import { pipe, flow } from 'fp-ts/function'; import * as A from 'fp-ts/Array'; import * as t from 'io-ts'; import { PathReporter } from 'io-ts/PathReporter'; import { createMachine, createActor, assign } from 'xstate'; import { match, P } from 'ts-pattern'; import { ok, err, ResultAsync } from 'neverthrow';
+const p = x => console.log(typeof x === 'string' ? x : JSON.stringify(x));
+p(pipe([1, 2, 3], A.map(x => x * 2), A.findFirst(x => x > 3), O.map(x => x + 1), O.getOrElse(() => 0))); p(pipe(E.tryCatch(() => JSON.parse('{'), e => e.message), E.fold(l => 'L ' + l, r => 'R')));
+const U = t.type({ a: t.number, b: t.array(t.string) }); p(PathReporter.report(U.decode({ a: 'x', b: [1, 'y'] }))); p(U.is({ a: 1, b: [] }));
+const m = createMachine({ id: 'x', initial: 'off', context: { n: 0 }, states: { off: { on: { T: { target: 'on', actions: assign({ n: ({ context }) => context.n + 1 }) } } }, on: { on: { T: 'off' }, after: { 20: 'off' } } } }), a = createActor(m); a.subscribe(s => p([s.value, s.context])); a.start(); a.send({ type: 'T' }); a.send({ type: 'T' }); a.send({ type: 'T' });
+p([1, 'a', { k: [1, 2] }, null].map(v => match(v).with(P.number, n => 'num' + n).with({ k: [P._, P.select()] }, x => 'k' + x).with(P.string, s => 's').otherwise(() => '?'))); p(ok(1).map(x => x + 1).andThen(x => x > 5 ? ok(x) : err('small')).mapErr(e => e + '!')); p(await ResultAsync.fromPromise(Promise.reject(1), e => 'E' + e));

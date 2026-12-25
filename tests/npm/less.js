@@ -1,0 +1,4 @@
+// shims
+globalThis.location = { href: 'http://x/', protocol: 'http:', hostname: 'x', port: '80', pathname: '/', hash: '' }; const el = { appendChild() {}, setAttribute() {}, removeChild() {} }; globalThis.document = { getElementsByTagName: () => [], currentScript: null, createElement: () => el, createTextNode: () => el, head: el, getElementById: () => null }; window.less = { logLevel: 0 };
+const less = require('./node_modules/less/dist/less.cjs');
+less.render('@a: 10px; .m(@x; @y: 2) when (@x > 1) { width: @x * @y } .b { .m(5px); &:extend(.c); color: darken(#ff0000, 10%); .d & { height: ~"calc(1px + @{a})" } @media print { x: y } } .c { top: if((@a > 5px), 1, 2) } @plugin-x: 1; .loop(@i) when (@i > 0) { .w-@{i} { width: (@i * 100% / 3) } .loop(@i - 1) } .loop(3);', { math: 0 }).then(r => console.log(r.css), e => console.log('ERR', e.message));

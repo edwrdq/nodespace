@@ -64,6 +64,13 @@ fn timepat(x, f) {
   if (h) {
     i = h == 2 ? 3 : 0; if (m) i++; if (s) i = (h == 2 ? 3 : 0) + 2;
     if (x.dxhc >= HC_23) i += 12; else if (p) i += 6;
+    if (f[DF_WEEKDAY] && !f[DF_YEAR] && !f[DF_MONTH] && !f[DF_DAY] && h == 1 && m && !f[DF_ZONE]) { m = 1; if (s) s = 1; }
+    if (!p && (m || f[DF_ZONE]) && (f[DF_ZONE] || m == 1 || s == 1)) {
+      // the width of the hour depends on the rest
+      i = !m ? 6 : !s ? m == 1 ? 0 : 5 : m == 1 ? s == 1 ? 1 : 2 : s == 1 ? 3 : 4;
+      if (f[DF_ZONE]) i += 4 + (f[DF_ZONE] - 1) / 2 * 7;
+      i += (x.dxhc >= HC_23 ? 96 : 46) + (h == 2 ? 25 : 0);
+    }
     r = tpat(x, i);
   } else if (m && s) r = tpat(x, 24); else if (m) r = tpat(x, 25); else if (s) r = tpat(x, 26); else r = "";
   if (!h && p) r = "\x01b";
@@ -85,7 +92,7 @@ fn fillpat(p, a, b) {
 fn joinpat(x, d, t, g) { return !flat(d).slen ? t : !flat(t).slen ? d : fillpat(tpat(x, g), d, t); }
 fn fieldspat(x, f) {
   var d = datepat(x, f), t = timepat(x, f), m = f[DF_MONTH], g;
-  if (f[DF_ZONE]) { if (flat(t).slen) t = fillpat(tpat(x, 27), t, 0); else if (flat(d).slen) d = fillpat(tpat(x, 28), d, 0); else t = "\x01z"; }
+  if (f[DF_ZONE] && !hasfield(t, 'z')) { if (flat(t).slen) t = fillpat(tpat(x, 27), t, 0); else if (flat(d).slen) d = fillpat(tpat(x, 28), d, 0); else t = "\x01z"; }
   g = m == 4 ? f[DF_WEEKDAY] ? 29 : 30 : m == 3 ? 31 : !m && !f[DF_DAY] && !f[DF_YEAR] && f[DF_WEEKDAY] ? 33 : 32;
   return joinpat(x, d, t, g);
 }
@@ -233,11 +240,13 @@ fn two(x, n) { var b = list(); pad(b, n, 2); return nudigits(x.dxnf, bufstr(b));
 fn dnumtext(x, n) { return n < 0 ? concat("-", dnumtext(x, 0 - n)) : nudigits(x.dxnf, flat(inttostr(n, 10))); }
 fn offtext(x, off, long, utc) {
   // GMT+5:30, or with two digits everywhere in the long form
-  var b = list(), a = iabs(off) / 1000000000, h = a / 3600, m = a / 60 % 60, s = a % 60, z = dget(x, "Gz");
+  var b = list(), a = iabs(off) / 1000000000, h = a / 3600, m = a / 60 % 60, s = a % 60, z = dget(x, "Gz"), i;
   bufs(b, nthword(z, 2));
-  if (!a && !utc) return bufstr(b);
-  push(b, off < 0 ? '-' : '+'); if (long) pad(b, h, 2); else bufs(b, inttostr(h, 10));
+
+  i = 7 + (long ? 4 : 0) + (off < 0 ? 2 : 0);
+  bufs(b, nthword(z, i)); if (long) pad(b, h, 2); else bufs(b, inttostr(h, 10));
   if (m || long || s) { push(b, ':'); pad(b, m, 2); } if (s) { push(b, ':'); pad(b, s, 2); }
+  bufs(b, nthword(z, i + 1));
   return nudigits_(x, bufstr(b));
 }
 fn nudigits_(x, s) {
@@ -251,16 +260,19 @@ fn zonegroup(x, name) {
   // the names of a zone; zones that share theirs are stored under one of them
   var g;
   name = lowercase(flat(name)); g = chunkget(langtab(0), concat("Gy", name));
-  return chunkget(x.dxlang, concat("Gx", g ? g : name));
+  g = concat("Gx", g ? g : name); name = dget(x, concat(g, " "));      // a region may have its own
+  return name ? name : chunkget(x.dxlang, g);
 }
 fn zonetext(x, m) {
   var st = x.dxts ? x.dxts == 1 ? 2 : 1 : x.dxf[DF_ZONE], z = x.dxzone, r = 0, i, j, u, utc = streq(z.zid, "UTC") || (z.zidx && zoneprimary(z.zidx) == -1);
   if (utc && st < 3) return nthword(dget(x, "Gz"), st - 1);
-  if (st != 3 && st != 4 && z.zidx) {
+  if (st != 3 && st != 4 && !z.zidx && m.mtoff == 0 && m.mtms >= 0) {      // the offset +00:00
+    r = nthword(zonegroup(x, "Africa/Abidjan"), st > 4 ? st - 1 : (st - 1) * 2); if (r.slen) return r;
+  } else if (st != 3 && st != 4 && z.zidx && (m.mtms >= 0 || (streq(z.zid, "Europe/London") && m.mtoff && m.mtoff != zoneoff(z.zidx, 1704412800) * 1000000000))) {
     r = zonegroup(x, z.zid);
     if (!r) { i = zoneprimary(z.zidx); if (i > 0) r = zonegroup(x, zonename(i)); }
     if (r) {
-      j = zoneoff(z.zidx, 1609804800) * 1000000000; u = zoneoff(z.zidx, 1625443200) * 1000000000;
+      j = zoneoff(z.zidx, 1704412800) * 1000000000; u = zoneoff(z.zidx, 1720137600) * 1000000000;
       if (m.mtoff == j || m.mtoff == u) { r = nthword(r, st > 4 ? st - 1 : (st - 1) * 2 + (m.mtoff != j)); if (r.slen) return r; }
     }
   }
@@ -466,7 +478,7 @@ fn dt_resolved(this, n, a) {
     if (f[DF_YEAR]) createdata(o, "year", hasfield(p, 'Y') ? "2-digit" : "numeric");
     if (f[DF_MONTH]) createdata(o, "month", hasfield(p, 'n') ? "numeric" : hasfield(p, 'N') ? "2-digit" : hasfield(p, 'a') || hasfield(p, 'A') ? "short" : hasfield(p, 'w') || hasfield(p, 'W') ? "long" : "narrow");
     if (f[DF_DAY]) createdata(o, "day", hasfield(p, 'D') ? "2-digit" : "numeric");
-    if (f[DF_PERIOD]) createdata(o, "dayPeriod", nthword("short|long|narrow", f[DF_PERIOD] - 3));
+    if (f[DF_PERIOD] && (hasfield(p, 'b') || x.dxhc < HC_23)) createdata(o, "dayPeriod", nthword("short|long|narrow", f[DF_PERIOD] - 3));
     if (f[DF_HOUR]) createdata(o, "hour", hasfield(p, 'H') ? "2-digit" : "numeric");
     if (f[DF_MINUTE]) createdata(o, "minute", hasfield(p, 'M') ? "2-digit" : "numeric");
     if (f[DF_SECOND]) createdata(o, "second", hasfield(p, 'S') ? "2-digit" : "numeric");

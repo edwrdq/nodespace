@@ -360,7 +360,6 @@ fn b_ctor(this, n, a) { var v = mkbool(truthy(a[0])), o; if (NT == UNDEF) return
 fn thisbool(v) { if (ty0(v) == T_BOOL) return v; if (ty0(v) == T_BOOLO) return v.d0; wrongthis("Boolean"); }
 fn bp_tostring(this, n, a) { return tostring(thisbool(this)); }
 fn bp_valueof(this, n, a) { return thisbool(this); }
-fn wellknown(c, name) { var s = newsym(concat("Symbol.", name), 0); addprop(c, name, s, 0); return s; }
 fn initsymbol() {
   var p = SymbolProto, c = mkctor("Symbol", &s_ctor, 0, p), i, k;
   SymbolCtor = c;

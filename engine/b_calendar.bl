@@ -43,7 +43,6 @@ fn hebmonth(y, m) {
   }
   return s;
 }
-fn persleap(y) { return perstart(y + 1) - perstart(y) == 366; }
 fn perstart(y) {
   var d = 226895 - 719163 + 365 * (y - 1) + fdiv(8 * y + 21, 33);
   if (y > 1500 && y < 3000) if (perscorr(y)) d -= 1;

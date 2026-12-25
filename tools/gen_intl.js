@@ -100,6 +100,7 @@ function build() { for (const l of LANGS) {
       if (t === l) for (const c of D.CALS[l] || []) { const n = D.names(t, c); n.forEach((v, i) => { if (i > 5 && i < 12) return; const r = n.findIndex(x => x === v); put('Gn' + String.fromCharCode(97 + i) + c + ' ', t, r < i ? '=' + String.fromCharCode(97 + r) : v); }); for (const [k, v] of D.dates(t, c, n)) put('Gd' + k + c + ' ', t, v); }
     }
     for (const [z, v] of D.zoneNames(l)) if (/[^|]/.test(v)) E[l].set('Gx' + z.toLowerCase(), v);
+    for (const t of own) if (t !== l) for (const [z, v] of D.zoneNames(t)) if (v !== (E[l].get('Gx' + z.toLowerCase()) || '|||||')) put('Gx' + z.toLowerCase() + ' ', t, v);
     if (l === 'en') for (const [z, v] of D.zoneGroups()) E[l].set('Gy' + z.toLowerCase(), v.toLowerCase());
     for (const t of locs[l]) if (!own.includes(t)) { const x = D.sample(t), i = samples.indexOf(x), p = own.includes(parent(t)) ? own.indexOf(parent(t)) : 0; let best = i; if (i < 0) { const w = x.split('/'); let top = -1; samples.forEach((q, j) => { const n = q.split('/').filter((y, k) => y === w[k]).length; if (n > top) { top = n; best = j; } }); } if (best !== p) E[l].set('Ga' + t.toLowerCase(), own[best].toLowerCase()); }
   });
