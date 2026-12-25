@@ -65,7 +65,9 @@ fn growprops(o) {
 }
 hot fn hashadd(h, e, k, v) { var i = keyhash(k) % e; while (h[i + 2]) { i++; if (i == e) i = 0; } h[i + 2] = v; }
 // add a property that does not exist yet
+var protoindexed;   // set once Array.prototype or Object.prototype may have indexed properties
 hot fn addprop(o, k, v, fl) {
+  if (k % 2) if (o == ObjectProto || o == ArrayProto) protoindexed = 1;
   var p, n = o.np;
   p = o.props;
   if (!p) { growprops(o); p = o.props; }
@@ -116,6 +118,7 @@ hot fn growelems(o, i) {
 }
 // own indexed element, ignoring attributes; o is an array or arguments object with d0 != 0
 hot fn arrput(o, i, v) {
+  if (o == ArrayProto) protoindexed = 1;
   if (i >= acap(o.d0)) if (!growelems(o, i)) { slowarray(o); addprop(o, mkint(i), v, 7); if (ty(o) == T_ARRAY) if (i >= o.d1) o.d1 = i + 1; return 0; }
   o.d0[i + 2] = v;
   if (i >= o.d1) if (ty(o) == T_ARRAY) o.d1 = i + 1;
@@ -369,6 +372,7 @@ fn setproto(o, p) {
   if (o.oflags % 2 || o == ObjectProto || ty(o) == T_MODNS) return 0;
   for (q = p; q; q = q.proto) { if (q == o) return 0; if (ty(q) == T_PROXY) break; }
   o.proto = p;
+  if (o == ArrayProto) protoindexed = 1;
   return 1;
 }
 

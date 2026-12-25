@@ -15,9 +15,10 @@ enum {
   OP_MKCLASS, OP_DEFCM, OP_DEFFIELD, OP_RUNSTATIC, OP_NEWPRIV,
   OP_ITERINIT, OP_ITERNEXT, OP_ITERSTEP, OP_ITERREST, OP_ITERCLOSE, OP_ITERCLOSET, OP_AITERINIT, OP_AITERCALL, OP_AITERCHK, OP_AITERRET, OP_AITERRETT, OP_CHKOBJ, OP_FORIN, OP_FORINNEXT,
   OP_ARGS, OP_MARGS, OP_REST, OP_GENSTART, OP_ASYNCSTART, OP_YIELD, OP_AWAIT, OP_RESUME, OP_YSCALL, OP_YSCHK, OP_YIELDRAW, OP_PUSHMODE, OP_YSINIT,
-  OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP
+  OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP,
+  OP_GETLOC2, OP_GETLOCK, OP_SETLOCP
 }
-fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived }
+fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar }
 fields 2 { cspar, csfs, csnames, csdyn, csvar, csswitch }
 fields 2 { vislot, viboxed, vikind, vifs, viname }
 // extra fields describing direct eval context live on the scope chain
@@ -29,15 +30,36 @@ fields 2 { ctpar, ctkind, ctlabels, ctbreak, ctcont, ctslot, ctexits, ctasync, c
 var fs;            // function being compiled
 
 // ---- emitting ----
-hot fn e0(op, d) { push(fs.fscode, op); fs.fsd += d; }
-hot fn e1(op, a, d) { push(fs.fscode, op); push(fs.fscode, a); fs.fsd += d; }
-hot fn e2(op, a, b, d) { push(fs.fscode, op); push(fs.fscode, a); push(fs.fscode, b); fs.fsd += d; }
+// Common neighbours are joined into one instruction, unless a label lies between them (fsbar).
+// fslast is the position of the last GETLOC or SETLOC.
+macro joins(c, n) = c.llen == fs.fslast + n && fs.fsbar != c.llen;
+hot fn e0(op, d) {
+  var c = fs.fscode;
+  fs.fsd += d;
+  if (op == OP_POP) if (joins(c, 3)) if (c.lvec[fs.fslast + 2] == OP_SETLOC) { c.lvec[fs.fslast + 2] = OP_SETLOCP; fs.fslast = -9; return 0; }
+  push(c, op);
+}
+hot fn e1(op, a, d) {
+  var c = fs.fscode;
+  fs.fsd += d;
+  if (op == OP_CONST) if (joins(c, 3)) if (c.lvec[fs.fslast + 2] == OP_GETLOC) { c.lvec[fs.fslast + 2] = OP_GETLOCK; push(c, a); fs.fslast = -9; return 0; }
+  push(c, op); push(c, a);
+}
+hot fn e2(op, a, b, d) {
+  var c = fs.fscode;
+  fs.fsd += d;
+  if (op == OP_GETLOC) {
+    if (joins(c, 3)) if (c.lvec[fs.fslast + 2] == OP_GETLOC) { c.lvec[fs.fslast + 2] = OP_GETLOC2; push(c, a); push(c, b); fs.fslast = -9; return 0; }
+    fs.fslast = c.llen;
+  } else if (op == OP_SETLOC) fs.fslast = c.llen;
+  push(c, op); push(c, a); push(c, b);
+}
 fn e3(op, a, b, c, d) { e2(op, a, b, d); push(fs.fscode, c); }
 fn newlab() { push(fs.fslab, 0 - 1); return fs.fslab.llen - 1; }
-fn setlab(l) { fs.fslab.lvec[l + 2] = fs.fscode.llen; }
+fn setlab(l) { fs.fsbar = fs.fscode.llen; fs.fslab.lvec[l + 2] = fs.fscode.llen; }
 fn fixhere(l) { push(fs.fsfix, fs.fscode.llen); push(fs.fsfix, l); push(fs.fscode, 0); }
 fn ej(op, l, d) { push(fs.fscode, op); fixhere(l); fs.fsd += d; }
-fn here() { return fs.fscode.llen; }
+fn here() { fs.fsbar = fs.fscode.llen; return fs.fscode.llen; }
 fn handler(start, end, target) {
   var h = fs.fshand;
   if (start == end) return 0;
@@ -700,7 +722,8 @@ fn genfunc(fd, name) {
   e1(OP_FUNC, fd, 1);
 }
 fn newfs(fd) {
-  var f = alloc(T_FS, 16);
+  var f = alloc(T_FS, 18);
+  f.fslast = -9;
   f.fsfd = fd; f.fscode = list(); f.fspar = fs; f.fscs = fs ? fs.fscs : 0;
   f.fsups = list(); f.fshand = list(); f.fslab = list(); f.fsfix = list();
   return f;

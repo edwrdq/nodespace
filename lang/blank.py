@@ -186,7 +186,7 @@ class Parser:
         if s.eat('switch'):
             s.need('('); e = s.expr(); s.need(')'); s.need('{'); cases, default = [], None
             while not s.eat('}'):
-                vals = []
+                vals, w = [], 25 if s.eat('hot') else 1
                 if s.eat('default'): s.need(':')
                 else:
                     s.need('case')
@@ -195,8 +195,8 @@ class Parser:
                         if not s.eat(','): break
                     s.need(':')
                 body = []
-                while not (s.peek('case') or s.peek('default') or s.peek('}')): body.append(s.stmt())
-                if vals: cases.append((vals, ('block', body)))
+                while not (s.peek('case') or s.peek('hot') or s.peek('default') or s.peek('}')): body.append(s.stmt())
+                if vals: cases.append((vals, ('block', body), w))
                 else: default = ('block', body)
             return ('switch', e, cases, default, pos)
         r = s.simple(); s.need(';')
@@ -302,7 +302,7 @@ class Compiler:
             s.collect_locals(st[1], out); s.collect_locals(st[3], out)
             if st[2]: out.add(st[2])
         elif k == 'switch':
-            for _, b in st[2]: s.collect_locals(b, out)
+            for _, b, _ in st[2]: s.collect_locals(b, out)
             s.collect_locals(st[3], out)
     def newtmp(s):
         s.tmpn += 1
@@ -405,14 +405,14 @@ class Compiler:
             return ('try', b, st[2], s.rs(st[3]))
         if k == 'switch':
             seen, cases = set(), []
-            for vals, b in st[2]:
+            for vals, b, w in st[2]:
                 vs = []
                 for v in vals:
                     v = s.rx(v)
                     if v[0] != 'num': s.err('case must be constant', st[4])
                     if v[1] in seen: s.err('duplicate case %d' % v[1], st[4])
                     seen.add(v[1]); vs.append(v[1])
-                cases.append((vs, s.rs(b)))
+                cases.append((vs, s.rs(b), w))
             return ('switch', s.rx(st[1]), cases, s.rs(st[3]))
         return st
 
@@ -699,8 +699,8 @@ class Compiler:
             else: t = v[1]
             end, dflt = s.lab(), s.lab()
             pairs, bodies = [], []
-            for vals, b in st[2]:
-                l = s.lab(); bodies.append((l, b)); pairs += [(q, l) for q in vals]
+            for vals, b, w in st[2]:
+                l = s.lab(); bodies.append((l, b)); pairs += [(q, l, w) for q in vals]
             s.tree(t, sorted(pairs), dflt, None, None)
             for l, b in bodies: s.o('label', l); s.st(b); s.o('jmp', end)
             s.o('label', dflt); s.st(st[3]); s.o('label', end)
@@ -709,12 +709,16 @@ class Compiler:
     def tree(s, v, ps, dflt, lo, hi):
         """Binary search; lo <= value <= hi is already known."""
         if not ps: s.o('jmp', dflt); return
-        if all(l == ps[0][1] for _, l in ps) and lo == ps[0][0] and hi == ps[-1][0] and hi - lo + 1 == len(ps):
+        if all(l == ps[0][1] for _, l, _ in ps) and lo == ps[0][0] and hi == ps[-1][0] and hi - lo + 1 == len(ps):
             s.o('jmp', ps[0][1]); return
         if len(ps) <= 2:
-            for q, l in ps: s.o('getl', v); s.o('push', q); s.o('sub'); s.o('jz', l)
+            for q, l, _ in sorted(ps, key=lambda p: -p[2]): s.o('getl', v); s.o('push', q); s.o('sub'); s.o('jz', l)
             s.o('jmp', dflt); return
-        m = len(ps) // 2
+        # split where both halves weigh the same, so that hot cases need fewer comparisons
+        tot, acc, m, best = sum(p[2] for p in ps), 0, 1, None
+        for i in range(1, len(ps)):
+            acc += ps[i - 1][2]
+            if best is None or abs(tot - 2 * acc) < best: best, m = abs(tot - 2 * acc), i
         k, less = ps[m][0], s.lab()
         s.o('getl', v); s.o('push', k); s.o('sub'); s.o('jn', less)
         s.tree(v, ps[m:], dflt, k, hi)
