@@ -12,7 +12,15 @@ engine.ws: lang/blank.py $(ENGINE)
 	@mkdir -p build
 	python3 lang/blank.py -o $@ -m build/engine.map $(ENGINE)
 
+# every test of the project, side by side
+test: all
+	@printf '%s\n' 'python3 tests/test_engine.py' 'python3 tests/fuzz_numbers.py' 'python3 tests/test_runner.py' 'python3 tests/fuzz_runner.py 1000' 'sh tests/test_lang.sh' \
+	  | xargs -P 5 -I{} sh -c '{} > build/test.$$$$ 2>&1; r=$$?; cat build/test.$$$$; rm build/test.$$$$; exit $$r' && echo 'ALL TESTS PASS'
+
+sources:
+	@echo $(ENGINE)
+
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all test sources clean

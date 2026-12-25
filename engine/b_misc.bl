@@ -269,7 +269,7 @@ fn quote(s) {
   return bufstr(b);
 }
 fn ctorname(o) { var p = o, d; while (p) { if (ty(p) == T_PROXY) return "Object"; if (p.oflags > 1) fnprops(p); d = find(p, "constructor"); if (d) if (d[2] < F_ACC) if (isobj(d[1])) { if (d[1].oflags > 1) fnprops(d[1]); d = find(d[1], "name"); if (d) if (d[2] < F_ACC) if (isstr(d[1])) if (d[1].slen) return d[1]; } p = p.proto; } return 0; }
-fn inspectkey(k) { if (isint(k)) return concat("'", concat(keystr(k), "'")); if (ty(k) == T_SYM) return concat("[", concat(symstr(k), "]")); return isident(k) ? k : quote(k); }
+fn inspectkey(k) { if (isint(k)) return concat("'", concat(keystr(k), "'")); if (ty(k) == T_SYM) return symstr(k); return isident(k) ? k : quote(k); }
 fn inspectv(v, depth, ind) {
   var t, l, i, j, n, c, pre, open, close, k, d, s, holes, circ, total, multi, isarr, ks, w;
   if (isint(v)) return tostring(v);
@@ -311,7 +311,7 @@ fn inspectv(v, depth, ind) {
   ks = ownkeys(v, 1);
   n = 0; for (i = 0; i < ks.llen; i++) if (isenum(v, at(ks, i))) n++;
   if (depth > 2 && (n || t == T_MAP || t == T_SET)) return isarr ? "[Array]" : pre.slen && t != T_MAP && t != T_SET && c != "Object" ? concat("[", concat(c ? c : "Object: null prototype", "]")) : "[Object]";
-  push(inseen, v);
+  push(inseen, v); indepth = depth;
   w = concat(ind, "  ");
   if (isarr) {
     n = t == T_TYPED ? talen(v) : t == T_ARRAY ? v.d1 : v.d1; holes = 0;
@@ -344,42 +344,40 @@ fn inspectv(v, depth, ind) {
     return concat(pre, concat(open, close));
   }
   if (callable(v) || t == T_ERROR || t == T_REGEXP || t == T_DATE || (t >= T_BOOLO && t <= T_BIGO)) pre = concat(pre, " ");
-  // layout: one line if short enough, numbers in columns, otherwise one entry per line
-  total = l.llen + pre.slen; multi = 0;
-  for (i = 0; i < l.llen; i++) { total += at(l, i).slen; if (strfind(at(l, i), "\n", 0) >= 0) multi = 1; }
-  if (isarr && l.llen > 6 && !multi) l = columns(l, v, j);
+  // layout, by node's rules: short arrays in columns, short inner objects on one line, otherwise one entry per line
   n = l.llen;
-  if (!multi && ((isarr && n == j && j <= 6) || !isarr || n > 0) && total + n <= 72 + 4 && l.lvec && !grouped) {
-    s = concat(pre, concat(open, " "));
-    for (i = 0; i < n; i++) { if (i) s = concat(s, ", "); s = concat(s, at(l, i)); }
-    grouped = 0;
-    if (total + n < 76) return concat(s, concat(" ", close));
+  if (isarr && n > 6) l = columns(l, v, ind.slen);
+  if (indepth - depth < 3 && l.llen == n) {
+    total = 2 * n + ind.slen + pre.slen + 11; multi = 0;
+    for (i = 0; i < n; i++) { total += at(l, i).slen; if (strfind(at(l, i), "\n", 0) >= 0) multi = 1; }
+    if (total <= 80 && !multi) {
+      s = concat(pre, concat(open, " "));
+      for (i = 0; i < n; i++) { if (i) s = concat(s, ", "); s = concat(s, at(l, i)); }
+      return concat(s, concat(" ", close));
+    }
   }
-  grouped = 0;
+  n = l.llen;
   s = concat(pre, concat(open, concat("\n", w)));
   for (i = 0; i < n; i++) { if (i) s = concat(s, concat(",\n", w)); s = concat(s, at(l, i)); }
   return concat(s, concat("\n", concat(ind, close)));
 }
-var grouped;
-fn columns(l, v, cnt) {
+var indepth;
+fn columns(l, v, indent) {
   // node's groupArrayElements
-  var n = l.llen, i, j, tot = 0, maxl = 0, len, act, bias, cols, r, w, s, start, x, padl, extra = 0, k;
-  if (cnt < n) return l;
-  if (n > 6 && v) { x = at(l, n - 1); if (x.slen > 4) if (flat(x)[4] == '.') extra = 1; }
-  k = n - extra;
-  for (i = 0; i < k; i++) { len = at(l, i).slen + 2; tot += len; if (len > maxl) maxl = len; }
-  act = maxl;
-  if (!(act * 3 + 0 < 80 && (tot * 5 > act * k * 1 && 1 && (tot * 1000 / act > 5000 || maxl <= 8)))) return l;
-  // columns = min(round(sqrt(2.5 * biasedMax * entries) / biasedMax), floor(80 / actualMax), compact * 4, 15)
-  bias = act - 2 > 1 ? act - 2 : 1;
-  cols = (isqrt(250 * bias * k * 10000) / bias + 500) / 1000;
-  if (80 / act < cols) cols = 80 / act;
+  var n = l.llen, i, j, tot = 0, maxl = 0, len, act, bias, cols, r, w, s, start, x, padl = 1, k = n, d;
+  if (n > 100) k = 100;
+  for (i = 0; i < k; i++) { len = at(l, i).slen; tot += len + 2; if (len > maxl) maxl = len; }
+  act = maxl + 2;
+  if (act * 3 + indent >= 80 || (tot <= act * 5 && maxl > 6)) return l;
+  bias = (act - 3) * 10000 - isqrt((act * n - tot) * 100000000 / n);
+  if (bias < 10000) bias = 10000;
+  cols = (isqrt(25 * k * 100000000000 / bias) + 5000) / 10000;
+  if ((80 - indent) / act < cols) cols = (80 - indent) / act;
   if (12 < cols) cols = 12;
   if (cols <= 1) return l;
   r = list(); w = list();
   for (i = 0; i < cols; i++) { len = 0; for (j = i; j < k; j += cols) if (at(l, j).slen > len) len = at(l, j).slen; push(w, len + 2); }
-  padl = 1;
-  for (i = 0; i < k; i++) if (at(l, i).slen) { x = flat(at(l, i))[4]; if (!(isdigit(x) || x == '-')) padl = 0; }
+  for (i = 0; i < n && padl; i++) { d = getown(v, mkint(i)); if (!d) padl = 0; else if (isaccessor(d)) padl = 0; else { x = d.dval; if (!isint(x)) if (ty(x) != T_FLOAT && ty(x) != T_BIGINT) padl = 0; } }
   for (i = 0; i < k; i += cols) {
     s = ""; x = i + cols < k ? i + cols : k;
     for (j = i; j < x; j++) {
@@ -389,12 +387,11 @@ fn columns(l, v, cnt) {
     }
     push(r, s);
   }
-  if (extra) push(r, at(l, n - 1));
-  grouped = r.llen > 1 || 1;
+  if (k < n) push(r, at(l, k));
   return r;
 }
 fn spaces(n) { var s, i; if (n <= 0) return ""; s = newstr(n); for (i = 0; i < n; i++) s[i + 4] = ' '; return s; }
-fn inspect(v) { var b = sp, r; inseen = list(); grouped = 0; try { r = inspectv(v, 0, ""); } catch { sp = b; r = "[object]"; } return r; }
+fn inspect(v) { var b = sp, r; inseen = list(); try { r = inspectv(v, 0, ""); } catch { sp = b; r = "[object]"; } return r; }
 var logindent;
 fn logline(n, a) {
   var i, s = "", f, j, c, k = 0, b;

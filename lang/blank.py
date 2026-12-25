@@ -7,7 +7,7 @@ Everything is an integer. Variables live at fixed heap addresses; a function
 that can call itself saves the locals it still needs on a shadow stack around
 the calls that may re-enter it. See lang/README.md for the language.
 """
-import re, sys, time
+import os, re, sys, time
 
 class Err(Exception): pass
 
@@ -1017,4 +1017,7 @@ def main():
             h.writelines('@%d %s\n' % (v, '.'.join(map(str, k))) for k, v in addr.items())
     if c.dead: print('unused: ' + ' '.join(c.dead), file=sys.stderr)
     print('%s: %d instructions, %d bytes, heap starts at %d (%.1fs)' % (out, n, len(text), c.top, time.time() - t), file=sys.stderr)
-if __name__ == '__main__': main()
+if __name__ == '__main__':
+    # sets of names are walked in hash order: fix it, so that the same source always gives the same file
+    if os.environ.get('PYTHONHASHSEED') != '0': os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, PYTHONHASHSEED='0'))
+    main()
