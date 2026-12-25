@@ -64,8 +64,8 @@ fn padstr(this, a, front) {
 fn sp2_padend(this, n, a) { return padstr(this, a, 0); }
 fn sp2_padstart(this, n, a) { return padstr(this, a, 1); }
 fn sp2_repeat(this, n, a) {
-  var s = thisstr(this), k = toint(a[0]), r, i;
-  if (k < 0 || tonumber(a[0]) == INF) rangeerr(concat("Invalid count value: ", tostring(a[0])));
+  var s = thisstr(this), v = tonumber(a[0]), k = toint(v), r, i;
+  if (k < 0 || v == INF) rangeerr(concat("Invalid count value: ", describe(a[0])));
   if (s.slen == 0 || k == 0) return "";
   if (s.slen * k > 536870888) rangeerr("Invalid string length");
   s = flat(s); r = "";

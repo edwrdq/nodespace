@@ -131,7 +131,7 @@ fn setrecord(v) {
   s = tonumber(get(v, "size"));
   if (s == NAN) typeerr("The .size property is NaN");
   r[2] = v; r[3] = toint(s);
-  if (r[3] < 0) rangeerr("The 'size' property must not be negative");
+  if (r[3] < 0) rangeerr(cat3("'", tostring(trunc(s)), "' is an invalid size"));
   r[4] = get(v, "has"); if (!callable(r[4])) typeerr("The 'has' property must be a function");
   r[5] = get(v, "keys"); if (!callable(r[5])) typeerr("The 'keys' property must be a function");
   return r;
