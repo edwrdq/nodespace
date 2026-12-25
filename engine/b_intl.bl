@@ -5,25 +5,15 @@ fn ikind(v) { return ty0(v) == T_INTL ? v.d0 : -1; }
 fn ineed(v, k) { if (ikind(v) != k) typeerr("Intl method called on an incompatible receiver"); return v; }
 fn inew(k, nt) { var o = newobj(T_INTL, nt == UNDEF ? iproto(k) : protofrom(nt, iproto(k)), 14); o.d0 = k; return o; }
 
-// ---- the table: sorted lines "key=value", two characters to a cell ----
-var latab, latext;
-macro ltc(i) = (i) % 2 ? latext[(i) / 2] % 256 : latext[(i) / 2] / 256;
-fn lget(k) {
-  // the value of a key, or 0
-  var a = 0, b = LN, m, p, i, c, d, s, n;
-  if (!latab) { latext = rawtable(LTEXT + 6) + 2; d_ltext(latext); s = rawtable(LN + 6) + 2; d_lat(s); latab = s; }
-  k = flat(k); n = k.slen; k += 4;
-  while (a < b) {
-    m = (a + b) / 2; p = latab[m]; i = 0;
-    while (1) { c = ltc(p + i); if (c == '=') c = 0; d = i < n ? k[i] : 0; if (c != d || !c) break; i++; }
-    if (c == d) {
-      p += i + 1; s = list();
-      while (1) { c = ltc(p); if (c == '\n') break; push(s, c); p++; }
-      return bufstr(s);
-    }
-    if (c < d) a = m + 1; else b = m;
-  }
-  return 0;
+// ---- the locale table and one table per language, unpacked when first used ----
+var latab, intabs;
+fn lget(k) { if (!latab) latab = untable(0, LCELLS, LCHARS, LLINES); return chunkget(latab, k); }
+fn langtab(i) {
+  // the table of language number i
+  var s;
+  if (!intabs) { intabs = list(); for (s = 0; s < NLANGS; s++) push(intabs, 0); }
+  if (!at(intabs, i)) { s = rawtable(NLANGS * 3 + 4) + 2; d_intl_sizes(s); intabs.lvec[i + 2] = untable(0 - 1 - i, s[i * 3], s[i * 3 + 1], s[i * 3 + 2]); }
+  return at(intabs, i);
 }
 fn cmps(a, b) {
   var i, n;
@@ -390,5 +380,5 @@ fn initintl() {
   var o = newplain();
   addprop(globalobj, "Intl", o, 5); tag(o, "Intl");
   def(o, "getCanonicalLocales", &i_canonical, 1); def(o, "supportedValuesOf", &i_valuesof, 1);
-  initlocale(o);
+  initlocale(o); initnumfmt(o); initlistfmt(o); initdurfmt(o); initnames(o); initcoll_i(o); initdatefmt(o);
 }

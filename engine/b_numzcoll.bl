@@ -1,0 +1,187 @@
+// Intl.Collator and localeCompare: three-level comparison in the order of the root collation.
+fields 2 { clloc, clkey, cllang, clnu, cllist, clusage, clsens, clpunct, clco, clnum, clcase, clbound, cltail, clscr, clphone }      // the first four as in a number format; cllist: language number
+// A cell for each character of the first plane: weight * 512 + position among characters of the same weight * 8 + kind.
+enum { CK_NONE, CK_PRIM, CK_MARK, CK_SKIP, CK_EXPAND }
+var colltab, collcut, collalpha, colldef;
+fn collruns(s, kind) {
+  // read "start:count" runs, see tools/gen_coll.js
+  var p = s + 4, e = p + s.slen, v, neg, same, n, last = 0, w = 0, pos = 0;
+  while (p < e) {
+    neg = p[0] == '-'; if (neg) p++;
+    v = 0; while (p[0] != ':' && p[0] != '!') { v = v * 36 + hexval36(p[0]); p++; }
+    same = p[0] == '!'; p++; last += neg ? 0 - v : v;
+    n = 0; while (p < e && p[0] != ' ') { n = n * 36 + hexval36(p[0]); p++; }
+    p++; if (!n) n = 1;
+    while (n) { if (same) pos++; else { w++; pos = 0; } colltab[last + 2] = w * 512 + (pos < 63 ? pos : 63) * 8 + kind; last++; n--; }
+  }
+}
+fn hexval36(c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
+fn collinit() {
+  var l, i, s;
+  if (colltab) return 0;
+  colltab = rawtable(65540); for (i = 2; i < 65540; i++) colltab[i] = 0;
+  collruns(lget("XO"), CK_PRIM); collruns(lget("XA"), CK_MARK); collruns(lget("XI"), CK_SKIP);
+  l = splitstr(lget("XX"), ' ');
+  for (i = 0; i < l.llen; i++) { s = at(l, i); colltab[s[4] + 2] = (s[6] + (s.slen > 3 ? s[7] : 0) * 128) * 512 + CK_EXPAND; }
+  collcut = colltab['`' + 2] / 512; collalpha = colltab['a' + 2] / 512;
+}
+fn collscript(c, li) {
+  // is c in the script a language puts before the others?
+  switch (li) {
+    case 9: return c >= 0x400 && c < 0x530;
+    case 15, 16: return c >= 0x600 && c < 0x700;
+    case 17: return c >= 0x900 && c < 0x980;
+    case 18: return c >= 0x590 && c < 0x600;
+    case 19: return c >= 0xE00 && c < 0xE80;
+    case 12: return (c >= 0x3040 && c < 0x3100) || (c >= 0x4E00 && c < 0xA000);
+    case 13: return (c >= 0x1100 && c < 0x1200) || (c >= 0x4E00 && c < 0xA000);
+    case 14: return c >= 0x3400 && c < 0xA000;
+  }
+  return 1;
+}
+fn colltails(li) {
+  // letters a language sorts after a base letter: pairs of the two characters
+  var l = list(), i, s, b;
+  switch (li) {
+    case 3: push(l, 0xF1); push(l, 'n');
+    case 7: push(l, 0xE5); push(l, 'z'); push(l, 0xE4); push(l, 'z'); push(l, 0xF6); push(l, 'z');
+    case 8: s = "acelnoszz"; b = rawtable(12) + 2; b[0] = 0x105; b[1] = 0x107; b[2] = 0x119; b[3] = 0x142; b[4] = 0x144; b[5] = 0xF3; b[6] = 0x15B; b[7] = 0x17A; b[8] = 0x17C; for (i = 0; i < 9; i++) { push(l, b[i]); push(l, s[i + 4]); }
+    case 10: push(l, 0xE7); push(l, 'c'); push(l, 0x11F); push(l, 'g'); push(l, 0x131); push(l, 'h'); push(l, 0xF6); push(l, 'o'); push(l, 0x15F); push(l, 's'); push(l, 0xFC); push(l, 'u');
+    case 11: push(l, 0x10D); push(l, 'c'); push(l, 0x107); push(l, 'c'); push(l, 0x111); push(l, 'd'); push(l, 0x161); push(l, 's'); push(l, 0x17E); push(l, 'z');
+  }
+  return l;
+}
+// elements of a string: a list each of primary, secondary and tertiary weights
+fields 2 { ce1, ce2, ce3 }
+macro primary_i(x, w, c) = (w) * 16 + (x.clscr && w >= collalpha && !collscript(c, x.cllist) ? 100000000 : 0);
+fn collcase(x, c, t) {
+  // the third weight, with the case first if it matters
+  var up = c > 64 && tolower(c) != c;
+  if (x.clsens == 2) return up;
+  if (x.clcase == 1) return up ? t : t + 100000;
+  return x.clcase == 2 && up ? t + 100000 : t;
+}
+fn collpush(x, r, w, c, t) {
+  if (x.clpunct && w < collcut) return 0;
+  push(r.ce1, primary_i(x, w, c)); push(r.ce2, 0); push(r.ce3, collcase(x, c, t));
+}
+fn colladd(x, r, c, extra) {
+  var e = c < 65536 ? colltab[c + 2] : 0, s, i, l;
+  switch (e % 8) {
+    case CK_PRIM: collpush(x, r, e / 512, c, e / 8 % 64 + extra * 100);
+    case CK_MARK: push(r.ce2, e / 512 + 1); push(r.ce3, x.clsens == 2 ? 0 : 1);
+    case CK_SKIP: ;
+    case CK_EXPAND: i = e / 512; colladd(x, r, i % 128, extra + 4); if (i > 127) colladd(x, r, i / 128, extra + 4);
+    default:
+      s = newlistcp(c); s = normalize(s, 0, 1); l = list(); for (i = 0; i < s.slen; i++) push(l, s[i + 4]);
+      if (s.slen > 1 && c < 65536 || (s.slen == 1 && s[4] != c)) for (i = 0; i < l.llen; i++) colladd(x, r, at(l, i), extra + 2);
+      else collpush(x, r, 100000 + c, c, extra * 100);
+  }
+}
+fn newlistcp(c) { var b = list(); pushcp(b, c); return bufstr(b); }
+fn collelems(x, s) {
+  var r = alloc(T_VEC, 6), i, c, d, z, k, lo, n, w, done;
+  r.ce1 = list(); r.ce2 = list(); r.ce3 = list();
+  s = normalize(s, 0, 0); n = s.slen;
+  for (i = 0; i < n; i++) {
+    c = cpat(s, i); if (c > 65535) i++;
+    if (x.clnum) if (isdigit(c)) {
+      while (i < n && s[i + 4] == '0') i++;
+      k = i; while (i < n && isdigit(s[i + 4])) i++;
+      collpush(x, r, colltab['0' + 2] / 512, c, 0); push(r.ce1, i - k); for (; k < i; k++) push(r.ce1, s[k + 4]);
+      i--; continue;
+    }
+    z = 0; d = i + 1 < n ? s[i + 5] : 0;
+    if (d >= 0x300) if (colltab[d + 2] % 8 == CK_MARK) z = compose2(c, d);
+    done = 0;
+    if (x.cltail.llen) {
+      lo = tolower(z ? z : c); if (x.cllist == 10 && c == 'I' && d != 0x307) lo = 0x131;
+      for (k = 0; k < x.cltail.llen; k += 2) if (at(x.cltail, k) == lo) { w = colltab[at(x.cltail, k + 1) + 2] / 512; push(r.ce1, primary_i(x, w, 'a') + 1 + k / 2); push(r.ce2, 0); push(r.ce3, collcase(x, z ? z : c, lo != (z ? z : c))); if (z) i++; done = 1; break; }
+    }
+    if (done) continue;
+    if (x.clphone && z) { lo = tolower(z); if (lo == 0xE4 || lo == 0xF6 || lo == 0xFC) { colladd(x, r, c, 4); colladd(x, r, 'e', 4); i++; continue; } }
+    if (z && z < 65536) if (colltab[z + 2] % 8 == CK_PRIM) { colladd(x, r, z, 0); i++; continue; }
+    colladd(x, r, c, 0);
+  }
+  return r;
+}
+fn cmplists(a, b) {
+  var i, n = a.llen < b.llen ? a.llen : b.llen, p = a.lvec + 2, q = b.lvec + 2;
+  for (i = 0; i < n; i++) if (p[i] != q[i]) return p[i] < q[i] ? -1 : 1;
+  return a.llen == b.llen ? 0 : a.llen < b.llen ? -1 : 1;
+}
+fn collate(x, s, t) {
+  var i, n, a, b, c, d, r, tie = 0;
+  s = flat(s); t = flat(t);
+  if (streq(s, t)) return 0;
+  collinit();
+  if (!x.clnum && !x.clpunct && x.clsens == 3 && x.clcase == 0 && x.cllist != 10) {
+    // both strings in ASCII, without control characters
+    n = s.slen < t.slen ? s.slen : t.slen;
+    for (i = 0; i < n; i++) {
+      c = s[i + 4]; d = t[i + 4];
+      if (c >= 127 || d >= 127 || c < 32 || d < 32) break;
+      if (c != d) { a = colltab[c + 2]; b = colltab[d + 2]; if (a / 512 != b / 512) { r = a < b ? -1 : 1; break; } if (!tie) tie = a < b ? -1 : 1; }
+    }
+    if (i == n) { if (s.slen == t.slen) return tie; r = s.slen < t.slen ? -1 : 1; }
+    // an accent right after the difference does not change the first level, but skipped characters could: look at the rest only for the length
+    if (r) { if (i < n) { if (!(i + 1 < s.slen && s[i + 5] >= 127) && !(i + 1 < t.slen && t[i + 5] >= 127)) return r; } else { c = s.slen < t.slen ? t[n + 4] : s[n + 4]; if (c >= 32 && c < 127) return r; } }
+  }
+  a = collelems(x, s); b = collelems(x, t);
+  r = cmplists(a.ce1, b.ce1); if (r || x.clsens == 0) return r;
+  if (x.clsens != 2) { r = cmplists(a.ce2, b.ce2); if (r || x.clsens == 1) return r; }
+  return cmplists(a.ce3, b.ce3);
+}
+
+fn mkcoll(locs, o) {
+  var x = alloc(T_VEC, 34), l, v, co, kn, kf, r;
+  l = canonlist(locs); o = coerceopts(o);
+  x.clusage = optidx(o, "usage", "sort|search", 0); matcheropt(o);
+  v = stropt(o, "collation"); co = 0; if (v) { co = validtype(v); if (!co) badopt("collation", v); co = canonu("co", co); }
+  v = rawopt(o, "numeric"); kn = v == UNDEF ? -1 : truthy(v);
+  kf = optidx(o, "caseFirst", "false|upper|lower", -1);
+  l = picklocale(l); r = rlreq; x.clco = "default";
+  if (r) {
+    v = kwget(r, "co");
+    if (v) if (instrs(splitstr(localcos(l), ' '), v)) { x.clco = v; if (co) if (!streq(co, v) && instrs(splitstr(localcos(l), ' '), co)) v = 0; if (v) kwset(l, "co", v); }
+    v = kwget(r, "kf");
+    if (v) { v = segidx(v, "false|upper|lower"); if (v >= 0) { if (kf < 0 || kf == v) { kwset(l, "kf", nthword("false|upper|lower", v)); kf = v; } } }
+    v = kwget(r, "kn");
+    if (v) { v = flat(v); if (v.slen == 0 || streq(v, "false")) { if (kn < 0 || kn == (v.slen == 0)) { kwset(l, "kn", v); kn = v.slen == 0; } } }
+  }
+  if (co) if (instrs(splitstr(localcos(l), ' '), co)) x.clco = co;
+  x.clnum = kn > 0; x.clcase = kf < 0 ? 0 : kf;
+  setloc(x, l); x.cllist = langnum(l);
+  x.clsens = optidx(o, "sensitivity", "base|accent|case|variant", 3);
+  v = rawopt(o, "ignorePunctuation"); x.clpunct = v == UNDEF ? x.cllist == 19 : truthy(v);
+  collsetup(x);
+  return x;
+}
+fn collsetup(x) {
+  x.cltail = colltails(x.cllist);
+  x.clscr = x.cllist == 9 || x.cllist >= 12;
+  x.clphone = x.cllist == 1 && (x.clusage || streq(x.clco, "phonebk"));
+}
+fn cl_ctor(this, n, a) { var nt = NT, o = inew(IK_COLL, nt); o.d1 = mkcoll(a[0], a[1]); return o; }
+fn cl_bound(this, n, a) { var x = CALLEE.d4, s = tostring(a[0]), t = tostring(a[1]); return mkint(collate(x, s, t)); }
+fn cl_compare(this, n, a) { var x = ineed(this, IK_COLL).d1; if (!x.clbound) { x.clbound = mknative(&cl_bound, "", 2); x.clbound.d4 = x; } return x.clbound; }
+fn cl_resolved(this, n, a) {
+  var x = ineed(this, IK_COLL).d1, o = newplain();
+  createdata(o, "locale", locstring(x.clloc, 1)); createdata(o, "usage", nthword("sort|search", x.clusage)); createdata(o, "sensitivity", nthword("base|accent|case|variant", x.clsens));
+  createdata(o, "ignorePunctuation", mkbool(x.clpunct)); createdata(o, "collation", x.clco); createdata(o, "numeric", mkbool(x.clnum)); createdata(o, "caseFirst", nthword("false|upper|lower", x.clcase));
+  return o;
+}
+fn sp2_localecmp(this, n, a) {
+  var s = thisstr(this), t = tostring(a[0]);
+  if (a[1] == UNDEF && a[2] == UNDEF) {
+    // the default collator, without loading any locale data but the order itself
+    if (!colldef) { colldef = alloc(T_VEC, 34); colldef.clsens = 3; colldef.clco = "default"; collsetup(colldef); }
+    return mkint(collate(colldef, s, t));
+  }
+  return mkint(collate(mkcoll(a[1], a[2]), s, t));
+}
+fn initcoll_i(o) {
+  var p;
+  iclass(o, "Collator", &cl_ctor, 0, IK_COLL); p = iproto(IK_COLL);
+  defget(p, "compare", &cl_compare); def(p, "resolvedOptions", &cl_resolved, 0);
+}

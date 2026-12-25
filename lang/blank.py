@@ -34,7 +34,7 @@ def lex(src, fname):
             b = t[1:-1]
             out.append(('num', int(b[2:], 16) if b[:2] == '\\x' else ESC[b[1]] if b[0] == '\\' else ord(b), (fname, line)))
         elif k == 'str':
-            out.append(('str', re.sub(r'\\(.)', lambda q: chr(ESC[q.group(1)]), t[1:-1], flags=re.S), (fname, line)))
+            out.append(('str', re.sub(r'\\(x[0-9a-fA-F]{2}|.)', lambda q: chr(int(q.group(1)[1:], 16) if len(q.group(1)) > 1 else ESC[q.group(1)]), t[1:-1], flags=re.S), (fname, line)))
         elif k == 'id': out.append(('kw' if t in KEYWORDS else 'id', t, (fname, line)))
         elif k == 'op': out.append(('op', t, (fname, line)))
         line += t.count('\n')

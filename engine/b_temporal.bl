@@ -1335,7 +1335,7 @@ fn tclass(o, name, id, n, kind) {
   (&TEMP0)[kind] = p;
   c = mknative(id, name, n); c.d3 = 1; addprop(c, "prototype", p, 0); addprop(p, "constructor", c, 5); addprop(o, name, c, 5);
   tag(p, flat(concat("Temporal.", name)));
-  tdef(p, "toJSON", &t_tojson, 0, kind, 0); tdef(p, "toLocaleString", &t_tojson, 0, kind, 0); def(p, "valueOf", &t_valueof, 0);
+  tdef(p, "toJSON", &t_tojson, 0, kind, 0); tdef(p, "toLocaleString", &t_tolocale, 0, kind, 0); def(p, "valueOf", &t_valueof, 0);
   return c;
 }
 fn dategets(p, k, day, week) {

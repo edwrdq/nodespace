@@ -1,0 +1,244 @@
+// Agents: other threads of JavaScript that share memory, as test262 starts them. There is one processor, so they
+// take turns. The main program keeps its place on the stacks; an agent runs on top of it for a slice, and to stop
+// in the middle it copies its own frames away, like a generator. Time passes only when nobody can run.
+enum { AG_NEW, AG_IDLE, AG_STOPPED }
+const NEVER = 4611686018427387904;
+const AGSTOP = -2;          // thrown to leave an agent that has put its frames away
+fields 2 { agrealm, agjobs, agjobhead, agtimers, agunh, agstate, agsave, agsize, agfp, agpc, agbase, agwake, agwaiter, agmsgs, agcb, agsrc, agbusy, agfrom, agagain }
+// someone waiting for a cell of shared memory; state: 0 waiting, 1 woken, 2 timed out
+fields 2 { wtmem, wtpos, wtstate, wtuntil, wtagent, wtpromise }
+var agents, mainagent, curagent, waiters, reports, agyield;
+
+fn initagents() {
+  agents = list(); waiters = list(); reports = list();
+  mainagent = curagent = newagent(); mainagent.agbusy = 1;
+}
+fn newagent() { var g = alloc(T_VEC, 26); g.agjobs = list(); g.agtimers = list(); g.agunh = list(); g.agmsgs = list(); g.agwake = NEVER; return g; }
+fn agswitch(g) {
+  // the job queue and timers of g become the current ones
+  var c = curagent;
+  c.agjobs = jobs; c.agjobhead = jobhead; c.agtimers = timers; c.agunh = unhandled;
+  jobs = g.agjobs; jobhead = g.agjobhead; timers = g.agtimers; unhandled = g.agunh;
+  curagent = g;
+}
+fn agcan(g) {
+  // can this agent run now?
+  if (g.agbusy) return 0;
+  if (g.agstate == AG_NEW) return 1;
+  if (g.agstate == AG_STOPPED) return g.agwake <= now || (g.agwaiter && g.agwaiter.wtstate);
+  return g.agjobhead < g.agjobs.llen || (g.agcb && g.agmsgs.llen) || nexttimer(g.agtimers) <= now;
+}
+fn nexttimer(l) { var i, t = NEVER; for (i = 0; i < l.llen; i++) if (at(l, i)) if (at(l, i)[2] < t) t = at(l, i)[2]; return t; }
+fn agrun(g) {
+  // one slice
+  var old = curagent, s = sp, f = fp, p = pc, r = realm, b = g.agstate, m;
+  agswitch(g); g.agbusy = 1; g.agbase = s; setrealm(g.agrealm);
+  g.agstate = AG_IDLE;
+  try {
+    if (b == AG_NEW) { m = g.agsrc; g.agsrc = 0; runscript(m); }
+    else if (b == AG_STOPPED) agresume(g);
+    else if (g.agcb && g.agmsgs.llen) { m = at(g.agmsgs, 0); g.agmsgs.llen = 0; b = g.agcb; g.agcb = 0; call1(b, UNDEF, m); }
+    else if (jobhead >= jobs.llen) runtimer();
+    sp = s; g.agbase = 0; drainjobs();
+  } catch (e) { if (e != AGSTOP) { sp = s; fp = f; pc = p; reportuncaught(e); } }
+  sp = s; fp = f; pc = p;
+  g.agbusy = 0; agswitch(old); setrealm(r);
+}
+fn agresume(g) {
+  var n = g.agsize, q, v = UNDEF, w = g.agwaiter, d = sp - g.agfrom;
+  if (w) v = w.wtstate == 1 ? "ok" : "timed-out";
+  if (sp + n > H0 - 3000) rangeerr("Maximum call stack size exceeded");
+  copychars(sp, g.agsave + 2, n); g.agsave = 0; g.agwaiter = 0; g.agwake = NEVER;
+  q = sp + g.agfp; sp += n;
+  if (!g.agagain) { sp[0] = v; sp++; }
+  // the frames point at each other: correct them for their new place
+  v = q;
+  while (1) {
+    q.fbase += d;
+    if (q.fflag % 2) { q.ffp = fp; q.fpc = pc; break; }
+    q.ffp += d; q = q.ffp;
+  }
+  fp = v; pc = g.agagain ? g.agpc : g.agpc + 2;
+  if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
+  return run();
+}
+fn agcanstop(a) {
+  // an agent can stop only in a call made directly by its own code, with no native function in between
+  var p = fp;
+  if (curagent == mainagent || pc[0] != OP_CALL) return 0;
+  if (a[-2] != CALLEE) return 0;
+  while (p.fflag % 2 == 0) p = p.ffp;
+  return p.fbase == curagent.agbase && !p.fgenr;
+}
+fn agstop(a, wake, w) {
+  // put the frames of the current agent away and leave; a: the arguments of the native function that was called
+  var g = curagent, n = (g.agagain ? a + pc[1] : a - 2) - g.agbase, v = alloc(T_VEC, even(n + 2)), p = fp;
+  copychars(v + 2, g.agbase, n);
+  g.agsave = v; g.agsize = n; g.agfp = fp - g.agbase; g.agpc = pc; g.agwake = wake; g.agwaiter = w; g.agstate = AG_STOPPED;
+  g.agfrom = g.agbase;      // where the frames were
+  while (p.fflag % 2 == 0) p = p.ffp;
+  sp = g.agbase; pc = p.fpc; fp = p.ffp;
+  throw AGSTOP;
+}
+fn pump() {
+  // a slice for everyone who can run; was anything done? Agents that only looked and gave up their turn do not count.
+  var i, g, any = 0;
+  agyield = 0;
+  for (i = 0; i < agents.llen; i++) {
+    g = at(agents, i);
+    if (agcan(g)) { agrun(g); if (g.agstate == AG_STOPPED && g.agwake == 0) agyield = 1; else any = 1; }
+  }
+  return any;
+}
+fn nextevent() {
+  // when something happens next without anyone running
+  var i, g, t = NEVER, u;
+  for (i = 0; i < agents.llen; i++) {
+    g = at(agents, i);
+    if (g.agbusy) continue;
+    u = g.agstate == AG_STOPPED ? g.agwake : nexttimer(g.agtimers);
+    if (u > now && u < t) t = u;
+  }
+  for (i = 0; i < waiters.llen; i++) { u = at(waiters, i).wtuntil; if (u < t) t = u < now ? now : u; }
+  if (agyield && now + 1 < t) t = now + 1;
+  return t;
+}
+fn settime(t) {
+  var i, w;
+  if (t > now) now = t;
+  for (i = 0; i < waiters.llen; i++) { w = at(waiters, i); if (!w.wtstate && w.wtuntil <= now) wake(w, 2); }
+  tidywaiters();
+}
+fn tidywaiters() {
+  var i, n = 0;
+  for (i = 0; i < waiters.llen; i++) if (!at(waiters, i).wtstate) { waiters.lvec[n + 2] = at(waiters, i); n++; }
+  for (i = n; i < waiters.llen; i++) waiters.lvec[i + 2] = 0;
+  waiters.llen = n;
+}
+fn wake(w, state) {
+  var c = curagent;
+  w.wtstate = state;
+  if (!w.wtpromise) return 0;
+  if (w.wtagent != c) agswitch(w.wtagent);
+  resolvepromise(w.wtpromise, state == 1 ? "ok" : "timed-out");
+  if (w.wtagent != c) agswitch(c);
+}
+fn agblock(until, w) {
+  // wait here while the others run
+  var t;
+  while (1) {
+    if (w) if (w.wtstate) return 0;
+    if (now >= until) return 0;
+    if (pump()) continue;
+    if (w) if (w.wtstate) return 0;
+    t = nextevent(); if (until < t) t = until;
+    if (t == NEVER) typeerr("Atomics.wait would block forever");
+    settime(t);
+  }
+}
+fn agpause() { if (agents.llen) if (curagent == mainagent) if (!pump()) settime(now + 1); }      // the same, but never stops here
+fn agagainok(a) {
+  // a look at shared memory by an agent: give the turn away first, then the same call is made again. True the second time.
+  if (!agcanstop(a)) { if (!pump()) settime(now + 1); return 1; }
+  if (curagent.agagain) { curagent.agagain = 0; return 1; }
+  curagent.agagain = 1;
+  agstop(a, 0, 0);
+}
+fn agsleep(a, ms) {
+  if (ms < 1) ms = 1;
+  if (agcanstop(a)) agstop(a, now + ms, 0);
+  agblock(now + ms, 0);
+}
+fn hasownwaiter() { var i; for (i = 0; i < waiters.llen; i++) if (at(waiters, i).wtagent == curagent) return 1; return 0; }
+fn agidle() {
+  // the main program has nothing to do; 0 when nothing can happen any more
+  var t, u;
+  if (jobhead < jobs.llen) return 1;
+  t = nexttimer(timers);
+  if (t == NEVER && !hasownwaiter()) return 0;
+  if (pump()) return 1;
+  if (jobhead < jobs.llen) return 1;
+  u = nextevent();
+  if (t <= u) { if (t == NEVER) return 0; settime(t); if (jobhead < jobs.llen) return 1; return runtimer(); }
+  settime(u);
+  return 1;
+}
+
+// ---- Atomics.wait, waitAsync and notify ----
+fn waitpos(o, i) { return o.d1 + i * tasize(o.d3); }
+fn dowait(a, async) {
+  var i, v, t, w, r, o = a[0], until;
+  atcheck(o, 1); if (ty(o.d0) != T_SABUF) typeerr("[object Int32Array] is not a shared typed array.");
+  i = atindex(o, a[1]); v = o.d3 == TA_BI ? tobigint(a[2]) : mkint(toint32(tonumber(a[2]))); t = tonumber(a[3]);
+  if (t == NAN || t == INF) until = NEVER;
+  else { until = isint(t) ? intval(t) : t == NINF || t == NZERO ? 0 : trunc(t); if (!isint(t)) if (mknum(until) != t) until++; until = now + (until < 0 ? 0 : until); }
+  if (!sametest(taget(o, i), v)) return waitresult(async, 0, "not-equal");
+  if (until <= now && async) return waitresult(async, 0, "timed-out");
+  w = alloc(T_VEC, 8); w.wtmem = o.d0.d0; w.wtpos = waitpos(o, i); w.wtuntil = until; w.wtagent = curagent;
+  if (until > now) push(waiters, w);
+  if (async) { w.wtpromise = newpromise(); return waitresult(1, 1, w.wtpromise); }
+  if (until <= now) return "timed-out";
+  if (agcanstop(a)) agstop(a, NEVER, w);
+  try { agblock(until, w); } catch (e) { w.wtstate = 2; tidywaiters(); throw e; }
+  if (!w.wtstate) { w.wtstate = 2; tidywaiters(); }
+  return w.wtstate == 1 ? "ok" : "timed-out";
+}
+fn waitresult(async, isasync, v) { var o; if (!async) return v; o = newplain(); createdata(o, "async", mkbool(isasync)); createdata(o, "value", v); return o; }
+fn at_wait(this, n, a) { return dowait(a, 0); }
+fn at_waitasync(this, n, a) { return dowait(a, 1); }
+fn at_notify(this, n, a) {
+  var o = a[0], i, c = NEVER, k = 0, w, p;
+  atcheck(o, 1); i = atindex(o, a[1]);
+  if (a[2] != UNDEF) { c = toint(a[2]); if (c < 0) c = 0; }
+  if (ty(o.d0) != T_SABUF) return 1;
+  p = waitpos(o, i);
+  for (i = 0; i < waiters.llen && k < c; i++) { w = at(waiters, i); if (!w.wtstate && w.wtmem == o.d0.d0 && w.wtpos == p) { wake(w, 1); k++; } }
+  tidywaiters();
+  if (!k) agpause();
+  return mkint(k);
+}
+
+// ---- $262.agent ----
+fn ag_start(this, n, a) {
+  var g = newagent(), r, o = realm;
+  g.agsrc = tostring(a[0]);
+  r = newrealm(); setrealm(r); initrealm(); setrealm(o);
+  g.agrealm = r; push(agents, g);
+  return UNDEF;
+}
+fn ag_broadcast(this, n, a) {
+  // give every agent the shared memory, and go on when all have taken it
+  var i, g, b = a[0], o = realm, c, all;
+  needty(b, T_SABUF, "broadcast");
+  for (i = 0; i < agents.llen; i++) {
+    g = at(agents, i);
+    setrealm(g.agrealm); c = newobj(T_SABUF, SABufProto, 14); setrealm(o);
+    c.d0 = b.d0; c.d1 = b.d1; c.d2 = b.d2; c.d3 = b.d3; c.d4 = b.d4;
+    push(g.agmsgs, c);
+  }
+  for (n = 0; n < 1000; n++) {
+    all = 1;
+    for (i = 0; i < agents.llen; i++) if (at(agents, i).agmsgs.llen) all = 0;
+    if (all) break;
+    if (!pump()) settime(nextevent() == NEVER ? now + 1 : nextevent());
+  }
+  return UNDEF;
+}
+fn ag_receive(this, n, a) { callcheck(a[0]); curagent.agcb = a[0]; return UNDEF; }
+fn ag_report(this, n, a) { push(reports, tostring(a[0])); return UNDEF; }
+fn ag_getreport(this, n, a) {
+  var r;
+  if (!reports.llen) pump();
+  if (!reports.llen) return NULL;
+  r = at(reports, 0); copychars(reports.lvec + 2, reports.lvec + 3, reports.llen - 1); reports.llen -= 1; reports.lvec[reports.llen + 2] = 0;
+  return r;
+}
+fn ag_sleep(this, n, a) { agsleep(a, toint(a[0])); return UNDEF; }
+fn ag_leaving(this, n, a) { return UNDEF; }
+fn ag_now(this, n, a) { nowcalls++; if (nowcalls % 8 == 0) settime(now + 1); return mkint(now); }      // programs that wait in a loop must get somewhere
+fn initagent(h) {
+  var o = newplain();
+  addprop(h, "agent", o, 5);
+  def(o, "start", &ag_start, 1); def(o, "broadcast", &ag_broadcast, 1); def(o, "getReport", &ag_getreport, 0); def(o, "sleep", &ag_sleep, 1); def(o, "monotonicNow", &ag_now, 0);
+  def(o, "receiveBroadcast", &ag_receive, 1); def(o, "report", &ag_report, 1); def(o, "leaving", &ag_leaving, 0);
+}

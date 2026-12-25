@@ -1,0 +1,125 @@
+// Intl.ListFormat and Intl.RelativeTimeFormat.
+fields 2 { lfloc, lfkey, lflang, lfnu, lftype, lfstyle, lftext, lfnum }      // the first four as in a number format
+
+// ---- Intl.ListFormat ----
+fn lf_ctor(this, n, a) {
+  var o, x, l, opts;
+  if (NT == UNDEF) typeerr("Constructor Intl.ListFormat requires 'new'");
+  o = inew(IK_LIST, NT); x = alloc(T_VEC, 34); l = canonlist(a[0]); opts = getopts(a[1]);
+  matcheropt(opts); x.lftype = optidx(opts, "type", "conjunction|disjunction|unit", 0); x.lfstyle = optidx(opts, "style", "long|short|narrow", 0);
+  setloc(x, picklocale(l)); o.d1 = x;
+  return o;
+}
+fn strlist(v) {
+  // StringListFromIterable
+  var l = list(), s = sp, p, e;
+  if (v == UNDEF) return l;
+  p = iteropen(v);
+  while (1) {
+    e = iterstep(p); if (!e) break;
+    if (!isstr(e)) { iterclosequiet(p); typeerr("Iterable yielded a value which is not a string"); }
+    push(l, flat(e));
+  }
+  sp = s;
+  return l;
+}
+fn ishebrew(c) { return (c >= 0x591 && c < 0x5F5) || (c >= 0xFB1D && c < 0xFB50); }
+fn contextword(x, s, nx) {
+  // Spanish and Hebrew change the last connecting word to suit what follows
+  var a = nx.slen > 0 ? nx[4] : 0, b = nx.slen > 1 ? nx[5] : 0, c = nx.slen > 2 ? nx[6] : 0;
+  s = flat(s);
+  if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32; if (c >= 'A' && c <= 'Z') c += 32;
+  if (x.lfkey.llen) if (streq(x.lfloc.llang, "es")) {
+    if (streq(s, " y ")) return a == 'i' || (a == 'h' && b == 'i' && c != 'a' && c != 'e') ? " e " : s;
+    if (streq(s, " o ")) return a == 'o' || a == '8' || (a == 'h' && b == 'o') || (a == '1' && b == '1' && (nx.slen == 2 || c == ' ')) ? " u " : s;
+  }
+  if (streq(x.lfloc.llang, "he")) if (s.slen > 1) if (s[s.slen + 3] == 0x5D5 && a && !ishebrew(a)) return concat(s, "-");
+  return s;
+}
+fn listparts(x, l) {
+  var r = list(), i, n = l.llen, w, s;
+  if (!x.lftext) {
+    s = concat("L", nthword("c|d|u", x.lftype)); w = iget(x, concat(s, nthword("l|s|n", x.lfstyle)));
+    if (!w) w = iget(x, concat(s, "s"));
+    x.lftext = splitstr(w, '|');
+  }
+  for (i = 0; i < n; i++) {
+    if (i) {
+      w = at(x.lftext, n == 2 ? 3 : i == n - 1 ? 2 : i == 1 ? 0 : 1);
+      if (i == n - 1) w = contextword(x, w, at(l, i));
+      if (w.slen) part(r, 0, w, 0);
+    }
+    part(r, 1, at(l, i), 0);
+  }
+  return r;
+}
+fn lf_format(this, n, a) { var x = ineed(this, IK_LIST).d1, l = strlist(a[0]); return joinparts(listparts(x, l)); }
+fn lf_parts(this, n, a) {
+  var x = ineed(this, IK_LIST).d1, l = strlist(a[0]), r = list(), i, o;
+  l = listparts(x, l);
+  for (i = 0; i < l.llen; i += 3) { o = newplain(); createdata(o, "type", at(l, i) ? "element" : "literal"); createdata(o, "value", at(l, i + 1)); push(r, o); }
+  return arrfromlist(r);
+}
+fn lf_resolved(this, n, a) {
+  var x = ineed(this, IK_LIST).d1, o = newplain();
+  createdata(o, "locale", locstring(x.lfloc, 1)); createdata(o, "type", nthword("conjunction|disjunction|unit", x.lftype)); createdata(o, "style", nthword("long|short|narrow", x.lfstyle));
+  return o;
+}
+
+// ---- Intl.RelativeTimeFormat ----
+fn plainnf(l, nu) {
+  // the record of a NumberFormat without options
+  var x = alloc(T_VEC, 34);
+  setloc(x, l); x.nxnu = nu; digitopts(x, 0, 0, 3); x.nxgroup = NG_AUTO;
+  return x;
+}
+fn rf_ctor(this, n, a) {
+  var o, x, l, opts, nu;
+  if (NT == UNDEF) typeerr("Constructor Intl.RelativeTimeFormat requires 'new'");
+  o = inew(IK_RELTIME, NT); x = alloc(T_VEC, 34); l = canonlist(a[0]); opts = coerceopts(a[1]);
+  matcheropt(opts); nu = nuopt(opts); l = picklocale(l); x.lfnu = picknu(l, nu); setloc(x, l);
+  x.lfstyle = optidx(opts, "style", "long|short|narrow", 0); x.lftype = optidx(opts, "numeric", "always|auto", 0);
+  x.lfnum = plainnf(l, x.lfnu); o.d1 = x;
+  return o;
+}
+fn rtext(x, k, u) {
+  // a text for the style and unit, the short one if there is no narrow one
+  var r = iget(x, concat(k, concat(nthword("l|s|n", x.lfstyle), concat(u, " "))));
+  return r ? r : iget(x, concat(k, concat("s", concat(u, " "))));
+}
+var rfunit;
+fn relparts(x, v, unit) {
+  var i, l, r, t, s, neg;
+  v = tonumber(v); s = flat(tostring(unit));
+  i = segidx(s, "second|minute|hour|day|week|month|quarter|year"); if (i < 0) i = segidx(s, "seconds|minutes|hours|days|weeks|months|quarters|years");
+  if (i < 0) rangeerr(concat("Invalid unit argument for format() '", concat(s, "'")));
+  rfunit = nthword("second|minute|hour|day|week|month|quarter|year", i);
+  if (!finite(v)) rangeerr("The number of units must be finite");
+  l = list(); neg = isneg(v);
+  if (x.lftype) {
+    i = v == NZERO ? 0 : isint(v) ? intval(v) : 9;
+    if (i >= -2 && i <= 2) { t = at(splitstr(rtext(x, "Q", rfunit), '|'), i + 2); if (t.slen) { part(l, NP_LIT, t, 0); return l; } }
+  }
+  nvnum(v); nvS = 0; r = nfparts(x.lfnum, 0);
+  t = bycat(rtext(x, neg ? "T-" : "T+", rfunit), plcat(x.lfnum, 0));
+  expand(x.lfnum, l, t, r, NL_UNIT, 0, 0, 0);
+  return l;
+}
+fn rf_format(this, n, a) { var x = ineed(this, IK_RELTIME).d1; return joinparts(relparts(x, a[0], a[1])); }
+fn rf_parts(this, n, a) {
+  var x = ineed(this, IK_RELTIME).d1, l = relparts(x, a[0], a[1]), r = list(), i, o;
+  for (i = 0; i < l.llen; i += 3) { o = newplain(); createdata(o, "type", partname(at(l, i))); createdata(o, "value", at(l, i + 1)); if (at(l, i) != NP_LIT) createdata(o, "unit", rfunit); push(r, o); }
+  return arrfromlist(r);
+}
+fn rf_resolved(this, n, a) {
+  var x = ineed(this, IK_RELTIME).d1, o = newplain();
+  createdata(o, "locale", locstring(x.lfloc, 1)); createdata(o, "style", nthword("long|short|narrow", x.lfstyle)); createdata(o, "numeric", nthword("always|auto", x.lftype)); createdata(o, "numberingSystem", x.lfnu);
+  return o;
+}
+fn initlistfmt(o) {
+  var p;
+  iclass(o, "ListFormat", &lf_ctor, 0, IK_LIST); p = iproto(IK_LIST);
+  def(p, "resolvedOptions", &lf_resolved, 0); def(p, "format", &lf_format, 1); def(p, "formatToParts", &lf_parts, 1);
+  iclass(o, "RelativeTimeFormat", &rf_ctor, 0, IK_RELTIME); p = iproto(IK_RELTIME);
+  def(p, "resolvedOptions", &rf_resolved, 0); def(p, "format", &rf_format, 2); def(p, "formatToParts", &rf_parts, 2);
+}

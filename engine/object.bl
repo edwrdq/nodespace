@@ -117,9 +117,12 @@ fn slowarray(o) {
   if (!d) return 0;
   n = acap(d);
   o.d0 = 0;
+  if (ty(o) == T_ARGS) for (i = 0; i < n; i++) if (ty2(d[i + 2]) == T_BOX) o.d2 = d;
   for (i = 0; i < n; i++) if (d[i + 2]) addprop(o, mkint(i), ty2(d[i + 2]) == T_BOX ? d[i + 2].boxval : d[i + 2], 7);
 }
 macro ty2(v) = v % 2 ? 0 : ty(v);
+fn argcell(o, k) { var i; if (!o.d2 || !isint(k) || o.d0) return 0; i = intval(k); if (i >= acap(o.d2)) return 0; return ty2(o.d2[i + 2]) == T_BOX ? o.d2[i + 2] : 0; }
+fn argsync(o, k) { var b = argcell(o, k), p; if (b) { p = find(o, k); if (p) p[1] = b.boxval; } }
 hot fn growelems(o, i) {
   // make room for index i; returns 0 if the array should become sparse
   var d = o.d0, c = acap(d), n, e;
@@ -157,6 +160,7 @@ fn getown(o, k) {
           if (i < acap(o.d0)) { v = o.d0[i + 2]; if (v) return newdesc(ty2(v) == T_BOX ? v.boxval : v, 7); }
           return 0;
         }
+        if (t == T_ARGS) argsync(o, k);
       } else if (k == "length") if (t == T_ARRAY) return newdesc(mkint(o.d1), o.d2 ? 0 : F_W);
     case T_STRO:
       if (isint(k)) { i = intval(k); if (i < o.d0.slen) return newdesc(charstr(flat(o.d0)[i + 4]), F_E); }
@@ -262,6 +266,7 @@ fn defown(o, k, d) {
   }
   p = find(o, k);
   if (p) { p[1] = v; p[2] = fl; } else addprop(o, k, v, fl);
+  if (t == T_ARGS) { p = argcell(o, k); if (p) { if (fl < F_ACC) p.boxval = v; if (fl >= F_ACC || fl % 2 == 0) o.d2[intval(k) + 2] = 0; } }
   if (t == T_ARRAY) if (isint(k)) if (intval(k) >= o.d1) o.d1 = intval(k) + 1;
   return 1;
 }
@@ -352,6 +357,7 @@ hot fn getfrom(o, k, recv) {
       if (t == T_ARRAY || t == T_ARGS) {
         if (isint(k)) {
           if (o.d0) { i = intval(k); if (i < acap(o.d0)) { p = o.d0[i + 2]; if (p) return ty2(p) == T_BOX ? p.boxval : p; } o = o.proto; continue; }
+          if (t == T_ARGS) argsync(o, k);
         } else if (k == "length") if (t == T_ARRAY) return mkint(o.d1);
       } else if (t == T_PROXY) return proxyget(o, k, recv);
       else if (t == T_TYPED) { i = numerickey(k); if (i != -2) return tavalid(o, i) ? taget(o, i) : UNDEF; }
@@ -427,7 +433,7 @@ hot fn setprop(o, k, v, recv) {
     if (p) {
       if (p[2] >= F_ACC) { r = p[1].setter; if (r == UNDEF) return 0; call1(r, recv, v); return 1; }
       if (p[2] % 2 == 0) return 0;
-      if (o == recv) { p[1] = v; return 1; }
+      if (o == recv) { p[1] = v; if (t == T_ARGS) { p = argcell(o, k); if (p) p.boxval = v; } return 1; }
       break;
     }
     o = o.proto;
@@ -474,6 +480,7 @@ fn delete(o, k) {
   p = find(o, k);
   if (!p) return 1;
   if (p[2] / 4 % 2 == 0) return 0;
+  if (t == T_ARGS) if (argcell(o, k)) o.d2[intval(k) + 2] = 0;
   delprop(o, p);
   return 1;
 }
@@ -568,6 +575,7 @@ hot fn truthy(v) {
     case T_STR, T_ROPE: return v.slen > 0;
     case T_FLOAT: return v != NAN && v != NZERO;
     case T_BIGINT: return v.bigv != 0;
+    case T_NATIVE: return v.d0 != &h_dda;
     default: return 1;
   }
 }
@@ -683,6 +691,7 @@ fn typeof(v) {
     case T_STR, T_ROPE: return "string";
     case T_SYM: return "symbol";
     case T_BIGINT: return "bigint";
+    case T_NATIVE: return v.d0 == &h_dda ? "undefined" : "function";
     default: return callable(v) ? "function" : "object";
   }
 }
@@ -697,13 +706,14 @@ hot fn stricteq(a, b) {
   if (t == T_BIGINT) return u == T_BIGINT && a.bigv == b.bigv;
   return 0;
 }
+fn isdda(v) { return ty0(v) == T_NATIVE && v.d0 == &h_dda; }      // the object that pretends to be undefined
 fn looseeq(a, b) {
   var t = isint(a) ? T_FLOAT : ty(a), u = isint(b) ? T_FLOAT : ty(b);
   if (t == T_ROPE) t = T_STR;
   if (u == T_ROPE) u = T_STR;
   if (t == u || (t >= T_OBJ && u >= T_OBJ)) return stricteq(a, b);
   if ((t == T_UNDEF || t == T_NULL) && (u == T_UNDEF || u == T_NULL)) return 1;
-  if (t == T_UNDEF || t == T_NULL || u == T_UNDEF || u == T_NULL) return 0;
+  if (t == T_UNDEF || t == T_NULL || u == T_UNDEF || u == T_NULL) return isdda(a) || isdda(b);
   if (t >= T_OBJ) return looseeq(toprimitive(a, 0), b);
   if (u >= T_OBJ) return looseeq(a, toprimitive(b, 0));
   if (t == T_BOOL) return looseeq(tonumber(a), b);

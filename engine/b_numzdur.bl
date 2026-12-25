@@ -1,0 +1,85 @@
+// Intl.DurationFormat.
+fields 2 { dfloc, dfkey, dflang, dfnu, dfstyle, dffrac, dfunits, dfshow }      // the first four as in a number format; styles and displays per unit
+enum { DS_LONG, DS_SHORT, DS_NARROW, DS_NUMERIC, DS_2DIGIT }
+fn df_ctor(this, n, a) { var o; if (NT == UNDEF) typeerr("Constructor Intl.DurationFormat requires 'new'"); o = inew(IK_DURF, NT); o.d1 = mkdf(a[0], a[1]); return o; }
+fn mkdf(locs, opts) {
+  var x, l, nu, i, prev = -1, s, always, k, st;
+  x = alloc(T_VEC, 34); l = canonlist(locs); opts = getopts(opts);
+  matcheropt(opts); nu = nuopt(opts); l = picklocale(l); x.dfnu = picknu(l, nu); setloc(x, l);
+  st = optidx(opts, "style", "long|short|narrow|digital", 1); x.dfstyle = st;
+  x.dfunits = list(); x.dfshow = list();
+  for (i = 0; i < 10; i++) {
+    k = dfname(i); always = 1;
+    s = optidx(opts, k, i < 4 ? "long|short|narrow" : i < 7 ? "long|short|narrow|numeric|2-digit" : "long|short|narrow|numeric", -1);
+    if (s < 0) {
+      if (st == 3) { if (i < 4 || i > 6) always = 0; s = i < 4 ? DS_SHORT : DS_NUMERIC; }
+      else if (prev >= DS_NUMERIC) { if (i != 5 && i != 6) always = 0; s = DS_NUMERIC; }
+      else { always = 0; s = st; }
+    }
+    if (i > 6 && s == DS_NUMERIC) always = 0;
+    always = 1 - optidx(opts, tokey(concat(k, "Display")), "always|auto", 1 - always);
+    if (always && i > 6 && s == DS_NUMERIC) rangeerr(concat("Invalid value for option ", concat(k, "Display: always")));
+    if (prev >= DS_NUMERIC) {
+      if (s < DS_NUMERIC) rangeerr(concat("Invalid style for ", k));
+      if (i == 5 || i == 6) s = DS_2DIGIT;
+    }
+    push(x.dfunits, s); push(x.dfshow, always); prev = s;
+    if (i > 6 && s == DS_NUMERIC) prev = DS_NUMERIC;
+  }
+  x.dffrac = numopt(opts, "fractionalDigits", 0, 9, -1);
+  return x;
+}
+fn durarg(v) {
+  if (tkind(v) == TK_DUR) return v.d1;
+  if (!isstr(v) && !isobj(v)) typeerr("expected a string or an object");
+  return todur(v).d1;
+}
+fn dfparts(x, d) {
+  // the parts of a duration: type, text, and the unit's name or 0
+  var res = list(), cur = 0, i, j, s, v, e, y, p, sg = 1, done = 0, neg = dursign(d) < 0, need, un, r = list(), t;
+  for (i = 0; i < 10 && !done; i++) {
+    s = at(x.dfunits, i); v = d[i + 2]; e = 0; un = flat(dfname(i)); un = flat(substr(un, 0, un.slen - 1));
+    y = plainnf(x.dfloc, x.dfnu);
+    if (i > 5 && i < 9) if (at(x.dfunits, i + 1) == DS_NUMERIC) {
+      e = i == 6 ? -9 : i == 7 ? -6 : -3; v = d[11];
+      if (i < 9) v += d[10] * 1000; if (i < 8) v += d[9] * 1000000; if (i < 7) v += d[8] * 1000000000;
+      y.nxminf = x.dffrac < 0 ? 0 : x.dffrac; y.nxmaxf = x.dffrac < 0 ? 9 : x.dffrac; y.nxmode = 3; done = 1;
+    }
+    need = 0;
+    if (i == 5 && cur) need = at(x.dfshow, 6) || d[8] || d[9] || d[10] || d[11];
+    if (v || at(x.dfshow, i) || need) {
+      if (!sg) y.nxsign = 1;
+      if (s == DS_2DIGIT) y.nxmini = 2;
+      if (s >= DS_NUMERIC) y.nxgroup = NG_NONE; else { y.nxstyle = 3; y.nxunit = un; y.nxunitd = s == DS_LONG ? 2 : s == DS_SHORT ? 0 : 1; }
+      nvK = NV_FINITE; nvS = v < 0 || (v == 0 && sg && neg); nvM = iabs(v); nvE = e; sg = 0;
+      p = nfparts(y, 0);
+      if (cur) { t = cur; part(t, NP_LIT, streq(idstring(x.dfloc), "en-DK") ? "." : ":", 0); } else { t = list(); push(res, t); if (s >= DS_NUMERIC) cur = t; }
+      for (j = 0; j < p.llen; j += 3) part(t, at(p, j), at(p, j + 1), un);
+    }
+  }
+  // joined like a list of units
+  p = alloc(T_VEC, 34); p.lfloc = x.dfloc; p.lfkey = x.dfkey; p.lflang = x.dflang; p.lftype = 2; p.lfstyle = x.dfstyle == 3 ? 1 : x.dfstyle;
+  s = list(); for (i = 0; i < res.llen; i++) push(s, flat(joinparts(at(res, i))));
+  s = listparts(p, s); j = 0;
+  for (i = 0; i < s.llen; i += 3) if (at(s, i)) { t = at(res, j); j++; for (e = 0; e < t.llen; e++) push(r, at(t, e)); } else part(r, NP_LIT, at(s, i + 1), 0);
+  return r;
+}
+fn df_format(this, n, a) { var x = ineed(this, IK_DURF).d1, d = durarg(a[0]); return joinparts(dfparts(x, d)); }
+fn df_parts(this, n, a) {
+  var x = ineed(this, IK_DURF).d1, d = durarg(a[0]), l, r = list(), i, o;
+  l = dfparts(x, d);
+  for (i = 0; i < l.llen; i += 3) { o = newplain(); createdata(o, "type", partname(at(l, i))); createdata(o, "value", at(l, i + 1)); if (at(l, i + 2)) createdata(o, "unit", at(l, i + 2)); push(r, o); }
+  return arrfromlist(r);
+}
+fn df_resolved(this, n, a) {
+  var x = ineed(this, IK_DURF).d1, o = newplain(), i, k;
+  createdata(o, "locale", locstring(x.dfloc, 1)); createdata(o, "numberingSystem", x.dfnu); createdata(o, "style", nthword("long|short|narrow|digital", x.dfstyle));
+  for (i = 0; i < 10; i++) { k = dfname(i); createdata(o, k, nthword("long|short|narrow|numeric|2-digit", at(x.dfunits, i))); createdata(o, tokey(concat(k, "Display")), at(x.dfshow, i) ? "always" : "auto"); }
+  if (x.dffrac >= 0) createdata(o, "fractionalDigits", mkint(x.dffrac));
+  return o;
+}
+fn initdurfmt(o) {
+  var p;
+  iclass(o, "DurationFormat", &df_ctor, 0, IK_DURF); p = iproto(IK_DURF);
+  def(p, "resolvedOptions", &df_resolved, 0); def(p, "format", &df_format, 1); def(p, "formatToParts", &df_parts, 1);
+}

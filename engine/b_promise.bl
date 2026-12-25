@@ -76,23 +76,27 @@ fn runreaction(r, v, state) {
     if (r[5]) capresolve(r[5], x);
   } else if (r[5]) { if (state == 1) capresolve(r[5], v); else capreject(r[5], v); }
 }
-fn runjobs() {
+fn drainjobs() {
   var j, s = sp, t;
-  while (1) {
-    while (jobhead < jobs.llen) {
-      j = at(jobs, jobhead); jobs.lvec[jobhead + 2] = 0; jobhead++;
-      if (j[2] == 0) runreaction(j[3], j[4], j[5]);
-      else {
-        mkresolvers(j[3]); t = rejecter;
-        try { call2(j[5], j[4], resolver, rejecter); } catch (e) { sp = s; call1(t, UNDEF, e); }
-      }
-      sp = s;
-      if (alloced > gclimit) gc();
-      if (jobhead > 1000) { copychars(jobs.lvec + 2, jobs.lvec + 2 + jobhead, jobs.llen - jobhead); jobs.llen -= jobhead; jobhead = 0; }
+  while (jobhead < jobs.llen) {
+    j = at(jobs, jobhead); jobs.lvec[jobhead + 2] = 0; jobhead++;
+    if (j[2] == 0) runreaction(j[3], j[4], j[5]);
+    else {
+      mkresolvers(j[3]); t = rejecter;
+      try { call2(j[5], j[4], resolver, rejecter); } catch (e) { sp = s; call1(t, UNDEF, e); }
     }
-    jobs.llen = jobhead = 0;
-    checkunhandled();
-    if (!runtimer()) return 0;
+    sp = s;
+    if (alloced > gclimit) gc();
+    if (jobhead > 1000) { copychars(jobs.lvec + 2, jobs.lvec + 2 + jobhead, jobs.llen - jobhead); jobs.llen -= jobhead; jobhead = 0; }
+  }
+  jobs.llen = jobhead = 0;
+  checkunhandled();
+}
+fn runjobs() {
+  while (1) {
+    drainjobs();
+    if (agents.llen || waiters.llen) { if (!agidle()) return 0; }
+    else if (!runtimer()) return 0;
   }
 }
 fn checkunhandled() {

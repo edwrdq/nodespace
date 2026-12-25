@@ -51,21 +51,6 @@ fn wellformed(s, fix) {
 }
 fn sp2_iswell(this, n, a) { return mkbool(wellformed(flat(thisstr(this)), 0)); }
 fn sp2_towell(this, n, a) { return wellformed(flat(thisstr(this)), 1); }
-fn sp2_localecmp(this, n, a) { var s = thisstr(this), t = tostring(a[0]); return mkint(localecmp(normalize(s, 0, 0), normalize(t, 0, 0))); }
-fn localecmp(s, t) {
-  // letters first by base letter, then lower case before upper case
-  var i, n = s.slen < t.slen ? s.slen : t.slen, x, y, tie = 0;
-  s = flat(s); t = flat(t);
-  for (i = 0; i < n; i++) {
-    x = s[i + 4]; y = t[i + 4];
-    if (x != y) {
-      if (collkey(x) != collkey(y)) return collkey(x) < collkey(y) ? -1 : 1;
-      if (!tie) tie = x > y ? -1 : 1;
-    }
-  }
-  return s.slen < t.slen ? -1 : s.slen > t.slen ? 1 : tie;
-}
-fn collkey(c) { if (c >= 'A' && c <= 'Z') return c + 1032; if (c >= 'a' && c <= 'z') return c + 1000; if (isdigit(c)) return c + 500; return c < 128 ? c : c + 2000; }
 fn padstr(this, a, front) {
   var s = thisstr(this), n = tolength(a[0]), f, b, i, k;
   if (n <= s.slen) return s;

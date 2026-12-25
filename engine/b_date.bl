@@ -153,18 +153,6 @@ fn dp_todate(this, n, a) { return datestr(thisdate(this), 1); }
 fn dp_totime(this, n, a) { return datestr(thisdate(this), 2); }
 fn dp_toutc(this, n, a) { return datestr(thisdate(this), 3); }
 fn dp_toiso(this, n, a) { return datestr(thisdate(this), 4); }
-fn locdate(v, mode) {
-  var b = list(), h;
-  if (v == NAN) return "Invalid Date";
-  civil(intval(v));
-  if (mode != 2) { pad(b, dt[1] + 1, 1); push(b, '/'); pad(b, dt[2], 1); push(b, '/'); dyear(b, dt[0]); }
-  if (mode == 0) { push(b, ','); push(b, ' '); }
-  if (mode != 1) { h = dt[3] % 12; pad(b, h ? h : 12, 1); push(b, ':'); pad(b, dt[4], 2); push(b, ':'); pad(b, dt[5], 2); bufs(b, dt[3] < 12 ? " AM" : " PM"); }
-  return bufstr(b);
-}
-fn dp_loc(this, n, a) { return locdate(thisdate(this), 0); }
-fn dp_locd(this, n, a) { return locdate(thisdate(this), 1); }
-fn dp_loct(this, n, a) { return locdate(thisdate(this), 2); }
 fn dp_tojson(this, n, a) { var o = toobject(this), v = toprimitive(o, 1); if (isnum(v)) if (!finite(v)) return NULL; return call0(get(o, "toISOString"), o); }
 fn dp_getfield(this, n, a) { var v = thisdate(this), k = CALLEE.d4; if (v == NAN) return NAN; civil(intval(v)); return mkint(k == 8 ? dt[0] - 1900 : dt[k]); }
 fn dp_time(this, n, a) { return thisdate(this); }

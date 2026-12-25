@@ -1,0 +1,499 @@
+// Intl.DateTimeFormat. Patterns come from tools/gen_dates.js: \x01 and a letter stand for a field.
+fields 2 { dxloc, dxkey, dxlang, dxnu, dxli, dxcal, dxzone, dxhc, dxf, dxds, dxts, dxany, dxbound, dxdkey, dxpat, dxnf, dxkinds }      // the first four as in a number format
+// the fields a format may have; the value is the width: 1 numeric, 2 two digits, 3 short, 4 long, 5 narrow (0 none)
+enum { DF_WEEKDAY, DF_ERA, DF_YEAR, DF_MONTH, DF_DAY, DF_PERIOD, DF_HOUR, DF_MINUTE, DF_SECOND, DF_FRAC, DF_ZONE, DF_COUNT }
+enum { HC_11, HC_12, HC_23, HC_24 }
+enum { DR_DATE, DR_TIME, DR_ANY, DR_ALL, DR_YM, DR_MD }
+fn dfieldname(i) { return nthword("weekday|era|year|month|day|dayPeriod|hour|minute|second|fractionalSecondDigits|timeZoneName", i); }
+
+// ---- locale data ----
+fn dget(x, k) {
+  // like iget, with the regional variant this locale takes its dates from
+  var i, r;
+  for (i = 0; i < x.dxdkey.llen; i++) { r = chunkget(x.dxlang, concat(k, at(x.dxdkey, i))); if (r) return r; }
+  return 0;
+}
+fn setdatekeys(x) {
+  var k = iget(x, "Ga"), w, i;
+  x.dxdkey = x.dxkey;
+  if (!k) return 0;
+  // the alias, then everything shorter
+  w = splitstr(k, '-'); x.dxdkey = list();
+  for (i = w.llen; i; i--) push(x.dxdkey, joinstrs(w, 0, i));
+}
+fn calkey(x) { var c = x.dxcal; return c >= C_ICIVIL && c <= C_IUMAL ? "islamic " : concat(calname(c), " "); }
+fn calget(x, k) {
+  // a text for the calendar: the language's, English, the language's for the Gregorian calendar
+  var r = dget(x, concat(k, calkey(x)));
+  if (!r && x.dxcal != C_GREG && k[5] == 'n') r = chunkget(langtab(0), concat(k, concat(calkey(x), "en")));
+  return r ? r : dget(x, concat(k, "gregory "));
+}
+fn nametext(x, i) {
+  // list i of names: 0..5 months, 6..11 weekdays, 12..14 eras; a short text "=c" means the same as list c
+  var g = i >= 6 && i < 12, k = newstr(3), r;
+  k[4] = 'G'; k[5] = 'n'; k[6] = 'a' + i;
+  r = g ? dget(x, concat(k, "gregory ")) : calget(x, k);
+  if (r.slen == 2) if (r[4] == '=') return nametext(x, r[5] - 'a');
+  return r;
+}
+fn nameat(x, i, k) { var l = splitstr(nametext(x, i), 4); return at(l, k < l.llen ? k : l.llen - 1); }
+
+// ---- patterns ----
+fn tpat(x, i) { return nthword(dget(x, "Gt"), i); }
+fn replacefield(p, a, b) {
+  // field letter a becomes b
+  var i, r;
+  p = flat(p); r = newstr(p.slen); copychars(r + 4, p + 4, p.slen);
+  for (i = 0; i + 1 < p.slen; i++) if (r[i + 4] == 1) { if (r[i + 5] == a) r[i + 5] = b; i++; }
+  return r;
+}
+fn hasfield(p, a) { var i; p = flat(p); for (i = 0; i + 1 < p.slen; i++) if (p[i + 4] == 1) { if (p[i + 5] == a) return 1; i++; } return 0; }
+fn datepat(x, f) {
+  // the pattern for the date fields in f
+  var w = f[DF_WEEKDAY], m = f[DF_MONTH], y = f[DF_YEAR], d = f[DF_DAY], k, r, e = f[DF_ERA], cal = x.dxcal;
+  if (!w && !m && !y && !d) return e ? "\x01g" : "";
+  k = newstr(4); k[4] = 'G'; k[5] = 'd'; k[6] = '0' + (e != 0); k[7] = '0' + (w == 0 ? 0 : w == 4 ? 2 : 1);
+  if (m > 5) m = 0; if (y > 2) y = 1; if (d > 2) d = 1;
+  r = nthword(calget(x, k), m * 9 + y * 3 + d);
+  if (w == 5) r = replacefield(r, 'e', 'i');
+  return r;
+}
+fn timepat(x, f) {
+  // the pattern for the time fields in f
+  var h = f[DF_HOUR], m = f[DF_MINUTE], s = f[DF_SECOND], r, i, z, b, p = f[DF_PERIOD];
+  if (h) {
+    i = h == 2 ? 3 : 0; if (m) i++; if (s) i = (h == 2 ? 3 : 0) + 2;
+    if (x.dxhc >= HC_23) i += 12; else if (p) i += 6;
+    r = tpat(x, i);
+  } else if (m && s) r = tpat(x, 24); else if (m) r = tpat(x, 25); else if (s) r = tpat(x, 26); else r = "";
+  if (!h && p) r = "\x01b";
+  if (f[DF_FRAC]) {
+    r = flat(r); z = list();
+    if (!m && !s && !h) return "\x01f";
+    for (i = 0; i < r.slen; i++) { push(z, r[i + 4]); if (r[i + 4] == 1) { i++; push(z, r[i + 4]); if (r[i + 4] == 's' || r[i + 4] == 'S') { push(z, 1); push(z, '.'); push(z, 1); push(z, 'f'); } } }
+    b = bufstr(z); r = s ? b : concat(r, " \x01f");
+  }
+  return r;
+}
+fn fillpat(p, a, b) {
+  // \x02 becomes a, \x03 becomes b
+  var r = list(), i;
+  p = flat(p);
+  for (i = 0; i < p.slen; i++) if (p[i + 4] == 2) bufs(r, a); else if (p[i + 4] == 3) bufs(r, b); else push(r, p[i + 4]);
+  return bufstr(r);
+}
+fn joinpat(x, d, t, g) { return !flat(d).slen ? t : !flat(t).slen ? d : fillpat(tpat(x, g), d, t); }
+fn fieldspat(x, f) {
+  var d = datepat(x, f), t = timepat(x, f), m = f[DF_MONTH], g;
+  if (f[DF_ZONE]) { if (flat(t).slen) t = fillpat(tpat(x, 27), t, 0); else if (flat(d).slen) d = fillpat(tpat(x, 28), d, 0); else t = "\x01z"; }
+  g = m == 4 ? f[DF_WEEKDAY] ? 29 : 30 : m == 3 ? 31 : !m && !f[DF_DAY] && !f[DF_YEAR] && f[DF_WEEKDAY] ? 33 : 32;
+  return joinpat(x, d, t, g);
+}
+fn stylepat(x, ds, ts, zone) {
+  // the pattern for a date style and a time style, 1 to 4 or 0; without the zone if zone is 0
+  var d = "", t = "";
+  if (ds) d = nthword(calget(x, "Gds"), ds - 1);
+  if (ts) t = tpat(x, (x.dxhc >= HC_23 ? 38 + 4 : 38) + (zone || ts > 2 ? ts : 3) - 1);
+  return joinpat(x, d, t, 33 + ds);
+}
+fn newfields() { var f = rawtable(DF_COUNT + 2) + 2, i; for (i = 0; i < DF_COUNT; i++) f[i] = 0; return f; }
+fn defaults(f, r) {
+  if (r == DR_DATE || r == DR_ANY || r == DR_ALL || r == DR_YM || r == DR_MD) { if (r != DR_MD) f[DF_YEAR] = 1; f[DF_MONTH] = 1; if (r != DR_YM) f[DF_DAY] = 1; }
+  if (r == DR_TIME || r == DR_ALL) { f[DF_HOUR] = 1; f[DF_MINUTE] = 1; f[DF_SECOND] = 1; }
+}
+fn inkind(i, r) {
+  // does a kind of value have field i?
+  switch (r) {
+    case DR_DATE: return i == DF_WEEKDAY || i == DF_YEAR || i == DF_MONTH || i == DF_DAY;
+    case DR_TIME: return i >= DF_PERIOD && i <= DF_FRAC;
+    case DR_YM: return i == DF_YEAR || i == DF_MONTH;
+    case DR_MD: return i == DF_MONTH || i == DF_DAY;
+  }
+  return i != DF_ERA && i != DF_ZONE;
+}
+fn kindpat(x, r, zoned) {
+  // the pattern for a Temporal value that has the fields of r; 0 if it has none of those asked for
+  var f = newfields(), i, any = 0, has = 0, s = x.dxf;
+  if (x.dxds || x.dxts) {
+    if (r == DR_ANY) return stylepat(x, x.dxds, x.dxts, zoned);
+    if (r == DR_TIME) return x.dxts ? stylepat(x, 0, x.dxts, 0) : 0;
+    if (!x.dxds) return 0;
+    if (r == DR_DATE) return stylepat(x, x.dxds, 0, 0);
+    f[DF_MONTH] = x.dxds < 3 ? 4 : x.dxds == 3 ? 3 : 1; if (r == DR_YM) f[DF_YEAR] = x.dxds == 4 ? 2 : 1; else f[DF_DAY] = 1;
+    return fieldspat(x, f);
+  }
+  // x.dxany: some field was asked for explicitly
+  if (x.dxany) for (i = 0; i < DF_COUNT; i++) if (i != DF_ERA && i != DF_ZONE && s[i]) { any = 1; if (inkind(i, r)) { f[i] = s[i]; has = 1; } }
+  if (!has) { if (any) return 0; defaults(f, r == DR_ANY ? DR_ALL : r); }
+  if (r != DR_TIME && r != DR_MD) f[DF_ERA] = s[DF_ERA];
+  if (zoned) f[DF_ZONE] = s[DF_ZONE];
+  return fieldspat(x, f);
+}
+
+// ---- options ----
+fn pickcal(s) {
+  // a calendar we have, or -1
+  if (streq(s, "islamic")) return C_ITBLA;
+  if (lowertag(s)) return calfind(s);
+  return -1;
+}
+fn mkdtf(locs, o, required, dflt, zone) {
+  // zone: the time zone of a ZonedDateTime that is formatted, or 0
+  var x = alloc(T_VEC, 34), l, ca, nu, h12, hc, r, v, z, i, f, need = 1, k, c, ex = 0, hd;
+  l = canonlist(locs); o = coerceopts(o); matcheropt(o);
+  ca = stropt(o, "calendar"); if (ca) { v = validtype(ca); if (!v) badopt("calendar", ca); ca = canonu("ca", v); }
+  nu = nuopt(o);
+  v = rawopt(o, "hour12"); h12 = v == UNDEF ? -1 : truthy(v);
+  hc = optidx(o, "hourCycle", "h11|h12|h23|h24", -1); if (h12 >= 0) hc = -1;
+  l = picklocale(l); r = rlreq;
+  x.dxnu = picknu(l, nu);
+  c = -1; if (r) { v = kwget(r, "ca"); if (v) { c = pickcal(v); if (c >= 0) { k = ca ? pickcal(ca) : -1; if (k < 0 || k == c) kwset(l, "ca", calname(c)); } } }
+  if (ca) { k = pickcal(ca); if (k >= 0) c = k; }
+  if (c < 0) c = pickcal(at(splitstr(regionget("c", l), ' '), 0));
+  if (c < 0) c = C_GREG;
+  k = -1; if (r) { v = kwget(r, "hc"); if (v) { k = segidx(v, "h11|h12|h23|h24"); if (k >= 0 && h12 < 0 && (hc < 0 || hc == k)) kwset(l, "hc", v); } }
+  if (hc < 0) hc = h12 < 0 ? k : -1;
+  if (hc < 0) { hd = segidx(at(splitstr(hourcycles(l), ' '), 0), "h11|h12|h23|h24"); hc = h12 < 0 ? hd : h12 ? hd == HC_11 ? HC_11 : HC_12 : HC_23; }
+  x.dxhc = hc; x.dxcal = c;
+  setloc(x, l); x.dxli = langnum(l); setdatekeys(x);
+  v = rawopt(o, "timeZone");
+  if (zone) { if (v != UNDEF) typeerr("timeZone is not allowed when formatting a Temporal.ZonedDateTime"); z = zone; }
+  else if (v == UNDEF) z = mkzone("UTC", 0, 0);
+  else { v = tostring(v); z = zoneof(v); if (!z) rangeerr(concat("Invalid time zone specified: ", v)); }
+  x.dxzone = z;
+  f = newfields(); x.dxf = f; x.dxkinds = f - 2;
+  for (i = 0; i < DF_COUNT; i++) {
+    if (i == DF_FRAC) f[i] = numopt(o, "fractionalSecondDigits", 1, 3, 0);
+    else if (i == DF_ZONE) f[i] = optidx(o, "timeZoneName", "short|long|shortOffset|longOffset|shortGeneric|longGeneric", -1) + 1;
+    else {
+      k = optidx(o, dfieldname(i), i == DF_YEAR || i == DF_DAY || (i >= DF_HOUR && i <= DF_SECOND) ? "numeric|2-digit" : i == DF_MONTH ? "numeric|2-digit|short|long|narrow" : "narrow|short|long", -1);
+      f[i] = k < 0 ? 0 : i == DF_WEEKDAY || i == DF_ERA || i == DF_PERIOD ? k == 0 ? 5 : k + 2 : k + 1;
+    }
+    if (f[i]) ex = 1;
+  }
+  optidx(o, "formatMatcher", "basic|best fit", 1);
+  x.dxds = optidx(o, "dateStyle", "full|long|medium|short", -1) + 1; x.dxts = optidx(o, "timeStyle", "full|long|medium|short", -1) + 1;
+  if (x.dxds || x.dxts) {
+    if (ex) typeerr("Can't set other date or time options when dateStyle or timeStyle is used");
+    if (required == DR_DATE && x.dxts) typeerr("Invalid option : timeStyle");
+    if (required == DR_TIME && x.dxds) typeerr("Invalid option : dateStyle");
+    x.dxpat = stylepat(x, x.dxds, x.dxts, 1);
+  } else {
+    for (i = 0; i < DF_COUNT; i++) if (f[i] && inkind(i, required)) need = 0;
+    for (i = 0; i < DF_COUNT; i++) if (f[i] && i != DF_ERA && i != DF_ZONE) x.dxany = 1;
+    if (need) defaults(f, dflt);
+    if (need && zone && !f[DF_ZONE]) f[DF_ZONE] = 1;
+    x.dxpat = fieldspat(x, f);
+  }
+  return x;
+}
+
+// ---- a moment to format: local day, nanoseconds of the day, zone offset; kind: -1 a time value, otherwise a Temporal kind ----
+fields 2 { mted, mtns, mtoff, mtkind, mtcal, mtms }
+fn momentof(x, v) {
+  var m = alloc(T_VEC, 10), k = tkind(v), t;
+  m.mtkind = k; m.mtcal = -1;
+  if (k == TK_ZDT) typeerr("Temporal.ZonedDateTime is not supported in DateTimeFormat");
+  if (k == TK_DUR) k = -1;
+  if (k == TK_DATE || k == TK_DT || k == TK_YM || k == TK_MD) {
+    m.mted = v.d1; m.mtns = k == TK_DT ? v.d2 : NSD / 2; m.mtcal = v.d3;
+    if (v.d3 != x.dxcal && (v.d3 != C_ISO || k == TK_YM || k == TK_MD)) rangeerr("the calendar of the value does not match the calendar of the format");
+    return m;
+  }
+  if (k == TK_TIME) { m.mted = 0; m.mtns = v.d2; return m; }
+  if (k == TK_INST) t = v.d1;
+  else {
+    if (v == UNDEF) v = mkint(EPOCH + now); else v = tonumber(v);
+    if (!finite(v)) rangeerr("Invalid time value");
+    v = timeclip(trunc(v)); if (v == NAN) rangeerr("Invalid time value");
+    t = intval(v) * 1000000; m.mtkind = -1;
+  }
+  return setmoment(x, m, t);
+}
+fn setmoment(x, m, t) { m.mtms = t; m.mtoff = tzoff(x.dxzone, t); t += m.mtoff; m.mted = fdiv(t, NSD); m.mtns = fmodi(t, NSD); return m; }
+fn momentpat(x, k) {
+  var r;
+  switch (k) {
+    case TK_DATE: r = kindpat(x, DR_DATE, 0);
+    case TK_TIME: r = kindpat(x, DR_TIME, 0);
+    case TK_YM: r = kindpat(x, DR_YM, 0);
+    case TK_MD: r = kindpat(x, DR_MD, 0);
+    case TK_DT: r = kindpat(x, DR_ANY, 0);
+    case TK_INST: r = kindpat(x, DR_ANY, 1);
+    default: return x.dxpat;
+  }
+  if (!r) typeerr("the format has no field that the value has");
+  return r;
+}
+
+// ---- writing ----
+enum { DP_LIT, DP_WEEKDAY, DP_ERA, DP_YEAR, DP_RYEAR, DP_YNAME, DP_MONTH, DP_DAY, DP_PERIOD, DP_HOUR, DP_MINUTE, DP_SECOND, DP_FRAC, DP_ZONE }
+fn dpname(i) { return nthword("literal|weekday|era|year|relatedYear|yearName|month|day|dayPeriod|hour|minute|second|fractionalSecond|timeZoneName", i); }
+fn two(x, n) { var b = list(); pad(b, n, 2); return nudigits(x.dxnf, bufstr(b)); }
+fn dnumtext(x, n) { return n < 0 ? concat("-", dnumtext(x, 0 - n)) : nudigits(x.dxnf, flat(inttostr(n, 10))); }
+fn offtext(x, off, long, utc) {
+  // GMT+5:30, or with two digits everywhere in the long form
+  var b = list(), a = iabs(off) / 1000000000, h = a / 3600, m = a / 60 % 60, s = a % 60, z = dget(x, "Gz");
+  bufs(b, nthword(z, 2));
+  if (!a && !utc) return bufstr(b);
+  push(b, off < 0 ? '-' : '+'); if (long) pad(b, h, 2); else bufs(b, inttostr(h, 10));
+  if (m || long || s) { push(b, ':'); pad(b, m, 2); } if (s) { push(b, ':'); pad(b, s, 2); }
+  return nudigits_(x, bufstr(b));
+}
+fn nudigits_(x, s) {
+  // digits in the numbering system, everything else unchanged
+  var b = list(), i;
+  if (streq(x.dxnu, "latn")) return s;
+  for (i = 0; i < s.slen; i++) if (isdigit(s[i + 4])) bufs(b, nudigits(x.dxnf, charstr(s[i + 4]))); else push(b, s[i + 4]);
+  return bufstr(b);
+}
+fn zonetext(x, m) {
+  var st = x.dxts ? x.dxts == 1 ? 2 : 1 : x.dxf[DF_ZONE], z = x.dxzone, r = 0, i, j, u, utc = streq(z.zid, "UTC") || (z.zidx && zoneprimary(z.zidx) == -1);
+  if (utc && st < 3) return nthword(dget(x, "Gz"), st - 1);
+  if (st != 3 && st != 4 && z.zidx) {
+    r = chunkget(x.dxlang, concat("Gx", concat(lowercase(flat(z.zid)), concat(" ", intlname(x.dxli)))));
+    if (!r) { i = zoneprimary(z.zidx); if (i > 0) r = chunkget(x.dxlang, concat("Gx", concat(lowercase(flat(zonename(i))), concat(" ", intlname(x.dxli))))); }
+    if (r) {
+      j = zoneoff(z.zidx, 1609804800) * 1000000000; u = zoneoff(z.zidx, 1625443200) * 1000000000;
+      if (m.mtoff == j || m.mtoff == u) return nthword(r, st > 4 ? st - 1 : (st - 1) * 2 + (m.mtoff != j));
+    }
+  }
+  return offtext(x, m.mtoff, st % 2 == 0, st > 2);
+}
+fn intlname(i) { return at(splitstr("en de fr es it pt nl sv pl ru tr sl ja ko zh ar fa hi he th", ' '), i); }
+fn eratext(x, m) {
+  var c = x.dxcal, w = x.dxf[DF_ERA], i, e = 6;
+  i = 12 + (w == 4 ? 1 : w == 5 ? 2 : 0);
+  if (c == C_ISO) c = C_GREG;
+  if (c == C_JAPAN) { e = m.mted >= 18017 ? 6 : m.mted >= 6947 ? 5 : m.mted >= -15713 ? 4 : m.mted >= -20974 ? 3 : m.mted >= -35428 ? 2 : -1; if (e < 0) { c = x.dxcal; x.dxcal = C_GREG; w = nameat(x, i, cY > 0 ? 6 : 0); x.dxcal = c; return w; } }
+  else if (c >= C_ICIVIL && c <= C_IUMAL) { if (cY <= 0) return "BH"; }
+  else if (cY <= 0) e = 0;
+  return nameat(x, i, e);
+}
+fn cyclename(x) {
+  // the name of a year in the cycle of sixty
+  var i = fmodi(cY - 4, 60), s, b;
+  if (x.dxli == 14 || x.dxli == 12) {
+    s = newstr(2); b = rawtable(26) + 2;
+    b[0] = 0x7532; b[1] = 0x4E59; b[2] = 0x4E19; b[3] = 0x4E01; b[4] = 0x620A; b[5] = 0x5DF1; b[6] = 0x5E9A; b[7] = 0x8F9B; b[8] = 0x58EC; b[9] = 0x7678;
+    b[10] = 0x5B50; b[11] = 0x4E11; b[12] = 0x5BC5; b[13] = 0x536F; b[14] = 0x8FB0; b[15] = 0x5DF3; b[16] = 0x5348; b[17] = 0x672A; b[18] = 0x7533; b[19] = 0x9149; b[20] = 0x620C; b[21] = 0x4EA5;
+    s[4] = b[i % 10]; s[5] = b[10 + i % 12];
+    return s;
+  }
+  return concat(nthword("jia|yi|bing|ding|wu|ji|geng|xin|ren|gui", i % 10), concat("-", nthword("zi|chou|yin|mao|chen|si|wu|wei|shen|you|xu|hai", i % 12)));
+}
+fn monthtext(x, form) {
+  // the month in cY, cM: form is the letter in the pattern
+  var k = mcode(x.dxcal, cY, cM), n = k / 2, leap = k % 2, i, r;
+  if (x.dxcal == C_HEBREW) { if (leap || n >= 6) n++; }
+  if (form == 'n' || form == 'N') { r = form == 'N' ? two(x, n) : dnumtext(x, n); return leap && x.dxcal >= C_CHINESE ? concat(r, "bis") : r; }
+  i = form == 'a' ? 0 : form == 'A' ? 1 : form == 'w' ? 2 : form == 'W' ? 3 : form == 't' ? 4 : 5;
+  if (x.dxcal == C_HEBREW && n == 7 && hebleap(cY) && i < 4) return x.dxli ? nameat(x, i, 6) : "Adar II";
+  r = nameat(x, i, x.dxcal >= C_CHINESE ? lunarpos(x, i, n) : n - 1);
+  return leap && x.dxcal >= C_CHINESE ? concat(r, "bis") : r;
+}
+fn lunarpos(x, i, n) {
+  // month n in a list that may hold leap months too, each after its month and ending in "bis"
+  var l = splitstr(nametext(x, i), 4), j, s, k = 0;
+  for (j = 0; j < l.llen; j++) { s = at(l, j); if (s.slen > 3) if (s[s.slen + 1] == 'b' && s[s.slen + 2] == 'i' && s[s.slen + 3] == 's') continue; k++; if (k == n) return j; }
+  return n - 1;
+}
+fn periodtext(x, m, flex, exact) {
+  // am and pm, or the part of the day
+  var h = m.mtns / 3600000000000, l = dget(x, "Gp"), w, i;
+  if (!flex) return at(splitstr(nthword(l, 0), 4), h >= 12);
+  w = x.dxf[DF_PERIOD]; l = splitstr(nthword(l, w == 4 ? 2 : w == 5 ? 3 : 1), 4);
+  if (h == 12 && exact) { i = 24; if (at(l, 24).slen) return at(l, 24); }
+  i = h; while (i && !at(l, i).slen) i--;
+  return at(l, i);
+}
+fn dpush(r, t, s) {
+  // add a part; literals next to each other are joined
+  if (!flat(s).slen) return 0;
+  if (t == DP_LIT && r.llen) if (at(r, r.llen - 3) == DP_LIT) { r.lvec[r.llen] = concat(at(r, r.llen - 2), s); return 0; }
+  part(r, t, s, 0);
+}
+fn dparts(x, m, p) {
+  // the parts of a moment in a pattern
+  var r = list(), i, c, b = list(), t = m.mtns / 1000000, h, u, w, y, s, sec;
+  if (!x.dxnf) { x.dxnf = alloc(T_VEC, 34); copyhead(x.dxnf, x); }
+  p = flat(p); caldate(x.dxcal, m.mted); y = cY; w = cM; u = cD; eraof(x.dxcal == C_ISO ? C_GREG : x.dxcal, y, m.mted); h = t / 3600000; sec = t / 1000 % 60;
+  for (i = 0; i < p.slen; i++) {
+    c = p[i + 4];
+    if (c != 1) { push(b, c); continue; }
+    if (b.llen) { dpush(r, DP_LIT, bufstr(b)); b = list(); }
+    i++; cY = y; cM = w; cD = u;
+    switch (p[i + 4]) {
+      case 'y': dpush(r, DP_YEAR, dnumtext(x, erY));
+      case 'Y': dpush(r, DP_YEAR, two(x, iabs(erY) % 100));
+      case 'r': dpush(r, DP_RYEAR, dnumtext(x, y));
+      case 'U': dpush(r, DP_YNAME, cyclename(x));
+      case 'n', 'N', 'a', 'A', 'w', 'W', 't', 'T': dpush(r, DP_MONTH, monthtext(x, p[i + 4]));
+      case 'd': dpush(r, DP_DAY, dnumtext(x, u));
+      case 'D': dpush(r, DP_DAY, two(x, u));
+      case 'e', 'E', 'i': c = p[i + 4]; s = p.slen == 2; dpush(r, DP_WEEKDAY, nameat(x, 6 + (c == 'e' ? 0 : c == 'E' ? 2 : 4) + s, fmodi(m.mted + 4, 7)));
+      case 'g': dpush(r, DP_ERA, eratext(x, m));
+      case 'h', 'H':
+        c = x.dxhc == HC_11 ? h % 12 : x.dxhc == HC_12 ? (h + 11) % 12 + 1 : x.dxhc == HC_23 ? h : (h + 23) % 24 + 1;
+        dpush(r, DP_HOUR, p[i + 4] == 'H' ? two(x, c) : dnumtext(x, c));
+      case 'm': dpush(r, DP_MINUTE, dnumtext(x, t / 60000 % 60));
+      case 'M': dpush(r, DP_MINUTE, two(x, t / 60000 % 60));
+      case 's': dpush(r, DP_SECOND, dnumtext(x, sec));
+      case 'S': dpush(r, DP_SECOND, two(x, sec));
+      case '.': dpush(r, DP_LIT, sym(x.dxnf, 0));
+      case 'f': c = x.dxf[DF_FRAC]; s = list(); pad(s, t % 1000 / (c == 1 ? 100 : c == 2 ? 10 : 1), c); dpush(r, DP_FRAC, nudigits(x.dxnf, bufstr(s)));
+      case 'p': dpush(r, DP_PERIOD, periodtext(x, m, 0, 0));
+      case 'b': dpush(r, DP_PERIOD, periodtext(x, m, 1, !(hasfield(p, 'M') && t / 60000 % 60) && !(hasfield(p, 'S') && sec)));
+      default: dpush(r, DP_ZONE, zonetext(x, m));
+    }
+  }
+  if (b.llen) dpush(r, DP_LIT, bufstr(b));
+  return r;
+}
+fn copyhead(a, x) { a.nxloc = x.dxloc; a.nxkey = x.dxkey; a.nxlang = x.dxlang; a.nxnu = x.dxnu; }
+fn dpartsarr(l, src) {
+  var r = list(), i, o;
+  for (i = 0; i < l.llen; i += 3) {
+    o = newplain(); createdata(o, "type", dpname(at(l, i))); createdata(o, "value", at(l, i + 1));
+    if (src) createdata(o, "source", nthword("startRange|endRange|shared", at(l, i + 2)));
+    push(r, o);
+  }
+  return arrfromlist(r);
+}
+
+// ---- ranges ----
+fn fieldrank(c) {
+  // how large the unit of a field is: 1 year, 2 month, 3 day, 4 half day, 5 hour, 6 minute, 7 second, 8 fraction
+  switch (c) {
+    case 'g', 'y', 'Y', 'r', 'U': return 1;
+    case 'n', 'N', 'a', 'A', 'w', 'W', 't', 'T': return 2;
+    case 'd', 'D', 'e', 'E', 'i': return 3;
+    case 'p', 'b': return 4; case 'h', 'H': return 5; case 'm', 'M': return 6; case 's', 'S', '.': return 7; case 'f': return 8;
+  }
+  return 0;
+}
+fn largestdiff(x, a, b) {
+  var y, m, d, t = a.mtns / 1000000, u = b.mtns / 1000000;
+  caldate(x.dxcal, a.mted); y = cY; m = cM; d = cD; caldate(x.dxcal, b.mted);
+  if (y != cY) return 1; if (m != cM) return 2; if (d != cD) return 3;
+  if (t / 43200000 != u / 43200000) return 4; if (t / 3600000 != u / 3600000) return 5; if (t / 60000 != u / 60000) return 6; if (t / 1000 != u / 1000) return 7;
+  return t != u ? 8 : 9;
+}
+fn maxrank(p) { var i, r = 0, k; p = flat(p); for (i = 0; i + 1 < p.slen; i++) if (p[i + 4] == 1) { k = fieldrank(p[i + 5]); if (k > r) r = k; i++; } return r; }
+fn minrank(p) { var i, r = 9, k; p = flat(p); for (i = 0; i + 1 < p.slen; i++) if (p[i + 4] == 1) { k = fieldrank(p[i + 5]); if (k && k < r) r = k; i++; } return r; }
+fn drange(x, a, b, p) {
+  // parts with their source: 0 start, 1 end, 2 shared
+  var k = largestdiff(x, a, b), i, j, n, r = list(), q, sep, lo, hi, z = dget(x, "Gz"), text, f, c, first, last;
+  p = flat(p);
+  if (k > maxrank(p) || (maxrank(p) == 5 && k == 6)) { q = dparts(x, a, p); copyrange(r, q, 0, q.llen, 2); return r; }
+  if (k <= 3 && minrank(p) > 3 && a.mtkind != TK_TIME) {
+    // times on different days need the date
+    f = newfields(); f[DF_YEAR] = 1; f[DF_MONTH] = 1; f[DF_DAY] = 1; p = flat(joinpat(x, datepat(x, f), p, 32));
+  } else if (k == 1 && minrank(p) > 1 && !x.dxds && a.mtkind == -1) {
+    f = newfields(); for (i = 0; i < DF_COUNT; i++) f[i] = x.dxf[i]; f[DF_YEAR] = 1; p = flat(fieldspat(x, f));
+  }
+  text = hasfield(p, 'a') || hasfield(p, 'w') || hasfield(p, 'W') || hasfield(p, 'A') || hasfield(p, 't');
+  lo = 0; hi = p.slen; sep = nthword(z, 4);
+  if (k >= 4 && minrank(p) <= 3) {
+    // the same day: the date is written once
+    first = p.slen; last = 0;
+    for (i = 0; i + 1 < p.slen; i++) if (p[i + 4] == 1) { c = fieldrank(p[i + 5]); if (c > 3) { if (i < first) first = i; last = i + 2; } i++; }
+    lo = first; hi = last;
+  }
+  if (k >= 5 && !hasfield(p, 'S') && !hasfield(p, 's') && (hasfield(p, 'p') || hasfield(p, 'b'))) {
+    // the same half of the day: am or pm is written once
+    for (i = lo; i < hi; i++) if (p[i + 4] == 1) { if (p[i + 5] == 'p' || p[i + 5] == 'b') { if (i == lo) lo = i + 2; else if (i + 2 == hi) { hi = i; while (hi > lo && isspace(p[hi + 3])) hi--; } } i++; }
+  }
+  if (k >= 4 && !hasfield(p, 'S')) sep = nthword(z, 6);
+  if (k > 1 && k <= 3 && text && minrank(p) <= 2 && maxrank(p) <= 3 && !hasfield(p, 'e') && !hasfield(p, 'E') && !hasfield(p, 'i')) {
+    // what the two dates have in common at either end is written once
+    first = p.slen; last = 0;
+    for (i = 0; i + 1 < p.slen; i++) if (p[i + 4] == 1) { c = fieldrank(p[i + 5]); if (c >= k) { if (i < first) first = i; last = i + 2; } i++; }
+    lo = first; hi = last; while (hi < p.slen && p[hi + 4] == '.') hi++;
+    if (k == 3) sep = nthword(z, 5);
+  }
+  q = dparts(x, a, substr(p, 0, lo)); copyrange(r, q, 0, q.llen, 2);
+  q = dparts(x, a, substr(p, lo, hi)); copyrange(r, q, 0, q.llen, 0);
+  part(r, DP_LIT, sep, 2);
+  q = dparts(x, b, substr(p, lo, hi)); copyrange(r, q, 0, q.llen, 1);
+  q = dparts(x, b, substr(p, hi, p.slen)); copyrange(r, q, 0, q.llen, 2);
+  return r;
+}
+fn dprange(this, a) {
+  var x = ineed(this, IK_DATE).d1, u, v, l, m;
+  if (a[0] == UNDEF || a[1] == UNDEF) typeerr("startDate or endDate cannot be undefined");
+  u = a[0]; v = a[1];
+  if (tkind(u) < 0) u = tonumber(u); if (tkind(v) < 0) v = tonumber(v);
+  if (tkind(u) != tkind(v)) typeerr("the two ends of a range must be of the same type");
+  if (tkind(u) >= TK_DATE && tkind(u) != TK_TIME && tkind(u) != TK_ZDT) if (u.d3 != v.d3) rangeerr("the two ends of a range have different calendars");
+  l = momentof(x, u); m = momentof(x, v);
+  return drange(x, l, m, momentpat(x, l.mtkind));
+}
+
+// ---- Intl.DateTimeFormat ----
+fn dt_ctor(this, n, a) {
+  var nt = NT, me = CALLEE, o = inew(IK_DATE, nt);
+  o.d1 = mkdtf(a[0], a[1], DR_ANY, DR_DATE, 0);
+  if (nt != UNDEF) return o;
+  if (isobj(this)) if (ordinst(this, me)) {
+    if (!fallbacksym) fallbacksym = newsym("IntlLegacyConstructedSymbol", 0);
+    if (!defown(this, fallbacksym, newdesc(o, 0))) typeerr("Cannot redefine the format object");
+    return this;
+  }
+  return o;
+}
+fn needdt(v) {
+  if (ikind(v) != IK_DATE && isobj(v) && fallbacksym) if (ordinst(v, get(iproto(IK_DATE), "constructor"))) v = get(v, fallbacksym);
+  return ineed(v, IK_DATE).d1;
+}
+fn dt_parts(x, v) { var m = momentof(x, v); return dparts(x, m, momentpat(x, m.mtkind)); }
+fn dt_bound(this, n, a) { return joinparts(dt_parts(CALLEE.d4, a[0])); }
+fn dt_format(this, n, a) { var x = needdt(this); if (!x.dxbound) { x.dxbound = mknative(&dt_bound, "", 1); x.dxbound.d4 = x; } return x.dxbound; }
+fn dt_toparts(this, n, a) { var x = ineed(this, IK_DATE).d1; return dpartsarr(dt_parts(x, a[0]), 0); }
+fn dt_range(this, n, a) { return joinparts(dprange(this, a)); }
+fn dt_rangeparts(this, n, a) { return dpartsarr(dprange(this, a), 1); }
+fn dt_resolved(this, n, a) {
+  var x = needdt(this), o = newplain(), p = flat(x.dxpat), f = x.dxf, st = x.dxds || x.dxts;
+  createdata(o, "locale", locstring(x.dxloc, 1)); createdata(o, "calendar", calname(x.dxcal)); createdata(o, "numberingSystem", x.dxnu); createdata(o, "timeZone", x.dxzone.zid);
+  if (hasfield(p, 'h') || hasfield(p, 'H')) { createdata(o, "hourCycle", nthword("h11|h12|h23|h24", x.dxhc)); createdata(o, "hour12", mkbool(x.dxhc < HC_23)); }
+  if (!st) {
+    if (f[DF_WEEKDAY]) createdata(o, "weekday", nthword("short|long|narrow", f[DF_WEEKDAY] - 3));
+    if (f[DF_ERA] || hasfield(p, 'g')) createdata(o, "era", nthword("short|long|narrow", f[DF_ERA] ? f[DF_ERA] - 3 : 0));
+    if (f[DF_YEAR]) createdata(o, "year", hasfield(p, 'Y') ? "2-digit" : "numeric");
+    if (f[DF_MONTH]) createdata(o, "month", hasfield(p, 'n') ? "numeric" : hasfield(p, 'N') ? "2-digit" : hasfield(p, 'a') || hasfield(p, 'A') ? "short" : hasfield(p, 'w') || hasfield(p, 'W') ? "long" : "narrow");
+    if (f[DF_DAY]) createdata(o, "day", hasfield(p, 'D') ? "2-digit" : "numeric");
+    if (f[DF_PERIOD]) createdata(o, "dayPeriod", nthword("short|long|narrow", f[DF_PERIOD] - 3));
+    if (f[DF_HOUR]) createdata(o, "hour", hasfield(p, 'H') ? "2-digit" : "numeric");
+    if (f[DF_MINUTE]) createdata(o, "minute", hasfield(p, 'M') ? "2-digit" : "numeric");
+    if (f[DF_SECOND]) createdata(o, "second", hasfield(p, 'S') ? "2-digit" : "numeric");
+    if (f[DF_FRAC]) createdata(o, "fractionalSecondDigits", mkint(f[DF_FRAC]));
+    if (f[DF_ZONE]) createdata(o, "timeZoneName", nthword("short|long|shortOffset|longOffset|shortGeneric|longGeneric", f[DF_ZONE] - 1));
+  }
+  if (x.dxds) createdata(o, "dateStyle", nthword("full|long|medium|short", x.dxds - 1));
+  if (x.dxts) createdata(o, "timeStyle", nthword("full|long|medium|short", x.dxts - 1));
+  return o;
+}
+// Date.prototype.toLocaleString and its relatives
+fn locdate(v, a, required, dflt) { var x; if (v == NAN) return "Invalid Date"; x = mkdtf(a[0], a[1], required, dflt, 0); return joinparts(dt_parts(x, v)); }
+fn dp_loc(this, n, a) { return locdate(thisdate(this), a, DR_ANY, DR_ALL); }
+fn dp_locd(this, n, a) { return locdate(thisdate(this), a, DR_DATE, DR_DATE); }
+fn dp_loct(this, n, a) { return locdate(thisdate(this), a, DR_TIME, DR_TIME); }
+// toLocaleString of the Temporal types
+fn t_tolocale(this, n, a) {
+  var k = CALLEE.d4, x, m;
+  tneed(this, k);
+  if (k == TK_DUR) return joinparts(dfparts(mkdf(a[0], a[1]), this.d1));
+  if (k == TK_ZDT) {
+    x = mkdtf(a[0], a[1], DR_ANY, DR_ALL, this.d4);
+    if (this.d3 != C_ISO && this.d3 != x.dxcal) rangeerr("the calendar of the value does not match the calendar of the format");
+    m = alloc(T_VEC, 10); m.mtkind = -1; setmoment(x, m, this.d1);
+    return joinparts(dparts(x, m, x.dxpat));
+  }
+  x = mkdtf(a[0], a[1], k == TK_TIME ? DR_TIME : k == TK_DATE || k == TK_YM || k == TK_MD ? DR_DATE : DR_ANY, k == TK_TIME ? DR_TIME : k == TK_DATE || k == TK_YM || k == TK_MD ? DR_DATE : DR_ALL, 0);
+  return joinparts(dt_parts(x, this));
+}
+fn initdatefmt(o) {
+  var p;
+  iclass(o, "DateTimeFormat", &dt_ctor, 0, IK_DATE); p = iproto(IK_DATE);
+  def(p, "resolvedOptions", &dt_resolved, 0); def(p, "formatToParts", &dt_toparts, 1); defget(p, "format", &dt_format); def(p, "formatRange", &dt_range, 2); def(p, "formatRangeToParts", &dt_rangeparts, 2);
+}

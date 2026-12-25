@@ -124,28 +124,6 @@ fn np_toprec(this, n, a) {
   else { push(b, '0'); push(b, '.'); for (i = -1; i > e; i -= 1) push(b, '0'); bufs(b, s); }
   return bufstr(b);
 }
-fn groupdigits(s) {
-  // 1234567.891 -> 1,234,567.891
-  var b = list(), i, n, st = 0;
-  s = flat(s);
-  n = strfind(s, ".", 0); if (n < 0) n = s.slen;
-  if (s.slen) if (s[4] == '-') { push(b, '-'); st = 1; }
-  for (i = st; i < n; i++) { if (i > st && (n - i) % 3 == 0) push(b, ','); push(b, s[i + 4]); }
-  for (; i < s.slen; i++) push(b, s[i + 4]);
-  return bufstr(b);
-}
-fn np_tolocale(this, n, a) {
-  var v = thisnum(this), s;
-  if (!finite(v)) return v == NAN ? "NaN" : tostring(v);
-  if (isintegral(v)) return groupdigits(v == NZERO ? "-0" : inttostr(trunc(v), 10));
-  s = flat(np_tofixed(v, 1, threeptr()));
-  n = s.slen;
-  while (s[n + 3] == '0') n -= 1;
-  if (s[n + 3] == '.') n -= 1;
-  return groupdigits(substr(s, 0, n));
-}
-fn threeptr() { sp[0] = 7; return sp; }
-
 // ---- BigInt ----
 fn bi_ctor(this, n, a) {
   var v;
@@ -157,7 +135,6 @@ fn bi_ctor(this, n, a) {
 fn thisbig(v) { if (ty0(v) == T_BIGINT) return v; if (ty0(v) == T_BIGO) return v.d0; typeerr("not a BigInt"); }
 fn bi_valueof(this, n, a) { return thisbig(this); }
 fn bi_tostring(this, n, a) { var v = thisbig(this), r = a[0] == UNDEF ? 10 : toint(a[0]); if (r < 2 || r > 36) rangeerr("toString() radix must be between 2 and 36"); return inttostr(v.bigv, r); }
-fn bi_tolocale(this, n, a) { return groupdigits(inttostr(thisbig(this).bigv, 10)); }
 fn bi_asuint(this, n, a) { var k = toindex(a[0]), v = tobigint(a[1]).bigv; if (k == 0) return mkbig(0); if (v >= 0 && bitlen(v) <= k) return mkbig(v); if (k > 100000000) rangeerr("Maximum BigInt size exceeded"); return mkbig(fmodi(v, p2(k))); }
 fn bi_asint(this, n, a) {
   var k = toindex(a[0]), v = tobigint(a[1]).bigv, m;

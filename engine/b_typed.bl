@@ -502,7 +502,7 @@ fn at_and(this, n, a) { return atrmw(a, 2); }
 fn at_or(this, n, a) { return atrmw(a, 3); }
 fn at_xor(this, n, a) { return atrmw(a, 4); }
 fn at_exchange(this, n, a) { return atrmw(a, 5); }
-fn at_load(this, n, a) { var i; atcheck(a[0], 0); i = atindex(a[0], a[1]); tacheck(a[0]); if (!tavalid(a[0], i)) rangeerr("Invalid atomic access index"); return taget(a[0], i); }
+fn at_load(this, n, a) { var i; atcheck(a[0], 0); i = atindex(a[0], a[1]); tacheck(a[0]); if (!tavalid(a[0], i)) rangeerr("Invalid atomic access index"); if (agents.llen) agagainok(a); return taget(a[0], i); }
 fn at_store(this, n, a) { var i, v; atcheck(a[0], 0); if (a[0].d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = atindex(a[0], a[1]); v = isbigkind(a[0].d3) ? tobigint(a[2]) : integral(tonumber(a[2])); tacheck(a[0]); if (!tavalid(a[0], i)) rangeerr("Invalid atomic access index"); taput(a[0], i, v); return v; }
 fn at_cmpxchg(this, n, a) {
   var o = a[0], i, x, v, old;
@@ -510,20 +510,10 @@ fn at_cmpxchg(this, n, a) {
   if (isbigkind(o.d3)) { x = tobigint(a[2]); v = tobigint(a[3]); } else { x = integral(tonumber(a[2])); v = integral(tonumber(a[3])); }
   tacheck(o); if (!tavalid(o, i)) rangeerr("Invalid atomic access index");
   old = taget(o, i);
-  if (valbits(o.d3, old) == valbits(o.d3, x)) taput(o, i, v);
+  if (valbits(o.d3, old) == valbits(o.d3, x)) taput(o, i, v); else if (agents.llen) agagainok(a);
   return old;
 }
 fn at_lockfree(this, n, a) { var k = toint(a[0]); return mkbool(k == 1 || k == 2 || k == 4 || k == 8); }
-fn at_notify(this, n, a) { var c; atcheck(a[0], 1); atindex(a[0], a[1]); if (a[2] != UNDEF) toint(a[2]); return 1; }
-fn at_wait(this, n, a) {
-  var i, v, t;
-  atcheck(a[0], 1); if (ty(a[0].d0) != T_SABUF) typeerr("Atomics.wait needs a shared typed array");
-  i = atindex(a[0], a[1]); v = a[0].d3 == TA_BI ? tobigint(a[2]) : mkint(toint32(tonumber(a[2]))); t = tonumber(a[3]);
-  if (!sametest(taget(a[0], i), v)) return "not-equal";
-  // nobody else can run, so waiting can only time out
-  if (t == NAN || t == INF) typeerr("Atomics.wait would block forever");
-  return "timed-out";
-}
 fn at_pause(this, n, a) { if (a[0] != UNDEF) if (!isnum(a[0]) || !isintegral(a[0])) typeerr("Atomics.pause: argument must be an integral number"); return UNDEF; }
 fn tadef(kind, name, n) {
   var p, pr = newobj(T_OBJ, TypedProto, 8), c = mkctor(name, &ta_ctor, 3, pr);
@@ -551,5 +541,5 @@ fn inittyped() {
   dvdef(p, "Int8", TA_I8); dvdef(p, "Uint8", TA_U8); dvdef(p, "Int16", TA_I16); dvdef(p, "Uint16", TA_U16); dvdef(p, "Int32", TA_I32); dvdef(p, "Uint32", TA_U32); dvdef(p, "BigInt64", TA_BI); dvdef(p, "BigUint64", TA_BU); dvdef(p, "Float16", TA_F16); dvdef(p, "Float32", TA_F32); dvdef(p, "Float64", TA_F64);
   o = newplain(); addprop(globalobj, "Atomics", o, 5); tag(o, "Atomics");
   def(o, "add", &at_add, 3); def(o, "and", &at_and, 3); def(o, "compareExchange", &at_cmpxchg, 4); def(o, "exchange", &at_exchange, 3); def(o, "isLockFree", &at_lockfree, 1); def(o, "load", &at_load, 2); def(o, "notify", &at_notify, 3); def(o, "or", &at_or, 3);
-  def(o, "pause", &at_pause, 0); def(o, "store", &at_store, 3); def(o, "sub", &at_sub, 3); def(o, "wait", &at_wait, 4); def(o, "xor", &at_xor, 3);
+  def(o, "pause", &at_pause, 0); def(o, "store", &at_store, 3); def(o, "sub", &at_sub, 3); def(o, "wait", &at_wait, 4); def(o, "waitAsync", &at_waitasync, 4); def(o, "xor", &at_xor, 3);
 }

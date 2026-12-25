@@ -226,8 +226,9 @@ fn vclass() {
 }
 var clsstr, single;
 fn strand(a, b, keep) {
-  var r = list(), i, j, hit;
-  for (i = 0; i < a.llen; i++) { hit = 0; for (j = 0; j < b.llen; j++) if (streq(at(a, i), at(b, j))) hit = 1; if (hit == keep) push(r, at(a, i)); }
+  var r = list(), i, t = newtable();
+  for (i = 0; i < b.llen; i++) tput(t, atomize(flat(at(b, i))), 1);
+  for (i = 0; i < a.llen; i++) if ((find(t, atomize(flat(at(a, i)))) != 0) == keep) push(r, at(a, i));
   return r;
 }
 fn dblpunct(c) { return c == '&' || c == '!' || c == '#' || c == '$' || c == '%' || c == '*' || c == '+' || c == ',' || c == '.' || c == ':' || c == ';' || c == '<' || c == '=' || c == '>' || c == '?' || c == '@' || c == '^' || c == '`' || c == '~'; }
@@ -258,7 +259,7 @@ fn voperand() {
       return -1;
     }
     s = classescape();
-    if (s) { clsset = ri ? setcanon(s) : s; return -1; }
+    if (s) { clsset = ri ? setcanon(s) : s; if (clsstrp) { clsstr = clsstrp; clsstrp = 0; } return -1; }
     rp -= 1;
   }
   c = vchar();
@@ -278,20 +279,59 @@ fn vchar() {
   if (dblpunct(c) && rxat(1) == c) rxerr("Invalid set operation in character class");
   return rxnext();
 }
-// strings in a class become an alternation, longest first
+// strings in a class become a tree of alternatives by their next character, longer ones first
 fn vnode(neg) {
-  var alts, i, j, s, seq, l = clsset, st = clsstr, n = setnode(l, 0), len, m;
-  if (st.llen == 0) return n;
+  var alts, i, st, l = clsset, n = setnode(l, 0), empty = 0, m, h;
+  if (clsstr.llen == 0) return n;
+  st = list();
+  for (i = 0; i < clsstr.llen; i++) if (at(clsstr, i).slen) push(st, flat(at(clsstr, i))); else empty = 1;
+  sortcps(st);
   alts = list();
-  for (len = 40; len >= 0; len -= 1) {
-    if (len == 1) push(alts, n);
-    for (i = 0; i < st.llen; i++) if (at(st, i).slen == len) {
-      s = flat(at(st, i)); seq = list();
-      for (j = 0; j < s.slen; j++) { m = cpat(s, j); if (m > 65535) j++; push(seq, charnode(m)); }
-      push(alts, rnode(RN_SEQ, seq, 0, 0, 0));
+  if (st.llen > 64) {
+    // many: look at the first character before trying a group
+    for (i = 0; i < st.llen; i = m) {
+      m = i + 48; if (m > st.llen) m = st.llen;
+      while (m < st.llen) { if (cpat(at(st, m), 0) != cpat(at(st, m - 1), 0)) break; m++; }
+      h = list(); push(h, rnode(RN_LOOK, setnode(firstset(st, i, m), 0), 0, 0, 0)); push(h, strtree(st, i, m, 0));
+      push(alts, rnode(RN_SEQ, h, 0, 0, 0));
     }
-  }
+  } else push(alts, strtree(st, 0, st.llen, 0));
+  push(alts, n);
+  if (empty) push(alts, rnode(RN_SEQ, list(), 0, 0, 0));
   return rnode(RN_ALT, alts, 0, 0, 0);
+}
+fn firstset(st, a, b) { var l = list(), i, c, p = -1; for (i = a; i < b; i++) { c = cpat(at(st, i), 0); if (c != p) addrange(l, c, c); p = c; } return ri ? setcanon(l) : l; }
+fn strtree(st, a, b, d) {
+  // the strings a..b, which are equal up to character d
+  var alts = list(), i, j, c, seq, short = 0;
+  stackcheck();
+  for (i = a; i < b; i = j) {
+    j = i + 1;
+    if (at(st, i).slen == d) { short = 1; continue; }
+    c = cpat(at(st, i), d);
+    while (j < b) { if (cpat(at(st, j), d) != c) break; j++; }
+    seq = list(); push(seq, charnode(c)); push(seq, strtree(st, i, j, d + 1 + (c > 65535)));
+    push(alts, rnode(RN_SEQ, seq, 0, 0, 0));
+  }
+  if (short) push(alts, rnode(RN_SEQ, list(), 0, 0, 0));
+  return alts.llen == 1 ? at(alts, 0) : rnode(RN_ALT, alts, 0, 0, 0);
+}
+fn cpless(a, b) {
+  // by code points, a string before the ones it starts
+  var i, n = a.slen < b.slen ? a.slen : b.slen;
+  for (i = 0; i < n; i++) if (a[i + 4] != b[i + 4]) return cpat(a, i) < cpat(b, i);
+  return a.slen < b.slen;
+}
+fn sortcps(l) {
+  // merge sort
+  var n = l.llen, w, i, j, k, e, m, t, s = l.lvec + 2, d, buf = rawtable(n + 4) + 2;
+  for (w = 1; w < n; w = w * 2) {
+    for (i = 0; i < n; i += w * 2) {
+      m = i + w; if (m > n) m = n; e = m + w; if (e > n) e = n; j = i; k = m;
+      for (d = i; d < e; d++) if (k >= e || (j < m && !cpless(s[k], s[j]))) { buf[d] = s[j]; j++; } else { buf[d] = s[k]; k++; }
+    }
+    copychars(s, buf, n);
+  }
 }
 fn charnode(c) { return rnode(RN_CHAR, ri ? rxcanon(c, ru) : c, ri, 0, 0); }
 // ---- patterns ----
@@ -352,7 +392,18 @@ fn parseterm() {
 }
 fn classnode(s) { if (rv && clsstrp) { clsset = ri ? setcanon(s) : s; clsstr = clsstrp; clsstrp = 0; return vnode(0); } return setnode(s, 0); }
 var rrefs, clsstrp;
-fn stringprop(name, l) { return 0; }
+var emojitab;
+fn stringprop(name, l) {
+  // a property of strings: its single characters go to l, the others to clsstrp
+  var s, i, a, k, all = streq(name, "RGI_Emoji");
+  if (all) { clsstrp = list(); for (i = 0; i < 6; i++) { a = clsstrp; stringprop(nthword("Basic_Emoji|Emoji_Keycap_Sequence|RGI_Emoji_Flag_Sequence|RGI_Emoji_Modifier_Sequence|RGI_Emoji_Tag_Sequence|RGI_Emoji_ZWJ_Sequence", i), l); setjoin(a, clsstrp); clsstrp = a; } return 1; }
+  if (!emojitab) emojitab = untable(1, EMCELLS, EMCHARS, EMLINES);
+  s = chunkget(emojitab, name);
+  if (!s) return 0;
+  a = splitstr(s, 4); clsstrp = list();
+  for (i = 0; i < a.llen; i++) { s = at(a, i); k = cpat(s, 0); if (s.slen == (k > 65535) + 1) addrange(l, k, k); else push(clsstrp, s); }
+  return 1;
+}
 fn groupname() {
   var b = list(), c;
   while (1) {

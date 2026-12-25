@@ -639,6 +639,7 @@ fn isanonfn(v) { var p; if (v.oflags > 1) fnprops(v); p = find(v, "name"); if (!
 // Find a handler for exception e. Returns 0 if it leaves the frame that native code called.
 fn unwind(e) {
   var h, p, q, fl;
+  if (e == AGSTOP) return 0;                 // an agent has put its frames away: not an exception
   while (1) {
     h = fp.ffunc.d0.fcode;
     p = h.hfhand;
