@@ -1,0 +1,967 @@
+// The bytecode interpreter. A frame on the JavaScript stack:
+//   [caller fp, caller pc, function, this, new.target, flags, base, argc, generator, captured] locals... operands...
+// flags: 1 = return to native code, 2 = called with new. base is where sp returns to.
+fields 0 { ffp, fpc, ffunc, fthis, fnt, fflag, fbase, fargc, fgenr, fups }
+const LOC = 10;
+var NT, CALLEE;            // new.target and the running function, for native code
+var resmode;               // how a suspended function is resumed: 0 next, 1 throw, 2 return
+var itobj, itnext;         // result of getiterator
+var arrvalues, arritnext;  // original array iteration functions
+
+fn stackcheck() { if (sp > H0 - 3000 || __sp > __shadow_end - 24000) rangeerr("Maximum call stack size exceeded"); }
+
+// ---- calling from native code ----
+fn call0(f, t) { sp[0] = f; sp[1] = t; sp += 2; return invoke(0); }
+fn call1(f, t, a) { sp[0] = f; sp[1] = t; sp[2] = a; sp += 3; return invoke(1); }
+fn call2(f, t, a, b) { sp[0] = f; sp[1] = t; sp[2] = a; sp[3] = b; sp += 4; return invoke(2); }
+fn call3(f, t, a, b, c) { sp[0] = f; sp[1] = t; sp[2] = a; sp[3] = b; sp[4] = c; sp += 5; return invoke(3); }
+fn call4(f, t, a, b, c, d) { sp[0] = f; sp[1] = t; sp[2] = a; sp[3] = b; sp[4] = c; sp[5] = d; sp += 6; return invoke(4); }
+// push the arguments held in list l
+fn pushlist(l) { var n = l.llen; if (sp + n > H0 - 4000) rangeerr("Maximum call stack size exceeded"); copychars(sp, l.lvec + 2, n); sp += n; return n; }
+fn calllist(f, t, l) { sp[0] = f; sp[1] = t; sp += 2; return invoke(pushlist(l)); }
+fn newlist(f, l, nt) { sp[0] = f; sp[1] = UNDEF; sp += 2; return construct(pushlist(l), nt); }
+fn new1(f, a) { sp[0] = f; sp[1] = UNDEF; sp[2] = a; sp += 3; return construct(1, f); }
+// create a list from an array-like object
+fn listfrom(o) {
+  var l = list(), n, i;
+  if (!isobj(o)) typeerr("CreateListFromArrayLike called on non-object");
+  n = lengthof(o);
+  if (ty(o) == T_ARRAY) if (o.d0) { for (i = 0; i < n; i++) push(l, get(o, mkint(i))); return l; }
+  if (n > 10000000) rangeerr("Invalid array length");
+  for (i = 0; i < n; i++) push(l, get(o, ikey(i)));
+  return l;
+}
+macro ty0(v) = v % 2 ? 0 : v[0] % 64;
+fn notcallable(f) { typeerr(concat(describe(f), " is not a function")); }
+fn describe(v) {
+  if (isobj(v)) return callable(v) ? "function" : ty(v) == T_ARRAY ? "[object Array]" : "#<Object>";
+  if (ty0(v) == T_SYM) return symstr(v);
+  if (isstr(v)) return concat("\"", concat(v, "\""));
+  return tostring(v);
+}
+// the stack holds f, this and n arguments; they are replaced by nothing and the result is returned
+fn invoke(n) {
+  var base = sp - n - 2, f = base[0], i, l, t = ty0(f);
+  if (t == T_FUNC) {
+    if (f.d0.fkind == FK_CTOR || f.d0.fkind == FK_DERIVED) typeerr(concat("Class constructor ", concat(f.d0.fname, " cannot be invoked without 'new'")));
+    pushframe(base, n, UNDEF, 1);
+    return run();
+  }
+  if (t == T_NATIVE) return callnative(base, n, UNDEF);
+  if (t == T_BOUND) {
+    l = f.d2;
+    boundargs(base, n, l);
+    base[0] = f.d0; base[1] = f.d1;
+    return invoke(n + l.llen);
+  }
+  if (t == T_PROXY) if (f.d2) {
+    l = trap(f, "apply");
+    if (!l) { base[0] = f.d0; return invoke(n); }
+    i = arrfrom(base + 2, n);
+    t = call3(l, f.d1, f.d0, base[1], i);
+    sp = base;
+    return t;
+  }
+  notcallable(f);
+}
+fn boundargs(base, n, l) {
+  // insert the bound arguments in front of the n given ones
+  var k = l.llen, i;
+  if (sp + k > H0 - 4000) rangeerr("Maximum call stack size exceeded");
+  for (i = n - 1; i >= 0; i -= 1) base[2 + i + k] = base[2 + i];
+  copychars(base + 2, l.lvec + 2, k);
+  sp += k;
+}
+fn callnative(base, n, nt) {
+  var f = base[0], i, r;
+  for (i = n; i < 5; i++) base[i + 2] = UNDEF;
+  sp = base + 2 + (n < 5 ? 5 : n);
+  stackcheck();
+  NT = nt; CALLEE = f;
+  r = icall(f.d0, base[1], n, base + 2);
+  sp = base;
+  return r;
+}
+hot fn pushframe(base, n, nt, flag) {
+  var f = base[0], fd = f.d0, k = fd.fcode, t = base[1], i, e, np = fd.fparams.llen, p;
+  if (sp + k.hfnloc > H0 - 3000 || __sp > __shadow_end - 24000) rangeerr("Maximum call stack size exceeded");
+  p = sp;
+  p.ffp = fp; p.fpc = pc; p.ffunc = f;
+  if (!fd.fstrict) { if (isint(t)) t = toobject(t); else if (ty(t) < T_OBJ) t = t == UNDEF || t == NULL ? globalobj : toobject(t); }
+  p.fthis = t; p.fnt = nt; p.fflag = flag; p.fbase = base; p.fargc = n; p.fgenr = 0; p.fups = f.d1;
+  p += LOC;
+  i = 0;
+  if (n < np) { for (; i < n; i++) p[i] = base[i + 2]; } else for (; i < np; i++) p[i] = base[i + 2];
+  e = k.hfnloc;
+  for (; i < e; i++) p[i] = UNDEF;
+  sp = p + e;
+  fp = p - LOC;
+  pc = k.hfcode + 2;
+}
+fn isctor(v) {
+  var t = ty0(v), fd;
+  if (t == T_FUNC) { fd = v.d0; return fd.fkind == FK_CTOR || fd.fkind == FK_DERIVED || (fd.fkind == FK_NORMAL && !fd.farrow && !fd.fasync && !fd.fgen); }
+  if (t == T_NATIVE) return v.d3;
+  if (t == T_BOUND) return isctor(v.d0);
+  if (t == T_PROXY) return v.d3;
+  return 0;
+}
+fn protofrom(nt, dflt) { var p; if (nt == UNDEF) return dflt; p = get(nt, "prototype"); return isobj(p) ? p : dflt; }
+// the stack holds the constructor, a free cell and n arguments
+fn construct(n, nt) {
+  var base = sp - n - 2, f = base[0], t = ty0(f), l, r;
+  if (!isctor(f)) typeerr(concat(describe(f), " is not a constructor"));
+  if (t == T_FUNC) {
+    base[1] = UNDEF;
+    if (f.d0.fkind != FK_DERIVED) base[1] = newobj(T_OBJ, protofrom(nt, ObjectProto), 8);
+    pushframe(base, n, nt, 3);
+    return run();
+  }
+  if (t == T_NATIVE) { base[1] = UNDEF; return callnative(base, n, nt); }
+  if (t == T_BOUND) {
+    l = f.d2;
+    boundargs(base, n, l);
+    base[0] = f.d0;
+    return construct(n + l.llen, nt == f ? f.d0 : nt);
+  }
+  l = trap(f, "construct");
+  if (!l) { base[0] = f.d0; return construct(n, nt == f ? nt : nt); }
+  r = call3(l, f.d1, f.d0, arrfrom(base + 2, n), nt);
+  sp = base;
+  if (!isobj(r)) typeerr("proxy [[Construct]] must return an object");
+  return r;
+}
+
+// ---- functions ----
+fn mkfunc(fd) {
+  // a closure over the current frame
+  var f = alloc(T_FUNC, 14), u = fd.fcode.hfups, n = fd.fselfref, v, i, k;
+  f.proto = fd.fasync ? fd.fgen ? AsyncGeneratorFunctionProto : AsyncFunctionProto : fd.fgen ? GeneratorFunctionProto : FunctionProto;
+  f.oflags = 2; f.d0 = fd;
+  if (n) {
+    v = alloc(T_VEC, even(n + 2));
+    for (i = 2; i < n + 2; i++) { k = u[i]; v[i] = k % 2 ? fp.fups[k / 2 + 2] : fp[k / 2 + LOC]; }
+    f.d1 = v;
+  }
+  return f;
+}
+// create the name, length and prototype properties of a function on first use
+fn fnprops(o) {
+  var fd, p;
+  if (o.oflags < 2) return 0;
+  o.oflags -= 2;
+  if (ty(o) == T_FUNC) {
+    fd = o.d0;
+    addprop(o, "length", mkint(fd.flen), F_C);
+    addprop(o, "name", fd.fname && fd.fname != 0 - 1 ? fd.fname : "", F_C);
+    if (fd.fkind == FK_NORMAL && !fd.farrow && (!fd.fasync || fd.fgen)) {
+      p = newplain();
+      if (fd.fgen) p.proto = fd.fasync ? AsyncGeneratorProto : GeneratorProto; else addprop(p, "constructor", o, 5);
+      addprop(o, "prototype", p, F_W);
+    }
+  } else {
+    addprop(o, "length", mkint(o.d2), F_C);
+    addprop(o, "name", o.d1, F_C);
+  }
+}
+fn setfnname(f, key, prefix) {
+  // SetFunctionName at run time
+  var s;
+  if (isint(key)) s = inttostr(intval(key), 10);
+  else if (ty(key) == T_SYM) s = key.symdesc == UNDEF || key.symdesc == 0 ? "" : key.symkind == 2 ? key.symdesc : concat("[", concat(key.symdesc, "]"));
+  else s = key;
+  if (prefix == 1) s = concat("get ", s); else if (prefix == 2) s = concat("set ", s);
+  if (f.oflags > 1) fnprops(f);
+  var p = find(f, "name");
+  if (p) p[1] = s; else addprop(f, "name", s, F_C);
+}
+
+// ---- generators and async functions ----
+// d0 saved frame, d1 state, d2 request queue, d3 promise, d4 what suspended it (1 yield, 2 await), d5 resume address
+enum { GS_START, GS_YIELD, GS_RUN, GS_DONE, GS_AWAITRET }
+fn saveframe(g) {
+  var n = sp - fp, v = alloc(T_VEC, even(n + 2));
+  copychars(v + 2, fp, n);
+  g.d0 = v; g.d6 = n; g.d5 = pc;
+}
+// Run a suspended function until it suspends again (d4 != 0) or finishes (d4 == 0).
+fn resume(g, mode, val) {
+  var n = g.d6, r, s = sp, first = g.d1 == GS_START;
+  if (sp + n > H0 - 3000 || __sp > __shadow_end - 24000) rangeerr("Maximum call stack size exceeded");
+  copychars(sp, g.d0 + 2, n);
+  sp.ffp = fp; sp.fpc = pc; sp.fflag = 1; sp.fbase = sp; sp.fgenr = g;
+  fp = sp; sp += n;
+  pc = g.d5;
+  if (!first) { sp[0] = val; sp++; resmode = mode; }
+  g.d1 = GS_RUN; g.d4 = 0; g.d0 = 0;
+  try { r = run(); } catch (e) { sp = s; g.d1 = GS_DONE; throw e; }
+  g.d1 = g.d4 ? GS_YIELD : GS_DONE;
+  return r;
+}
+fn iterresult(v, done) { var o = newplain(); addprop(o, "value", v, 7); addprop(o, "done", mkbool(done), 7); return o; }
+fn asyncstep(g, mode, val) {
+  var r, s = sp;
+  try { r = resume(g, mode, val); } catch (e) { sp = s; rejectpromise(g.d3, e); return 0; }
+  if (g.d4 == 2) awaitval(r, g); else resolvepromise(g.d3, r);
+}
+
+// ---- iteration ----
+fn getiterator(v, async) {
+  var f, i;
+  if (async) {
+    f = get(v, SYM_ASYNCITERATOR);
+    if (f == UNDEF || f == NULL) { getiterator(v, 0); itobj = asyncfromsync(itobj, itnext); itnext = get(itobj, "next"); return 0; }
+  } else f = get(v, SYM_ITERATOR);
+  if (!callable(f)) typeerr(concat(describe(v), " is not iterable"));
+  i = call0(f, v);
+  if (!isobj(i)) typeerr("Result of the Symbol.iterator method is not an object");
+  f = get(i, "next");
+  itobj = i; itnext = f;
+}
+// may an array be walked without calling its iterator?
+fn plainiter(v) {
+  if (ty0(v) != T_ARRAY) return 0;
+  if (v.proto != ArrayProto) return 0;
+  if (v.np) if (find(v, SYM_ITERATOR)) return 0;
+  return find(ArrayProto, SYM_ITERATOR)[1] == arrvalues && find(ArrayIteratorProto, "next")[1] == arritnext;
+}
+// p points at three cells: iterator (or array), next method (or index), done
+hot fn iterinit(p, v) {
+  p[2] = FALSE;
+  if (plainiter(v)) { p[0] = v; p[1] = 1; return 0; }
+  getiterator(v, 0);
+  p[0] = itobj; p[1] = itnext;
+}
+// the next value, or 0 at the end
+hot fn iterstep(p) {
+  var r, i;
+  if (p[2] == TRUE) return 0;
+  r = p[0];
+  if (isint(p[1])) if (ty(r) == T_ARRAY) {
+    i = intval(p[1]);
+    if (i >= r.d1) { p[2] = TRUE; return 0; }
+    p[1] += 2;
+    return get(r, mkint(i));
+  }
+  p[2] = TRUE;
+  r = call0(p[1], r);
+  if (!isobj(r)) typeerr(concat("Iterator result ", concat(describe(r), " is not an object")));
+  if (truthy(get(r, "done"))) return 0;
+  r = get(r, "value");
+  p[2] = FALSE;
+  return r;
+}
+fn iterclose(p) {
+  var f, r;
+  if (p[2] == TRUE) return 0;
+  p[2] = TRUE;
+  if (isint(p[1])) if (ty(p[0]) == T_ARRAY) return 0;
+  f = get(p[0], "return");
+  if (f == UNDEF || f == NULL) return 0;
+  r = call0(f, p[0]);
+  if (!isobj(r)) typeerr("iterator.return() did not return an object");
+}
+// close because of an exception: errors from return() are ignored
+fn iterclosequiet(p) { var s = sp; try { iterclose(p); } catch { sp = s; } }
+// iterate from native code: three cells on the JavaScript stack
+fn iteropen(v) { var p = sp; sp += 3; p[0] = p[1] = UNDEF; iterinit(p, v); return p; }
+// collect an iterable into a list
+fn iterlist(v) {
+  var l = list(), p = iteropen(v), x;
+  while (1) { x = iterstep(p); if (!x) break; push(l, x); }
+  sp = p;
+  return l;
+}
+
+// for-in: a list of keys that are checked again when reached
+fn forinkeys(p, v) {
+  var seen, l = list(), k, i, o, d, first = 1, ks;
+  p[1] = 1; p[2] = l; p[0] = 0;
+  if (v == UNDEF || v == NULL) return 0;
+  o = toobject(v); p[0] = o;
+  seen = newtable();
+  while (o) {
+    ks = ownkeys(o, 1);
+    for (i = 0; i < ks.llen; i++) {
+      k = at(ks, i);
+      if (!first) if (find(seen, k)) continue;
+      if (ty(o) == T_PROXY || ty(o) == T_MODNS) { d = getown(o, k); if (!d) continue; d = d.dflags / 2 % 2; } else d = isenum(o, k);
+      tput(seen, k, 1);
+      if (d) push(l, k);
+    }
+    first = 0;
+    o = getproto(o);
+    if (o == NULL) break;
+  }
+}
+fn isenum(o, k) { var d = 0; if (ty(o) == T_OBJ) { d = find(o, k); return d ? d[2] / 2 % 2 : 0; } d = getown(o, k); return d ? d.dflags / 2 % 2 : 0; }
+fn forinnext(p) {
+  var l = p[2], i, k, o;
+  while (1) {
+    i = intval(p[1]);
+    if (i >= l.llen) return 0;
+    p[1] += 2;
+    k = at(l, i);
+    o = p[0];
+    // skip properties deleted during the loop
+    if (ty(o) == T_PROXY || hasprop(o, k)) return keyval(k);
+  }
+}
+
+// ---- helpers for the main loop ----
+fn propget(o, k, hintp) {
+  var p, h;
+  if (o % 2 == 0) if (ty(o) == T_OBJ || ty(o) >= T_FUNC && ty(o) <= T_NATIVE) {
+    p = find(o, k);
+    if (p) if (p[2] < F_ACC) { hintp[0] = p - o.props; return p[1]; }
+  }
+  return get(o, k);
+}
+fn tdz(name) { referr(name == "this" ? "Must call super constructor in derived class before accessing 'this' or returning from derived constructor" : concat("Cannot access '", concat(name ? name : "variable", "' before initialization"))); }
+fn getglobal(name, cache, quiet) {
+  var p = find(glex, name);
+  if (p) { p = p[1]; cache[0] = p; if (!p.boxval) tdz(name); return p.boxval; }
+  p = find(globalobj, name);
+  if (p) if (p[2] < F_ACC) { cache[0] = (p - globalobj.props) * 2 + 1; return p[1]; }
+  if (!p) if (!hasprop(globalobj, name)) { if (quiet) return UNDEF; referr(concat(name, " is not defined")); }
+  return get(globalobj, name);
+}
+fn setglobal(name, v, isstrict) {
+  var p = find(glex, name);
+  if (p) {
+    p = p[1];
+    if (!p.boxval) tdz(name);
+    if (p.boxkind == D_CONST) typeerr("Assignment to constant variable.");
+    p.boxval = v;
+    return 0;
+  }
+  if (isstrict) if (!hasprop(globalobj, name)) referr(concat(name, " is not defined"));
+  if (!setprop(globalobj, name, v, globalobj)) if (isstrict) typeerr(concat("Cannot assign to read only property '", concat(name, "' of object")));
+}
+fn checkdecl(name, kind) {
+  // kind: 0 var, 1 lexical, 2 function
+  var d, p = find(glex, name);
+  if (p) redecl(name);
+  d = getown(globalobj, name);
+  if (kind == 1) { if (d) if (d.dflags < 4) redecl(name); }
+  else if (kind == 0) { if (!d) if (!isextensible(globalobj)) typeerr(concat("Cannot declare global variable ", name)); }
+  else {
+    if (!d) { if (!isextensible(globalobj)) typeerr(concat("Cannot declare global function ", name)); }
+    else if (d.dflags < 4 && (isaccessor(d) || d.dflags != 3)) typeerr(concat("Cannot declare global function ", name));
+  }
+}
+fn declfn(name, f, config) {
+  var d = getown(globalobj, name), e = newdesc(f, config ? 7 : 3);
+  if (d) if (d.dflags < 4) { e = newdesc(f, 0); e.dmask = 0; }
+  if (!defown(globalobj, name, e)) typeerr(concat("Cannot redefine property: ", name));
+  put(globalobj, name, f);
+}
+// does the with object (or eval variables object) o provide name?
+fn withhas(o, name) {
+  var u;
+  if (!hasprop(o, name)) return 0;
+  if (!o.proto) return 1;
+  u = get(o, SYM_UNSCOPABLES);
+  if (isobj(u)) if (truthy(get(u, name))) return 0;
+  return 1;
+}
+fn throwkind(k, name) {
+  switch (k) {
+    case 1: typeerr("Assignment to constant variable.");
+    case 2: if (fp[name + LOC].boxval) referr("Super constructor may only be called once");
+    case 3: if (fp[name + LOC]) referr("Super constructor may only be called once");
+    case 4: if (fp.fups[name + 2].boxval) referr("Super constructor may only be called once");
+    case 5: referr("Unsupported reference to 'super'");
+  }
+}
+fn setelem(o, k, v, isstrict) {
+  if (o == UNDEF || o == NULL) typeerr(concat("Cannot set properties of ", concat(tostring(o), concat(" (setting '", concat(keystr(tokey(k)), "')")))));
+  k = tokey(k);
+  setnamed(o, k, v, isstrict);
+}
+fn setnamed(o, k, v, isstrict) {
+  if (o == UNDEF || o == NULL) typeerr(concat("Cannot set properties of ", concat(tostring(o), concat(" (setting '", concat(keystr(k), "')")))));
+  if (!setprop(isobj(o) ? o : protoof(o), k, v, o)) if (isstrict) {
+    if (isobj(o)) { if (!isextensible(o)) if (!hasown(o, k)) typeerr(concat("Cannot add property ", concat(keystr(k), ", object is not extensible"))); }
+    typeerr(concat("Cannot assign to read only property '", concat(keystr(k), concat("' of object '", concat(objtag(o), "'")))));
+  }
+}
+fn getelem(o, k) {
+  if (o == UNDEF || o == NULL) typeerr(concat("Cannot read properties of ", concat(tostring(o), concat(" (reading '", concat(isobj(k) ? "object" : keystr(tokey(k)), "')")))));
+  return get(o, tokey(k));
+}
+fn arith(op, a, b) {
+  var t, u, x, y;
+  a = tonumeric(a); b = tonumeric(b);
+  t = ty0(a) == T_BIGINT; u = ty0(b) == T_BIGINT;
+  if (t != u) mixerr();
+  if (t) {
+    x = a.bigv; y = b.bigv;
+    switch (op) {
+      case OP_SUB: return mkbig(x - y);
+      case OP_MUL: return mkbig(x * y);
+      case OP_DIV: if (y == 0) rangeerr("Division by zero"); t = iabs(x) / iabs(y); return mkbig((x < 0) == (y < 0) ? t : 0 - t);
+      case OP_MOD: if (y == 0) rangeerr("Division by zero"); t = iabs(x) % iabs(y); return mkbig(x < 0 ? 0 - t : t);
+      case OP_POW: if (y < 0) rangeerr("Exponent must be non-negative"); if (y > 10000000 && iabs(x) > 1) rangeerr("Maximum BigInt size exceeded"); return mkbig(iabs(x) < 2 && y > 2 ? (x == 1 || x == 0 ? x : y % 2 ? -1 : 1) : ipow(x, y));
+      case OP_BAND: return mkbig(bigand(x, y));
+      case OP_BOR: return mkbig(0 - bigand(0 - x - 1, 0 - y - 1) - 1);
+      case OP_BXOR: return mkbig(x + y - 2 * bigand(x, y));
+      case OP_SHL: return mkbig(bigshl(x, y));
+      case OP_SHR: return mkbig(bigshl(x, 0 - y));
+      case OP_USHR: typeerr("BigInts have no unsigned right shift, use >> instead");
+    }
+  }
+  switch (op) {
+    case OP_SUB: return numsub(a, b);
+    case OP_MUL: return nummul(a, b);
+    case OP_DIV: return numdiv(a, b);
+    case OP_MOD: return nummod(a, b);
+    case OP_POW: return numpow(a, b);
+    case OP_BAND: return mkint(and32(toint32(a), toint32(b)));
+    case OP_BOR: return mkint(or32(toint32(a), toint32(b)));
+    case OP_BXOR: return mkint(xor32(toint32(a), toint32(b)));
+    case OP_SHL: return mkint(shl32(toint32(a), touint32(b) % 32));
+    case OP_SHR: return mkint(fdiv(toint32(a), P2[touint32(b) % 32]));
+    default: return mkint(touint32(a) / P2[touint32(b) % 32]);
+  }
+}
+// bitwise and of two's complement integers of any size
+fn bigand(a, b) {
+  var n, m, r;
+  if (a >= 0 && b >= 0) return bigiand(a, b);
+  n = bitlen(iabs(a)); m = bitlen(iabs(b)); n = (n > m ? n : m) + 1; m = p2(n);
+  r = bigiand(a < 0 ? a + m : a, b < 0 ? b + m : b);
+  return a < 0 && b < 0 ? r - m : r;
+}
+fn bigiand(a, b) {
+  var k, m, h;
+  if (a < 4611686018427387904 || b < 4611686018427387904) { if (a >= 4611686018427387904) a = a % 4611686018427387904; if (b >= 4611686018427387904) b = b % 4611686018427387904; return iand(a, b); }
+  k = bitlen(a); m = bitlen(b); k = (k > m ? k : m) / 2; m = p2(k);
+  h = bigiand(a / m, b / m);
+  return h * m + bigiand(a % m, b % m);
+}
+fn bigshl(x, k) {
+  if (k >= 0) { if (x == 0) return 0; if (k > 1000000000) rangeerr("Maximum BigInt size exceeded"); return x * p2(k); }
+  k = 0 - k;
+  if (k > 1000000000) return x < 0 ? -1 : 0;
+  return fdiv(x, p2(k));
+}
+fn unaryop(op, v) {
+  if (op == OP_PLUS) return tonumber(v);
+  v = tonumeric(v);
+  if (ty0(v) == T_BIGINT) {
+    switch (op) {
+      case OP_NEG: return mkbig(0 - v.bigv);
+      case OP_BNOT: return mkbig(-1 - v.bigv);
+      case OP_INC: return mkbig(v.bigv + 1);
+      default: return mkbig(v.bigv - 1);
+    }
+  }
+  switch (op) {
+    case OP_NEG: return numneg(v);
+    case OP_BNOT: return mkint(-1 - toint32(v));
+    case OP_INC: return numadd(v, 3);
+    default: return numadd(v, -1);
+  }
+}
+macro nullish(v) = v == UNDEF || v == NULL;
+fn copydata(o, src, skip, nskip) {
+  // copy own enumerable properties except the keys in cells skip..
+  var ks, i, j, k, d;
+  if (nullish(src)) return 0;
+  src = toobject(src);
+  ks = ownkeys(src, 3);
+  for (i = 0; i < ks.llen; i++) {
+    k = at(ks, i);
+    for (j = 0; j < nskip; j++) if (tokey(skip[j]) == k) break;
+    if (j < nskip) continue;
+    if (ty(src) == T_PROXY || ty(src) == T_MODNS) { d = getown(src, k); d = d ? d.dflags / 2 % 2 : 0; } else d = isenum(src, k);
+    if (d) createdata(o, k, get(src, k));
+  }
+}
+fn mkargs(mapped) {
+  // an arguments object for the current frame; mapped points at one flag per parameter
+  var o = newobj(T_ARGS, ObjectProto, 10), n = fp.fargc, d = alloc(T_VEC, even(n + 2)), a = fp.fbase + 2, i, np = fp.ffunc.d0.fparams.llen;
+  copychars(d + 2, a, n);
+  if (mapped) for (i = 0; i < n && i < np; i++) if (mapped[i]) d[i + 2] = fp[i + LOC];
+  o.d0 = d; o.d1 = n;
+  addprop(o, "length", mkint(n), 5);
+  if (mapped) addprop(o, "callee", fp.ffunc, 5); else addprop(o, "callee", mkpair(throwerfn, throwerfn), F_ACC);
+  addprop(o, SYM_ITERATOR, arrvalues, 5);
+  return o;
+}
+fn templateobj(cooked, raw, cache) {
+  var a, r;
+  if (cache[0]) return cache[0];
+  a = arrfrom(cooked.lvec + 2, cooked.llen); r = arrfrom(raw.lvec + 2, raw.llen);
+  freeze(r); addprop(a, "raw", r, 0); freeze(a);
+  cache[0] = a;
+  return a;
+}
+fn freeze(o) {
+  var i, p;
+  if (ty(o) == T_ARRAY) { slowarray(o); o.d2 = 1; }
+  if (o.oflags > 1) fnprops(o);
+  for (i = 0; i < o.np; i++) { p = o.props + i * 3 + 2; p[2] = p[2] / 8 * 8 + p[2] / 2 % 2 * 2; }
+  o.oflags = 1;
+}
+// ---- private names and class elements ----
+fn privget(o, k) {
+  var p;
+  if (!isobj(o)) typeerr("Cannot read private member from an object whose class did not declare it");
+  p = find(o, k);
+  if (!p) typeerr(concat("Cannot read private member ", concat(k.symdesc, " from an object whose class did not declare it")));
+  if (p[2] >= F_ACC) { p = p[1].getter; if (p == UNDEF) typeerr(concat("'", concat(k.symdesc, "' was defined without a getter"))); return call0(p, o); }
+  return p[1];
+}
+fn privset(o, k, v) {
+  var p = isobj(o) ? find(o, k) : 0;
+  if (!p) typeerr(concat("Cannot write private member ", concat(k.symdesc, " to an object whose class did not declare it")));
+  if (p[2] >= F_ACC) { p = p[1].setter; if (p == UNDEF) typeerr(concat("'", concat(k.symdesc, "' was defined without a setter"))); call1(p, o, v); return 0; }
+  if (p[2] % 2 == 0) typeerr(concat("Private method '", concat(k.symdesc, "' is not writable")));
+  p[1] = v;
+}
+macro ispriv(k) = ty0(k) == T_SYM && k.symkind == 2;
+fn privadd(o, k, v, fl) {
+  var p = find(o, k);
+  if (p && fl < F_ACC) typeerr("Cannot initialize private member twice on the same object");
+  if (o.oflags % 2) typeerr("Cannot define private member on a non-extensible object");
+  if (p) { p = p[1]; if ((v.getter != UNDEF && p.getter != UNDEF) || (v.setter != UNDEF && p.setter != UNDEF)) typeerr("Cannot initialize private member twice on the same object"); if (v.getter != UNDEF) p.getter = v.getter; if (v.setter != UNDEF) p.setter = v.setter; return 0; }
+  addprop(o, k, v, fl);
+}
+fn mkclass(heritage, fd, unnamed) {
+  // returns the constructor; its prototype object is left in clsproto
+  var pp = ObjectProto, cp = FunctionProto, f, p;
+  if (heritage) {
+    if (heritage == NULL) pp = 0;
+    else {
+      if (!isctor(heritage)) typeerr(concat("Class extends value ", concat(describe(heritage), " is not a constructor or null")));
+      pp = get(heritage, "prototype");
+      if (pp == NULL) pp = 0; else if (!isobj(pp)) typeerr("Class extends value does not have valid prototype property");
+      cp = heritage;
+    }
+  }
+  f = mkfunc(fd);
+  f.proto = cp;
+  p = newplain(); p.proto = pp;
+  f.oflags = 0;
+  addprop(f, "length", mkint(fd.flen), F_C);
+  if (!unnamed) addprop(f, "name", fd.fname, F_C);
+  addprop(f, "prototype", p, 0);
+  addprop(p, "constructor", f, 5);
+  f.d2 = p;                         // home object
+  f.d4 = list(); f.d5 = list();     // instance and static elements: key, function or value, kind
+  clsproto = p;
+  return f;
+}
+var clsproto;
+fn defclassmethod(ctor, prot, key, f, kind, stat) {
+  var o = stat ? ctor : prot, p, fl, v;
+  f.d2 = o;
+  if (kind == PK_METHOD) {
+    if (ispriv(key)) { push(stat ? ctor.d5 : ctor.d4, key); push(stat ? ctor.d5 : ctor.d4, f); push(stat ? ctor.d5 : ctor.d4, PK_METHOD); return 0; }
+    if (!defown(o, key, newdesc(f, 5))) typeerr("Cannot redefine property: prototype");
+    return 0;
+  }
+  if (ispriv(key)) {
+    v = mkpair(kind == PK_GET ? f : UNDEF, kind == PK_SET ? f : UNDEF);
+    push(stat ? ctor.d5 : ctor.d4, key); push(stat ? ctor.d5 : ctor.d4, v); push(stat ? ctor.d5 : ctor.d4, PK_GET); return 0;
+  }
+  p = newdesc(0, 4); p.dmask = 6;
+  if (kind == PK_GET) p.dget = f; else p.dset = f;
+  if (!defown(o, key, p)) typeerr("Cannot redefine property: prototype");
+}
+// add private methods, then run field initialisers in order
+fn initfields(o, l, mpass) {
+  var i, k, f, kind, v;
+  for (i = 0; i < l.llen; i += 3) { k = at(l, i); kind = at(l, i + 2); if (kind == PK_METHOD) privadd(o, k, at(l, i + 1), 0); else if (kind == PK_GET) privadd(o, k, mkpair(at(l, i + 1).getter, at(l, i + 1).setter), F_ACC); }
+  for (i = 0; i < l.llen; i += 3) {
+    k = at(l, i); f = at(l, i + 1); kind = at(l, i + 2);
+    if (kind == PK_METHOD || kind == PK_GET) continue;
+    v = f == UNDEF ? UNDEF : call0(f, o);
+    if (k == UNDEF) continue;           // static block
+    if (f != UNDEF) if (f.d0.fhasuse == 5) if (ty0(v) == T_FUNC) if (isanonfn(v)) setfnname(v, k, 0);
+    if (ispriv(k)) privadd(o, k, v, F_W);
+    else createdatathrow(o, tokey(k), v);
+  }
+}
+fn isanonfn(v) { var p; if (v.oflags > 1) fnprops(v); p = find(v, "name"); if (!p) return 1; return p[2] == F_C && isstr(p[1]) && p[1].slen == 0; }
+
+// Find a handler for exception e. Returns 0 if it leaves the frame that native code called.
+fn unwind(e) {
+  var h, p, q, fl;
+  while (1) {
+    h = fp.ffunc.d0.fcode;
+    p = h.hfhand;
+    if (p) {
+      q = p + p[1] / 2;
+      for (p += 2; p < q; p += 4) if (p[0]) if (pc >= p[0] && pc < p[1]) {
+        sp = fp + LOC + h.hfnloc + p[3];
+        sp[0] = e; sp++;
+        pc = p[2];
+        return 1;
+      }
+    }
+    fl = fp.fflag;
+    sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+    if (fl % 2) return 0;
+  }
+}
+
+hot fn run() {
+  var a, b, c, f, n, p, r, t, k;
+  while (1) {
+    try {
+      while (1) {
+        switch (pc[0]) {
+          case OP_CONST: sp[0] = pc[1]; sp++; pc += 2;
+          case OP_UNDEF: sp[0] = UNDEF; sp++; pc++;
+          case OP_POP: sp--; pc++;
+          case OP_DUP: sp[0] = sp[-1]; sp++; pc++;
+          case OP_DUPN: n = pc[1]; p = sp - n; copychars(sp, p, n); sp += n; pc += 2;
+          case OP_DUPX: n = pc[1]; a = sp[-1]; for (p = sp; p > sp - n; p--) p[-1] = p[-2]; sp[-1 - n] = a; sp[0] = a; sp++; pc += 2;
+          case OP_DUPAT: sp[0] = sp[-1 - pc[1]]; sp++; pc += 2;
+          case OP_SWAP: a = sp[-1]; sp[-1] = sp[-2]; sp[-2] = a; pc++;
+          case OP_NIP: sp[-2] = sp[-1]; sp--; pc++;
+          case OP_GETLOC: a = fp[pc[1] + LOC]; if (a == 0) tdz(pc[2]); sp[0] = a; sp++; pc += 3;
+          case OP_SETLOC: fp[pc[1] + LOC] = sp[-1]; pc += 3;
+          case OP_SETLOCC: p = fp + pc[1] + LOC; if (p[0] == 0) tdz(pc[2]); p[0] = sp[-1]; pc += 3;
+          case OP_GETBOX: a = fp[pc[1] + LOC].boxval; if (a == 0) tdz(pc[2]); sp[0] = a; sp++; pc += 3;
+          case OP_SETBOX, OP_INITBOX: fp[pc[1] + LOC].boxval = sp[-1]; pc += 3;
+          case OP_SETBOXC: p = fp[pc[1] + LOC]; if (p.boxval == 0) tdz(pc[2]); p.boxval = sp[-1]; pc += 3;
+          case OP_NEWBOX: p = alloc(T_BOX, 4); if (pc[2]) p.boxval = UNDEF; fp[pc[1] + LOC] = p; pc += 3;
+          case OP_BOXLOC: p = alloc(T_BOX, 4); p.boxval = fp[pc[1] + LOC]; fp[pc[1] + LOC] = p; pc += 2;
+          case OP_COPYBOX: p = alloc(T_BOX, 4); p.boxval = fp[pc[1] + LOC].boxval; fp[pc[1] + LOC] = p; pc += 2;
+          case OP_TDZ: fp[pc[1] + LOC] = 0; pc += 2;
+          case OP_GETUP: a = fp.fups[pc[1] + 2].boxval; if (a == 0) tdz(pc[2]); sp[0] = a; sp++; pc += 3;
+          case OP_SETUP, OP_INITUP: fp.fups[pc[1] + 2].boxval = sp[-1]; pc += 3;
+          case OP_SETUPC: p = fp.fups[pc[1] + 2]; if (p.boxval == 0) tdz(pc[2]); p.boxval = sp[-1]; pc += 3;
+          case OP_GETGLOB, OP_TYPEOFGLOB:
+            p = pc[2]; a = 0;
+            if (p) {
+              if (p % 2 == 0) a = p.boxval;
+              else { p = p / 2; b = globalobj.props; if (p + 2 < b[1] / 2) if (b[p] == pc[1]) if (b[p + 2] < F_ACC) a = b[p + 1]; }
+            }
+            if (!a) a = getglobal(pc[1], pc + 2, pc[0] == OP_TYPEOFGLOB);
+            sp[0] = a; sp++; pc += 3;
+          case OP_SETGLOB: p = pc[2]; if (p && p.boxval) p.boxval = sp[-1]; else { setglobal(pc[1], sp[-1], pc[3]); p = find(glex, pc[1]); if (p) if (p[1].boxkind != D_CONST) pc[2] = p[1]; } pc += 4;
+          case OP_INITLEX: find(glex, pc[1])[1].boxval = sp[-1]; pc += 2;
+          case OP_DECLVAR: if (!hasown(globalobj, pc[1])) addprop(globalobj, pc[1], UNDEF, pc[2] ? 7 : 3); pc += 3;
+          case OP_DECLLEX: p = alloc(T_BOX, 4); p.boxkind = pc[2]; tput(glex, pc[1], p); pc += 3;
+          case OP_DECLFN: declfn(pc[1], sp[-1], pc[2]); pc += 3;
+          case OP_CHECKDECL: checkdecl(pc[1], pc[2]); pc += 3;
+          case OP_DELGLOB: sp[0] = mkbool(!find(glex, pc[1]) && delete(globalobj, pc[1])); sp++; pc += 2;
+          case OP_THIS: sp[0] = fp.fthis; sp++; pc++;
+          case OP_GLOBALTHIS: sp[0] = globalobj; sp++; pc++;
+          case OP_NEWT: sp[0] = fp.fnt; sp++; pc++;
+          case OP_CURFN: sp[0] = fp.ffunc; sp++; pc++;
+          case OP_HOME: sp[0] = fp.ffunc.d2 ? fp.ffunc.d2 : UNDEF; sp++; pc++;
+          case OP_GETPROP:
+            a = sp[-1]; k = pc[2]; c = 0;
+            if (k) if (a % 2 == 0) { t = ty(a); if (t == T_OBJ) { p = a.props; if (p) if (k + 2 < p[1] / 2) if (p[k] == pc[1]) if (p[k + 2] < F_ACC) c = p[k + 1]; } }
+            sp[-1] = c ? c : propget(a, pc[1], pc + 2);
+            pc += 3;
+          case OP_GETELEM:
+            a = sp[-2]; k = sp[-1]; c = 0;
+            if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2) c = p[k + 2]; } }
+            if (!c) c = getelem(a, sp[-1]);
+            sp--; sp[-1] = c; pc++;
+          case OP_PUTPROP:
+            a = sp[-2]; k = pc[3]; b = sp[-1];
+            if (k && a % 2 == 0 && ty(a) == T_OBJ && a.props && k + 2 < a.props[1] / 2 && a.props[k] == pc[1] && a.props[k + 2] % 2 && a.props[k + 2] < F_ACC) a.props[k + 1] = b;
+            else {
+              if (a % 2 == 0) if (ty(a) == T_OBJ) { p = find(a, pc[1]); if (p) if (p[2] < F_ACC) pc[3] = p - a.props; }
+              setnamed(a, pc[1], b, pc[2]);
+            }
+            sp--; sp[-1] = b; pc += 4;
+          case OP_PUTELEM:
+            a = sp[-3]; k = sp[-2]; b = sp[-1]; c = 0;
+            if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2 && k < a.d1) if (p[k + 2]) { p[k + 2] = b; c = 1; } } }
+            if (!c) setelem(a, sp[-2], b, pc[1]);
+            sp -= 2; sp[-1] = b; pc += 2;
+          case OP_GETMETHOD: a = sp[-1]; sp[-1] = propget(a, pc[1], pc + 2); sp[0] = a; sp++; pc += 3;
+          case OP_GETMELEM: a = sp[-2]; sp[-2] = getelem(a, sp[-1]); sp[-1] = a; pc++;
+          case OP_DELPROP, OP_DELELEM:
+            if (pc[0] == OP_DELPROP) { k = pc[1]; n = 3; r = pc[2]; a = toobject(sp[-1]); } else { sp--; r = pc[1]; n = 2; a = toobject(sp[-1]); k = tokey(sp[0]); }
+            t = delete(a, k);
+            if (!t && r) typeerr(concat("Cannot delete property '", concat(keystr(k), "' of #<Object>")));
+            sp[-1] = mkbool(t); pc += n;
+          case OP_GETSUPER: a = sp[-3]; b = getproto(sp[-2]); k = tokey(sp[-1]); if (b == NULL) typeerr("Cannot read properties of null"); sp[-3] = getfrom(b, k, a); sp -= 2; pc++;
+          case OP_PUTSUPER: a = sp[-4]; b = getproto(sp[-3]); k = tokey(sp[-2]); if (b == NULL) typeerr("Cannot set properties of null"); if (!setprop(b, k, sp[-1], a)) if (pc[1]) typeerr("Cannot assign to read only property"); sp[-4] = sp[-1]; sp -= 3; pc += 2;
+          case OP_GETPRIV: sp--; sp[-1] = privget(sp[-1], sp[0]); pc++;
+          case OP_PUTPRIV: privset(sp[-3], sp[-2], sp[-1]); sp[-3] = sp[-1]; sp -= 2; pc++;
+          case OP_HASPRIV: a = sp[-2]; if (!isobj(a)) typeerr("Cannot use 'in' operator to search for a private field in a non-object"); sp--; sp[-1] = mkbool(find(a, sp[0])); pc++;
+          case OP_TOKEY: a = sp[-1]; if (!isint(a) || a < 0) { if (pc[1]) if (nullish(sp[-2])) typeerr("Cannot read properties of undefined"); k = tokey(a); sp[-1] = keyval(k); } pc += 2;
+          case OP_ADD:
+            a = sp[-2]; b = sp[-1]; sp--;
+            if (a % 2 && b % 2) { r = a + b - 1; if (r > VLIM || r < -VLIM) r = mknum(intval(r)); }
+            else { t = ty0(a); if ((t == T_STR || t == T_ROPE) && isstr(b)) r = concat(a, b); else if ((t == T_FLOAT || t == 0) && (ty0(b) == T_FLOAT || b % 2)) r = numadd(a, b); else r = add(a, b); }
+            sp[-1] = r; pc++;
+          case OP_ADDI: a = sp[-1]; if (a % 2 && a < VLIM - 4000000000) sp[-1] = a + pc[1] - 1; else sp[-1] = add(a, pc[1]); pc += 2;
+          case OP_SUBI: a = sp[-1]; if (a % 2 && a > 4000000000 - VLIM) sp[-1] = a - pc[1] + 1; else sp[-1] = arith(OP_SUB, a, pc[1]); pc += 2;
+          case OP_SUB:
+            a = sp[-2]; b = sp[-1]; sp--;
+            if (a % 2 && b % 2) { r = a - b + 1; if (r > VLIM || r < -VLIM) r = mknum(intval(r)); } else r = arith(OP_SUB, a, b);
+            sp[-1] = r; pc++;
+          case OP_MUL: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a % 2 || ty(a) == T_FLOAT) && (b % 2 || ty(b) == T_FLOAT) ? nummul(a, b) : arith(OP_MUL, a, b); pc++;
+          case OP_MOD:
+            a = sp[-2]; b = sp[-1]; sp--;
+            if (a % 2 && b % 2 && a > 0 && b > 1) sp[-1] = a / 2 % (b / 2) * 2 + 1; else sp[-1] = arith(OP_MOD, a, b);
+            pc++;
+          case OP_BOR:
+            a = sp[-2]; b = sp[-1]; sp--;
+            if (b == 1 && a % 2 && a < 4294967296 && a > -4294967296) sp[-1] = a; else sp[-1] = arith(OP_BOR, a, b);
+            pc++;
+          case OP_DIV, OP_POW, OP_BAND, OP_BXOR, OP_SHL, OP_SHR, OP_USHR: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = arith(pc[0], a, b); pc++;
+          case OP_LT: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = less(a, b, 1) == 1 ? TRUE : FALSE; pc++;
+          case OP_GT: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = less(b, a, 0) == 1 ? TRUE : FALSE; pc++;
+          case OP_LE: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = less(b, a, 0) == 0 ? TRUE : FALSE; pc++;
+          case OP_GE: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = less(a, b, 1) == 0 ? TRUE : FALSE; pc++;
+          case OP_EQ: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = looseeq(a, b) ? TRUE : FALSE; pc++;
+          case OP_NE: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = looseeq(a, b) ? FALSE : TRUE; pc++;
+          case OP_SEQ: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = stricteq(a, b) ? TRUE : FALSE; pc++;
+          case OP_SNE: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = stricteq(a, b) ? FALSE : TRUE; pc++;
+          case OP_IN: b = sp[-1]; if (!isobj(b)) typeerr(concat("Cannot use 'in' operator to search for a key in ", describe(b))); k = tokey(sp[-2]); sp--; sp[-1] = mkbool(hasprop(b, k)); pc++;
+          case OP_INSTANCEOF: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = mkbool(instanceof(a, b)); pc++;
+          case OP_NEG, OP_PLUS, OP_BNOT, OP_INC, OP_DEC:
+            a = sp[-1]; b = pc[0]; r = 0;
+            if (a % 2) if (a < VLIM && a > -VLIM) { if (b == OP_INC) r = a + 2; else if (b == OP_DEC) r = a - 2; else if (b == OP_PLUS) r = a; }
+            sp[-1] = r ? r : unaryop(b, a); pc++;
+          case OP_NOT: sp[-1] = truthy(sp[-1]) ? FALSE : TRUE; pc++;
+          case OP_TYPEOF: sp[-1] = typeof(sp[-1]); pc++;
+          case OP_TONUMERIC: if (sp[-1] % 2 == 0) sp[-1] = tonumeric(sp[-1]); pc++;
+          case OP_INCLOC:
+            p = fp + pc[1] + LOC; a = p[0];
+            if (a % 2 && a < VLIM && a > -VLIM) p[0] = a + pc[2] * 2;
+            else { if (a == 0) tdz(pc[3]); r = unaryop(pc[2] < 0 ? OP_DEC : OP_INC, a); fp[pc[1] + LOC] = r; }
+            pc += 4;
+          case OP_JMP: pc = pc[1];
+          case OP_LOOP: if (alloced > gclimit) gc(); pc++;
+          case OP_JT: sp--; a = sp[0]; if (a == TRUE) pc = pc[1]; else if (a == FALSE) pc += 2; else pc = truthy(a) ? pc[1] : pc + 2;
+          case OP_JF: sp--; a = sp[0]; if (a == FALSE) pc = pc[1]; else if (a == TRUE) pc += 2; else pc = truthy(a) ? pc + 2 : pc[1];
+          case OP_JTK: if (truthy(sp[-1])) pc = pc[1]; else { sp--; pc += 2; }
+          case OP_JFK: if (truthy(sp[-1])) { sp--; pc += 2; } else pc = pc[1];
+          case OP_JNNK: if (nullish(sp[-1])) { sp--; pc += 2; } else pc = pc[1];
+          case OP_JNUNDEF: if (sp[-1] == UNDEF) { sp--; pc += 2; } else pc = pc[1];
+          case OP_JNULLISH: sp--; if (nullish(sp[0])) pc = pc[1]; else pc += 2;
+          case OP_JNULLU: if (nullish(sp[-1])) { sp[-1] = UNDEF; pc = pc[1]; } else pc += 2;
+          case OP_JLT, OP_JGE:
+            a = sp[-2]; b = sp[-1]; sp -= 2; t = a % 2 && b % 2 ? a < b : less(a, b, 1);
+            if (pc[0] == OP_JLT ? t == 1 : t == 0) pc = pc[1]; else pc += 2;
+          case OP_JNLT, OP_JNGE:
+            a = sp[-2]; b = sp[-1]; sp -= 2; t = a % 2 && b % 2 ? a < b : less(a, b, 1);
+            if (pc[0] == OP_JNLT ? t != 1 : t != 0) pc = pc[1]; else pc += 2;
+          case OP_JGT, OP_JLE:
+            a = sp[-2]; b = sp[-1]; sp -= 2; t = a % 2 && b % 2 ? b < a : less(b, a, 0);
+            if (pc[0] == OP_JGT ? t == 1 : t == 0) pc = pc[1]; else pc += 2;
+          case OP_JNGT, OP_JNLE:
+            a = sp[-2]; b = sp[-1]; sp -= 2; t = a % 2 && b % 2 ? b < a : less(b, a, 0);
+            if (pc[0] == OP_JNGT ? t != 1 : t != 0) pc = pc[1]; else pc += 2;
+          case OP_JSEQ: a = sp[-2]; b = sp[-1]; sp -= 2; if (stricteq(a, b)) pc = pc[1]; else pc += 2;
+          case OP_JSNE: a = sp[-2]; b = sp[-1]; sp -= 2; if (stricteq(a, b)) pc += 2; else pc = pc[1];
+          case OP_JKNE: if (fp[pc[1] + LOC] == pc[2]) pc += 4; else pc = pc[3];
+          case OP_CALL:
+            n = pc[1]; p = sp - n - 2; f = p[0];
+            if (ty0(f) == T_FUNC) {
+              if (alloced > gclimit) { gc(); f = p[0]; }
+              t = f.d0.fkind;
+              if (t == FK_CTOR || t == FK_DERIVED) typeerr(concat("Class constructor ", concat(f.d0.fname, " cannot be invoked without 'new'")));
+              pushframe(p, n, UNDEF, 0);
+            } else {
+              if (ty0(f) < T_FUNC) notcallable(f);
+              r = invoke(n); sp[0] = r; sp++; pc += 2;
+            }
+          case OP_CALLOPT: if (nullish(sp[-2])) { sp--; sp[-1] = UNDEF; pc = pc[1]; } else pc += 2;
+          case OP_CALLARR: sp--; a = sp[0]; if (!callable(sp[-2])) notcallable(sp[-2]); r = invoke(pushelems(a)); sp[0] = r; sp++; pc++;
+          case OP_NEW:
+            n = pc[1]; p = sp - n - 1;
+            for (a = sp; a > p + 1; a--) a[0] = a[-1];
+            p[1] = UNDEF; sp++;
+            f = p[0];
+            if (ty0(f) == T_FUNC) if (f.d0.fkind == FK_NORMAL || f.d0.fkind == FK_CTOR) if (isctor(f)) {
+              if (alloced > gclimit) gc();
+              p[1] = newobj(T_OBJ, protofrom(f, ObjectProto), 8);
+              pushframe(p, n, f, 2);
+              continue;
+            }
+            r = construct(n, f); sp[0] = r; sp++; pc += 2;
+          case OP_NEWARR_: sp--; a = sp[0]; f = sp[-1]; sp[0] = UNDEF; sp++; r = construct(pushelems(a), f); sp[0] = r; sp++; pc++;
+          case OP_SUPERCTOR: a = getproto(sp[-1]); sp[-1] = a; pc++;
+          case OP_SUPERCALL:
+            sp--; a = sp[0]; n = pc[1]; p = sp - n - 1;
+            for (b = sp; b > p + 1; b--) b[0] = b[-1];
+            sp++; if (!isctor(p[0])) typeerr("Super constructor is not a constructor");
+            r = construct(n, a); sp[0] = r; sp++; pc += 2;
+          case OP_SUPERARR: sp -= 2; a = sp[1]; b = sp[0]; sp[0] = UNDEF; sp++; if (!isctor(sp[-2])) typeerr("Super constructor is not a constructor"); r = construct(pushelems(b), a); sp[0] = r; sp++; pc++;
+          case OP_INITFIELDS: a = sp[-1]; if (a.d4) if (a.d4.llen) initfields(sp[-2], a.d4, 0); sp--; pc++;
+          case OP_DEFDERIVED:
+            // default constructor of a derived class: pass everything to the parent
+            f = getproto(fp.ffunc);
+            if (!isctor(f)) typeerr("Super constructor is not a constructor");
+            n = fp.fargc; if (sp + n > H0 - 4000) rangeerr("Maximum call stack size exceeded");
+            sp[0] = f; sp[1] = UNDEF; copychars(sp + 2, fp.fbase + 2, n); sp += n + 2;
+            r = construct(n, fp.fnt);
+            sp[0] = r; sp++;
+            f = fp.ffunc.d4; if (f.llen) initfields(r, f, 0);
+            pc++;
+          case OP_DIREVAL:
+            n = pc[1];
+            if (n < 0) { sp--; a = sp[0]; n = pushelems(a); }
+            p = sp - n - 2;
+            if (p[0] == evalfn) { r = n ? direval(p[2], pc[2], pc[3]) : UNDEF; sp = p; }
+            else r = invoke(n);
+            sp[0] = r; sp++; pc += 4;
+          case OP_RET:
+            r = sp[-1]; t = fp.fflag;
+            if (t > 1) if (!isobj(r)) r = fp.fthis;
+            sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+            if (t % 2) return r;
+            sp[0] = r; sp++; pc += 2;
+          case OP_RETDERIVED: a = sp[-1]; if (isobj(a)) pc = pc[2]; else if (a != UNDEF) typeerr("Derived constructors may only return object or undefined"); else pc += 3;
+          case OP_THROW: sp--; throw sp[0];
+          case OP_THROWERR: throwkind(pc[1], pc[2]); pc += 3;
+          case OP_ARRAY: n = pc[1]; a = arrfrom(sp - n, n); sp -= n; sp[0] = a; sp++; pc += 2;
+          case OP_APPEND: sp--; arrpush(sp[-1], sp[0]); pc++;
+          case OP_APPENDHOLE: sp[-1].d1 += 1; pc++;
+          case OP_SPREAD:
+            a = sp[-2];
+            p = sp; sp += 2; p[0] = p[1] = UNDEF; p--; b = p[0]; iterinit(p, b);
+            while (1) { r = iterstep(p); if (!r) break; arrpush(a, r); }
+            sp = p; pc++;
+          case OP_NEWOBJ: sp[0] = newplain(); sp++; pc++;
+          case OP_NEWNULL: sp[0] = newtable(); sp++; pc++;
+          case OP_DEFPROP: sp--; setown(sp[-1], pc[1], sp[0]); pc += 2;
+          case OP_DEFELEM: k = tokey(sp[-2]); setown(sp[-3], k, sp[-1]); sp -= 2; pc++;
+          case OP_DEFMETHOD: k = tokey(sp[-2]); sp[-1].d2 = sp[-3]; setown(sp[-3], k, sp[-1]); sp -= 2; pc += 2;
+          case OP_DEFACC:
+            k = tokey(sp[-2]); a = newdesc(0, 6); a.dmask = 6; sp[-1].d2 = sp[-3];
+            if (pc[1]) a.dset = sp[-1]; else a.dget = sp[-1];
+            defown(sp[-3], k, a); sp -= 2; pc += 3;
+          case OP_SETPROTO: sp--; a = sp[0]; if (a == NULL) sp[-1].proto = 0; else if (isobj(a)) sp[-1].proto = a; pc++;
+          case OP_COPYDATA: sp--; copydata(sp[-1], sp[0], 0, 0); pc++;
+          case OP_SETNAME:
+            f = sp[-1]; if (ty0(f) == T_FUNC) if (pc[1] || isanonfn(f)) setfnname(f, tokey(sp[-2]), pc[1]);
+            pc += 2;
+          case OP_OBJREST: n = pc[1]; a = newplain(); copydata(a, sp[-1 - n], sp - n, n); sp -= n; sp[-1] = a; pc += 2;
+          case OP_REQOBJ: if (nullish(sp[-1])) typeerr(concat("Cannot destructure '", concat(tostring(sp[-1]), "' as it is undefined or null."))); pc++;
+          case OP_FUNC: sp[0] = mkfunc(pc[1]); sp++; pc += 2;
+          case OP_REGEX: sp[0] = newregexp(pc[1], pc[2], RegExpProto); sp++; pc += 3;
+          case OP_TEMPLATE: sp[0] = templateobj(pc[1], pc[2], pc + 3); sp++; pc += 4;
+          case OP_TOSTR: if (!isstr(sp[-1])) sp[-1] = tostring(sp[-1]); pc++;
+          case OP_CONCAT: sp--; sp[-1] = concat(sp[-1], sp[0]); pc++;
+          case OP_MKCLASS: a = mkclass(sp[-1], pc[1], pc[2]); sp[-1] = a; sp[0] = clsproto; sp++; pc += 3;
+          case OP_DEFCM: k = tokey2(sp[-2]); defclassmethod(sp[-4], sp[-3], k, sp[-1], pc[1], pc[2]); sp -= 2; pc += 3;
+          case OP_DEFFIELD:
+            a = sp[-4]; b = pc[1] ? a.d5 : a.d4; if (sp[-1] != UNDEF) sp[-1].d2 = pc[1] ? a : sp[-3];
+            push(b, sp[-2] == UNDEF ? UNDEF : sp[-2]); push(b, sp[-1]); push(b, PK_FIELD);
+            sp -= 2; pc += 2;
+          case OP_RUNSTATIC: sp--; a = sp[-1]; if (!find(a, "name")) addprop(a, "name", "", F_C); initfields(a, a.d5, 0); pc++;
+          case OP_NEWPRIV: sp[0] = newsym(pc[1], 2); sp++; pc += 2;
+          case OP_ITERINIT: sp--; iterinit(fp + pc[1] + LOC, sp[0]); pc += 2;
+          case OP_ITERNEXT: a = iterstep(fp + pc[1] + LOC); if (a) { sp[0] = a; sp++; pc += 3; } else pc = pc[2];
+          case OP_ITERSTEP: a = iterstep(fp + pc[1] + LOC); sp[0] = a ? a : UNDEF; sp++; pc += 2;
+          case OP_ITERREST: a = newarray(0); sp[0] = a; sp++; while (1) { r = iterstep(fp + pc[1] + LOC); if (!r) break; arrpush(a, r); } pc += 2;
+          case OP_ITERCLOSE: iterclose(fp + pc[1] + LOC); pc += 2;
+          case OP_ITERCLOSET: iterclosequiet(fp + pc[1] + LOC); pc += 2;
+          case OP_AITERINIT: sp--; p = fp + pc[1] + LOC; p[2] = FALSE; getiterator(sp[0], 1); p[0] = itobj; p[1] = itnext; pc += 2;
+          case OP_AITERCALL: p = fp + pc[1] + LOC; p[2] = TRUE; a = call0(p[1], p[0]); sp[0] = a; sp++; pc += 2;
+          case OP_AITERCHK:
+            a = sp[-1]; if (!isobj(a)) typeerr("Iterator result is not an object");
+            if (truthy(get(a, "done"))) { sp--; pc = pc[2]; }
+            else { a = get(a, "value"); sp[-1] = a; fp[pc[1] + LOC + 2] = FALSE; pc += 3; }
+          case OP_AITERRET, OP_AITERRETT:
+            p = fp + pc[1] + LOC;
+            a = 0;
+            if (p[2] != TRUE) { p[2] = TRUE; if (pc[0] == OP_AITERRET) a = iterretcall(p[0]); else { c = sp; try { a = iterretcall(p[0]); } catch { sp = c; a = 0; } } }
+            if (a) { sp[0] = a; sp++; pc += 3; } else pc = pc[2];
+          case OP_CHKOBJ: if (!isobj(sp[-1])) typeerr("iterator.return() did not return an object"); pc++;
+          case OP_FORIN: sp--; forinkeys(fp + pc[1] + LOC, sp[0]); pc += 2;
+          case OP_FORINNEXT: a = forinnext(fp + pc[1] + LOC); if (a) { sp[0] = a; sp++; pc += 3; } else pc = pc[2];
+          case OP_ARGS: sp[0] = mkargs(0); sp++; pc++;
+          case OP_MARGS: sp[0] = mkargs(pc + 2); sp++; pc += 2 + pc[1];
+          case OP_REST: n = fp.fargc - pc[1]; sp[0] = arrfrom(fp.fbase + 2 + pc[1], n < 0 ? 0 : n); sp++; pc += 2;
+          case OP_GENSTART:
+            f = fp.ffunc; t = f.d0.fasync;
+            a = get(f, "prototype"); if (!isobj(a)) a = t ? AsyncGeneratorProto : GeneratorProto;
+            r = newobj(t ? T_AGEN : T_GEN, a, 14);
+            pc++; saveframe(r);
+            t = fp.fflag; sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+            if (t % 2) return r;
+            sp[0] = r; sp++; pc += 2;
+          case OP_ASYNCSTART:
+            a = newobj(T_GEN, 0, 14); a.d3 = newpromise();
+            pc++; saveframe(a);
+            t = fp.fflag; sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+            r = a.d3;
+            asyncstep(a, 0, UNDEF);
+            if (t % 2) return r;
+            sp[0] = r; sp++; pc += 2;
+          case OP_YIELD, OP_AWAIT, OP_YIELDRAW:
+            sp--; r = sp[0]; a = fp.fgenr; b = pc[0];
+            pc++;
+            saveframe(a); a.d4 = b == OP_AWAIT ? 2 : b == OP_YIELD ? 1 : 3;
+            t = fp.fflag; sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+            return r;
+          case OP_PUSHMODE: sp[0] = mkint(resmode); sp++; pc++;
+          case OP_RESUME: if (resmode == 1) { sp--; throw sp[0]; } pc = resmode == 2 ? pc[1] : pc + 2;
+          case OP_NOP: if (resmode == 1) { sp--; throw sp[0]; } pc++;
+          case OP_YSINIT: getiterator(sp[-1], pc[1]); sp[-1] = itobj; sp[0] = itnext; sp++; pc += 2;
+          case OP_YSCALL: ystarcall(pc[1]); pc += 2;
+          case OP_YSCHK:
+            // [iter next mode result]
+            t = intval(sp[-2]); a = sp[-1];
+            if (t == 3) { sp[-2] = a; sp--; pc = pc[2]; }
+            else {
+              if (!isobj(a)) typeerr("Iterator result is not an object");
+              if (truthy(get(a, "done"))) { a = get(a, "value"); sp[-2] = a; sp--; if (t == 2) pc = pc[2]; else pc = pc[1]; }
+              else { if (pc[3]) a = get(a, "value"); sp[-2] = a; sp--; pc += 4; }
+            }
+          case OP_WITHGET, OP_WITHCALL: sp--; a = sp[0]; if (withhas(a, pc[1])) { b = get(a, pc[1]); sp[0] = b; sp++; if (pc[0] == OP_WITHCALL) { sp[0] = a.proto ? a : UNDEF; sp++; } pc = pc[2]; } else pc += 3;
+          case OP_WITHHAS: sp--; a = sp[0]; if (withhas(a, pc[1])) { fp[pc[2] + LOC] = a; pc = pc[3]; } else pc += 4;
+          case OP_WITHSET:
+            sp--; a = sp[0]; t = pc[2];
+            if (t > 1) { if (t == 3) if (!hasprop(a, pc[1])) referr(concat(pc[1], " is not defined")); setnamed(a, pc[1], sp[-1], t - 2); pc = pc[3]; }
+            else if (withhas(a, pc[1])) { setnamed(a, pc[1], sp[-1], t); pc = pc[3]; } else pc += 4;
+          case OP_WITHDEL: sp--; a = sp[0]; if (withhas(a, pc[1])) { sp[0] = mkbool(delete(a, pc[1])); sp++; pc = pc[2]; } else pc += 3;
+          case OP_TOOBJ: sp[-1] = toobject(sp[-1]); pc++;
+          case OP_FINTHROW: if (fp[pc[1] + LOC] == 3) throw fp[pc[1] + LOC + 1]; pc += 2;
+          case OP_EVALVAR:
+            // 0: nothing, 1: [obj] declare, 2: [f obj] define function
+            t = pc[2];
+            if (t) { sp--; a = sp[0]; p = find(a, pc[1]); if (t == 2) { if (p) p[1] = sp[-1]; else addprop(a, pc[1], sp[-1], 7); } else if (!p) addprop(a, pc[1], UNDEF, 7); }
+            pc += 3;
+          case OP_IMPORT: sp--; a = importcall(sp[-1], sp[0]); sp[-1] = a; pc++;
+          case OP_IMPORTMETA: sp[0] = importmeta(); sp++; pc++;
+          default: typeerr(concat("internal: bad opcode ", inttostr(pc[0], 10)));
+        }
+      }
+    } catch (e) { if (!unwind(e)) throw e; }
+  }
+}
+fn tokey2(v) { return ispriv(v) ? v : tokey(v); }
+fn pushelems(a) {
+  var n = a.d1, i;
+  if (sp + n > H0 - 4000) rangeerr("Maximum call stack size exceeded");
+  for (i = 0; i < n; i++) { sp[0] = a.d0[i + 2] ? a.d0[i + 2] : UNDEF; sp++; }
+  return n;
+}
+fn iterretcall(o) { var f = get(o, "return"); if (nullish(f)) return 0; return call0(f, o); }
+fn ystarcall(async) {
+  // [iter next value mode] -> [iter next mode result]
+  var it = sp[-4], v = sp[-2], m = intval(sp[-1]), r, f, s;
+  if (m == 0) r = call1(sp[-3], it, v);
+  else if (m == 1) {
+    f = get(it, "throw");
+    if (nullish(f)) {
+      // protocol violation: close the iterator, then complain
+      f = get(it, "return");
+      if (!nullish(f)) { r = call0(f, it); if (!async) if (!isobj(r)) typeerr("iterator.return() did not return an object"); }
+      typeerr("The iterator does not provide a 'throw' method");
+    }
+    r = call1(f, it, v);
+  } else {
+    f = get(it, "return");
+    if (nullish(f)) { m = 3; r = v; } else r = call1(f, it, v);
+  }
+  sp[-2] = mkint(m); sp[-1] = r;
+}

@@ -111,7 +111,7 @@ class Parser:
                 s.eat(';')
             elif s.eat('var'):
                 while True:
-                    n = s.define(s.ident()); p.globals[n] = len(p.globals)
+                    n = s.define(s.ident()); p.globals.setdefault(n, len(p.globals))
                     if s.eat('='): p.inits.append((n, s.constexpr()))
                     if not s.eat(','): break
                 s.need(';')
@@ -971,7 +971,7 @@ def main():
     try:
         p = Program()
         for c in ('__vars_end', '__shadow', '__shadow_end', '__heap'): p.consts[c] = ('array', c)
-        p.globals['__sp'] = 0
+        p.globals['__null'] = 0; p.globals['__sp'] = 1
         for f in files: Parser(p, lex(open(f).read(), f)).top()
         c = Compiler(p)
         parts, addr = c.compile()

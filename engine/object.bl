@@ -1,0 +1,944 @@
+// Objects. Properties live in an ordered table of (key, value, flags); tables with more than
+// eight entries get a hash index. A key is an atom, a symbol, or an odd integer (array index).
+fields 2 { proto, oflags, props, np, phash, d0, d1, d2, d3, d4, d5, d6, d7 }
+// oflags: 1 = not extensible, 2 = name and length not created yet (functions)
+const F_W = 1;
+const F_E = 2;
+const F_C = 4;
+const F_ACC = 8;
+fields 2 { getter, setter }                 // T_PAIR
+fields 2 { boxval, boxkind }                // T_BOX
+fields 2 { symdesc, symkind }               // T_SYM: kind 0 unique, 1 registered, 2 private
+fields 2 { bigv }                           // T_BIGINT
+
+var ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, BooleanProto, SymbolProto, BigIntProto,
+    ErrorProto, TypeErrorProto, RangeErrorProto, SyntaxErrorProto, ReferenceErrorProto, EvalErrorProto, URIErrorProto, AggregateErrorProto,
+    IteratorProto, ArrayIteratorProto, GeneratorProto, AsyncGeneratorProto, PromiseProto, RegExpProto, GeneratorFunctionProto,
+    AsyncFunctionProto, AsyncGeneratorFunctionProto, AsyncIteratorProto;
+var SYM_ITERATOR, SYM_ASYNCITERATOR, SYM_HASINSTANCE, SYM_TOPRIMITIVE, SYM_TOSTRINGTAG, SYM_SPECIES, SYM_UNSCOPABLES,
+    SYM_ISCONCATSPREADABLE, SYM_MATCH, SYM_MATCHALL, SYM_REPLACE, SYM_SEARCH, SYM_SPLIT, SYM_DISPOSE, SYM_ASYNCDISPOSE;
+var globalobj, glex;
+
+fn mkbool(b) { return b ? TRUE : FALSE; }
+fn mkbig(n) { var b = alloc(T_BIGINT, 4); b.bigv = n; return b; }
+macro bigval(b) = b.bigv;
+fn newsym(desc, kind) { var s = alloc(T_SYM, 4); s.symdesc = desc; s.symkind = kind; return s; }
+fn newobj(t, p, n) { var o = alloc(t, n); o.proto = p; return o; }
+fn newplain() { var o = alloc(T_OBJ, 8); o.proto = ObjectProto; return o; }
+fn newtable() { return alloc(T_OBJ, 8); }
+
+// ---- property tables ----
+hot fn find(o, k) {
+  var p, e, h, i;
+  if (o.oflags > 1) fnprops(o);
+  p = o.props;
+  if (!p) return 0;
+  h = o.phash;
+  if (h) {
+    e = h[1] / 2 - 2;
+    i = keyhash(k) % e;
+    while (1) {
+      h = o.phash[i + 2];
+      if (h == 0) return 0;
+      if (p[h] == k) return p + h;
+      i++; if (i == e) i = 0;
+    }
+  }
+  e = p + 2 + o.np * 3;
+  for (p += 2; p < e; p += 3) if (p[0] == k) return p;
+  return 0;
+}
+macro keyhash(k) = (k < 0 ? 0 - k : k) * 40503 / 128;
+fn growprops(o) {
+  var old = o.props, n = o.np, live = 0, i, p, q, cap, h, j, e;
+  for (i = 0; i < n; i++) if (old[i * 3 + 2]) live++;
+  cap = live < 4 ? 4 : live * 2;
+  p = alloc(T_VEC, even(cap * 3 + 2)); q = p + 2;
+  for (i = 0; i < n; i++) { j = old + i * 3 + 2; if (j[0]) { q[0] = j[0]; q[1] = j[1]; q[2] = j[2]; q += 3; } }
+  o.props = p; o.np = live;
+  if (cap > 8) {
+    e = cap * 2 + 2;
+    h = alloc(T_RAW, e + 2);
+    for (i = 0; i < live; i++) hashadd(h, e, p[i * 3 + 2], i * 3 + 2);
+    o.phash = h;
+  } else o.phash = 0;
+}
+hot fn hashadd(h, e, k, v) { var i = keyhash(k) % e; while (h[i + 2]) { i++; if (i == e) i = 0; } h[i + 2] = v; }
+// add a property that does not exist yet
+hot fn addprop(o, k, v, fl) {
+  var p, n = o.np;
+  p = o.props;
+  if (!p) { growprops(o); p = o.props; }
+  else if (n * 3 + 5 > p[1] / 2) { growprops(o); p = o.props; n = o.np; }
+  if (o.phash) hashadd(o.phash, o.phash[1] / 2 - 2, k, n * 3 + 2);
+  p = p + n * 3 + 2;
+  p[0] = k; p[1] = v; p[2] = fl;
+  o.np = n + 1;
+}
+fn tput(o, k, v) { var p = find(o, k); if (p) p[1] = v; else addprop(o, k, v, 7); }
+fn delprop(o, p) {
+  var e;
+  if (o.phash) { p[0] = 0; p[1] = 0; return 0; }
+  e = o.props + 2 + o.np * 3 - 3;
+  while (p < e) { p[0] = p[3]; p[1] = p[4]; p[2] = p[5]; p += 3; }
+  p[0] = 0; p[1] = 0;
+  o.np -= 1;
+}
+
+// ---- arrays: d0 = elements (0 when stored as ordinary properties), d1 = length, d2 = length is read-only ----
+macro acap(v) = v[1] / 2 - 2;
+fn newarray(n) {
+  var o = alloc(T_ARRAY, 10);
+  o.proto = ArrayProto; o.d1 = n;
+  o.d0 = alloc(T_VEC, even((n > 1000000 ? 4 : n < 4 ? 4 : n) + 2));
+  return o;
+}
+fn arrfromlist(l) { var o = newarray(0); o.d0 = l.lvec; o.d1 = l.llen; return o; }
+fn arrfrom(p, n) { var o = newarray(n), d = o.d0 + 2; copychars(d, p, n); return o; }
+fn slowarray(o) {
+  var d = o.d0, i, n;
+  if (!d) return 0;
+  n = acap(d);
+  o.d0 = 0;
+  for (i = 0; i < n; i++) if (d[i + 2]) addprop(o, mkint(i), ty2(d[i + 2]) == T_BOX ? d[i + 2].boxval : d[i + 2], 7);
+}
+macro ty2(v) = v % 2 ? 0 : ty(v);
+hot fn growelems(o, i) {
+  // make room for index i; returns 0 if the array should become sparse
+  var d = o.d0, c = acap(d), n, e;
+  if (i < c) return 1;
+  if (i > c * 2 + 1024 && i > o.d1 + 1024) return 0;
+  n = i + i / 2 + 8;
+  e = alloc(T_VEC, even(n + 2));
+  copychars(e + 2, d + 2, c);
+  o.d0 = e;
+  return 1;
+}
+// own indexed element, ignoring attributes; o is an array or arguments object with d0 != 0
+hot fn arrput(o, i, v) {
+  if (i >= acap(o.d0)) if (!growelems(o, i)) { slowarray(o); addprop(o, mkint(i), v, 7); if (ty(o) == T_ARRAY) if (i >= o.d1) o.d1 = i + 1; return 0; }
+  o.d0[i + 2] = v;
+  if (i >= o.d1) if (ty(o) == T_ARRAY) o.d1 = i + 1;
+}
+fn arrpush(o, v) { arrput(o, o.d1, v); }
+
+// ---- property descriptors ----
+// [value, get, set, flags, present] ; value/get/set are 0 when absent, present is a mask of W, E, C
+fields 2 { dval, dget, dset, dflags, dmask }
+fn newdesc(v, fl) { var d = alloc(T_VEC, 8); d.dval = v; d.dflags = fl; d.dmask = 7; return d; }
+fn strkeyindex(k) { return isint(k) ? intval(k) : -1; }
+
+// Own property as a descriptor, or 0.
+fn getown(o, k) {
+  var t = ty(o), p, d, i, v;
+  switch (t) {
+    case T_ARRAY, T_ARGS:
+      if (isint(k)) {
+        if (o.d0) {
+          i = intval(k);
+          if (i < acap(o.d0)) { v = o.d0[i + 2]; if (v) return newdesc(ty2(v) == T_BOX ? v.boxval : v, 7); }
+          return 0;
+        }
+      } else if (k == "length") if (t == T_ARRAY) return newdesc(mkint(o.d1), o.d2 ? 0 : F_W);
+    case T_STRO:
+      if (isint(k)) { i = intval(k); if (i < o.d0.slen) return newdesc(charstr(flat(o.d0)[i + 4]), F_E); }
+      else if (k == "length") return newdesc(mkint(o.d0.slen), 0);
+    case T_TYPED:
+      i = numerickey(k);
+      if (i != -2) { if (!tavalid(o, i)) return 0; return newdesc(taget(o, i), 7); }
+    case T_PROXY: return proxygetown(o, k);
+    case T_MODNS: p = find(o, k); if (p) if (ty2(p[1]) == T_BOX) { if (!p[1].boxval) referr(concat("Cannot access '", concat(k, "' before initialization"))); return newdesc(p[1].boxval, F_W + F_E); }
+  }
+  p = find(o, k);
+  if (!p) return 0;
+  if (p[2] >= F_ACC) { d = newdesc(0, p[2] - F_ACC); d.dget = p[1].getter; d.dset = p[1].setter; return d; }
+  return newdesc(p[1], p[2]);
+}
+// Is k an own property? Cheaper than getown.
+fn hasown(o, k) {
+  var t = ty(o);
+  if (t == T_OBJ || t == T_FUNC || t == T_NATIVE) return find(o, k) != 0;
+  return getown(o, k) != 0;
+}
+fn mkpair(g, s) { var p = alloc(T_PAIR, 4); p.getter = g; p.setter = s; return p; }
+fn isaccessor(d) { return d.dget || d.dset; }
+fn sametest(a, b) {
+  // SameValue
+  if (a == b) return 1;
+  if (isint(a) || isint(b)) return 0;
+  var t = ty(a), u = ty(b);
+  if (t == T_FLOAT && u == T_FLOAT) return a.fm == b.fm && a.fe == b.fe;
+  if (t == T_BIGINT && u == T_BIGINT) return a.bigv == b.bigv;
+  if ((t == T_STR || t == T_ROPE) && (u == T_STR || u == T_ROPE)) return streq(a, b);
+  return 0;
+}
+fn isextensible(o) { if (ty(o) == T_PROXY) return proxyisext(o); return o.oflags % 2 == 0; }
+fn prevent(o) {
+  if (ty(o) == T_PROXY) return proxyprevent(o);
+  if (ty(o) == T_TYPED) if (talengthtracking(o)) return 0;
+  if (o.oflags > 1) fnprops(o);
+  o.oflags = 1;
+  return 1;
+}
+// ValidateAndApplyPropertyDescriptor; o may be 0. cur is the current descriptor or 0. Returns 1 if allowed.
+fn validdesc(ext, d, cu) {
+  var m;
+  if (!cu) return ext;
+  if (!(cu.dflags / 4)) {
+    if (d.dmask / 4) if (d.dflags / 4) return 0;
+    if (d.dmask / 2 % 2) if (d.dflags / 2 % 2 != cu.dflags / 2 % 2) return 0;
+    if (isaccessor(d) != isaccessor(cu)) if (isaccessor(d) || d.dval || d.dmask % 2) return 0;
+    if (isaccessor(cu)) {
+      if (d.dget && d.dget != cu.dget) return 0;
+      if (d.dset && d.dset != cu.dset) return 0;
+    } else if (cu.dflags % 2 == 0) {
+      if (d.dmask % 2) if (d.dflags % 2) return 0;
+      if (d.dval) if (!sametest(d.dval, cu.dval)) return 0;
+    }
+  }
+  return 1;
+}
+macro pick(d, cu, bit) = d.dmask / bit % 2 ? d.dflags / bit % 2 : cu ? cu.dflags / bit % 2 : 0;
+fn defown(o, k, d) {
+  var t = ty(o), cu, fl, i, p, v, n;
+  if (t == T_PROXY) return proxydefine(o, k, d);
+  if (t == T_ARRAY) {
+    if (k == "length") return defarrlen(o, d);
+    if (isint(k)) if (intval(k) >= o.d1 && o.d2) return 0;
+  }
+  if (t == T_TYPED) {
+    i = numerickey(k);
+    if (i != -2) {
+      if (!tavalid(o, i)) return 0;
+      if (isaccessor(d)) return 0;
+      if (d.dmask - d.dflags % 8 > 0) if (d.dmask % 2 > d.dflags % 2 || d.dmask / 2 % 2 > d.dflags / 2 % 2 || d.dmask / 4 > d.dflags / 4) return 0;
+      if (d.dval) taput(o, i, d.dval);
+      return 1;
+    }
+  }
+  if (t == T_MODNS) if (find(o, k)) {
+    if (isstr(k)) { if (d.dmask / 4) if (d.dflags / 4) return 0; if (d.dmask / 2 % 2) if (d.dflags / 2 % 2 == 0) return 0; if (isaccessor(d)) return 0; if (d.dmask % 2) if (d.dflags % 2 == 0) return 0;
+      if (d.dval) return sametest(d.dval, getown(o, k).dval); return 1; }
+  }
+  cu = getown(o, k);
+  if (!validdesc(o.oflags % 2 == 0, d, cu)) return 0;
+  if (t == T_STRO && cu) if (isint(k) || k == "length") { if (!(isint(k) && intval(k) >= o.d0.slen)) return 1; }
+  fl = pick(d, cu, 2) * 2 + pick(d, cu, 4) * 4;
+  if (isaccessor(d) || (cu && isaccessor(cu) && !d.dval && d.dmask % 2 == 0)) {
+    fl += F_ACC;
+    v = mkpair(d.dget ? d.dget : cu && cu.dget ? cu.dget : UNDEF, d.dset ? d.dset : cu && cu.dset ? cu.dset : UNDEF);
+  } else {
+    if (cu) if (isaccessor(cu)) n = 1;
+    fl += d.dmask % 2 ? d.dflags % 2 : cu && !n ? cu.dflags % 2 : 0;
+    v = d.dval ? d.dval : cu && !n ? cu.dval : UNDEF;
+  }
+  if (t == T_ARRAY || t == T_ARGS) if (isint(k)) if (o.d0) {
+    if (t == T_ARGS) if (fl == 7) {
+      i = intval(k);
+      if (i < acap(o.d0)) if (ty2(o.d0[i + 2]) == T_BOX) { if (d.dval) o.d0[i + 2].boxval = v; return 1; }
+    }
+    if (t == T_ARGS) if (intval(k) < acap(o.d0)) if (ty2(o.d0[intval(k) + 2]) == T_BOX && d.dval) o.d0[intval(k) + 2].boxval = v;
+    if (fl == 7) { arrput(o, intval(k), v); return 1; }
+    slowarray(o);
+  }
+  p = find(o, k);
+  if (p) { p[1] = v; p[2] = fl; } else addprop(o, k, v, fl);
+  if (t == T_ARRAY) if (isint(k)) if (intval(k) >= o.d1) o.d1 = intval(k) + 1;
+  return 1;
+}
+fn defarrlen(o, d) {
+  var n, v, r = 1;
+  if (d.dval) {
+    n = touint32(tonumber(d.dval)); v = tonumber(d.dval);
+    if (!numeq(mknum(n), v)) rangeerr("Invalid array length");
+  }
+  if (isaccessor(d)) return 0;
+  if (d.dmask / 4) if (d.dflags / 4) return 0;
+  if (d.dmask / 2 % 2) if (d.dflags / 2 % 2) return 0;
+  if (o.d2) { if (d.dmask % 2) if (d.dflags % 2) return 0; if (d.dval) return n == o.d1; return 1; }
+  if (d.dval) r = setarrlen(o, n);
+  if (d.dmask % 2) if (d.dflags % 2 == 0) o.d2 = 1;
+  return r;
+}
+fn setarrlen(o, n) {
+  var i, c, l, k, p;
+  if (o.d2) return n == o.d1;
+  if (n < o.d1) {
+    if (o.d0) { c = acap(o.d0); if (c > o.d1) c = o.d1; for (i = n; i < c; i++) o.d0[i + 2] = 0; }
+    else {
+      l = list();
+      for (i = 0; i < o.np; i++) { k = o.props[i * 3 + 2]; if (isint(k)) if (intval(k) >= n) push(l, k); }
+      sortints(l);
+      for (i = l.llen - 1; i >= 0; i -= 1) {
+        p = find(o, at(l, i));
+        if (p[2] / 4 % 2 == 0) { o.d1 = intval(at(l, i)) + 1; return 0; }
+        delprop(o, p);
+      }
+    }
+  }
+  o.d1 = n;
+  return 1;
+}
+// Create or overwrite an own data property with all attributes set; used by literals and built-ins on fresh objects.
+hot fn setown(o, k, v) {
+  var p;
+  if (ty(o) == T_ARRAY) if (isint(k)) if (o.d0) { arrput(o, intval(k), v); return 1; }
+  p = find(o, k);
+  if (p) { p[1] = v; p[2] = 7; } else addprop(o, k, v, 7);
+}
+fn createdata(o, k, v) {
+  if (ty(o) == T_ARRAY) if (isint(k)) if (o.d0) if (o.oflags == 0 && !o.d2) { arrput(o, intval(k), v); return 1; }
+  if (ty(o) == T_OBJ && o.oflags == 0) if (!find(o, k)) { addprop(o, k, v, 7); return 1; }
+  return defown(o, k, newdesc(v, 7));
+}
+fn createdatathrow(o, k, v) { if (!createdata(o, k, v)) typeerr(concat("Cannot redefine property: ", keystr(k))); }
+fn hidden(o, k, v) { var p = find(o, k); if (p) { p[1] = v; p[2] = 5; } else addprop(o, k, v, 5); }
+
+// ---- get ----
+fn protoof(v) {
+  // prototype used for property access on a value
+  if (isint(v)) return NumberProto;
+  switch (ty(v)) {
+    case T_STR, T_ROPE: return StringProto;
+    case T_FLOAT: return NumberProto;
+    case T_BOOL: return BooleanProto;
+    case T_SYM: return SymbolProto;
+    case T_BIGINT: return BigIntProto;
+    default: return 0;
+  }
+}
+hot fn get(v, k) {
+  // v[k] for any value v
+  var o, p, t;
+  if (isint(v)) o = NumberProto;
+  else {
+    t = ty(v);
+    if (t >= T_OBJ) o = v;
+    else {
+      if (t == T_STR || t == T_ROPE) {
+        if (k == "length") return mkint(v.slen);
+        if (isint(k)) if (intval(k) < v.slen) return charstr(flat(v)[intval(k) + 4]);
+      }
+      o = protoof(v);
+      if (!o) typeerr(concat("Cannot read properties of ", concat(tostring(v), concat(" (reading '", concat(keystr(k), "')")))));
+    }
+  }
+  return getfrom(o, k, v);
+}
+hot fn getfrom(o, k, recv) {
+  var p, t, i;
+  while (o) {
+    t = ty(o);
+    if (t != T_OBJ && t != T_FUNC && t != T_NATIVE) {
+      if (t == T_ARRAY || t == T_ARGS) {
+        if (isint(k)) {
+          if (o.d0) { i = intval(k); if (i < acap(o.d0)) { p = o.d0[i + 2]; if (p) return ty2(p) == T_BOX ? p.boxval : p; } o = o.proto; continue; }
+        } else if (k == "length") if (t == T_ARRAY) return mkint(o.d1);
+      } else if (t == T_PROXY) return proxyget(o, k, recv);
+      else if (t == T_TYPED) { i = numerickey(k); if (i != -2) return tavalid(o, i) ? taget(o, i) : UNDEF; }
+      else if (t == T_STRO || t == T_MODNS) { p = getown(o, k); if (p) return p.dval ? p.dval : UNDEF; }
+    }
+    p = find(o, k);
+    if (p) {
+      if (p[2] < F_ACC) return p[1];
+      p = p[1].getter;
+      if (p == UNDEF) return UNDEF;
+      return call0(p, recv);
+    }
+    o = o.proto;
+  }
+  return UNDEF;
+}
+fn hasprop(o, k) {
+  while (o) {
+    if (ty(o) == T_PROXY) return proxyhas(o, k);
+    if (ty(o) == T_TYPED) if (numerickey(k) != -2) return tavalid(o, numerickey(k));
+    if (hasown(o, k)) return 1;
+    o = o.proto;
+  }
+  return 0;
+}
+fn getproto(o) { if (ty(o) == T_PROXY) return proxygetproto(o); return o.proto ? o.proto : NULL; }
+fn setproto(o, p) {
+  var q;
+  if (ty(o) == T_PROXY) return proxysetproto(o, p);
+  if (p == NULL) p = 0;
+  if (p == o.proto) return 1;
+  if (o.oflags % 2 || o == ObjectProto || ty(o) == T_MODNS) return 0;
+  for (q = p; q; q = q.proto) { if (q == o) return 0; if (ty(q) == T_PROXY) break; }
+  o.proto = p;
+  return 1;
+}
+
+// ---- set ----
+// Returns 0 when the assignment is rejected.
+hot fn setprop(o, k, v, recv) {
+  var p, t, i, r, d, q = o;
+  while (o) {
+    t = ty(o);
+    if (t == T_ARRAY || t == T_ARGS) {
+      if (isint(k)) {
+        if (o.d0) {
+          i = intval(k);
+          if (i < acap(o.d0)) {
+            p = o.d0[i + 2];
+            if (p) {
+              if (ty2(p) == T_BOX) { if (o == recv) { p.boxval = v; return 1; } break; }
+              if (o == recv) { o.d0[i + 2] = v; return 1; }
+              break;
+            }
+          }
+          o = o.proto;
+          continue;
+        }
+      } else if (k == "length") if (t == T_ARRAY) {
+        if (o != recv) { if (o.d2) return 0; break; }
+        return defarrlen(o, lendesc(v));
+      }
+    } else if (t == T_PROXY) return proxyset(o, k, v, recv);
+    else if (t == T_TYPED) {
+      i = numerickey(k);
+      if (i != -2) { if (o == recv) { taput(o, i, v); return 1; } if (!tavalid(o, i)) return 1; break; }
+    } else if (t == T_STRO || t == T_MODNS) { d = getown(o, k); if (d && t == T_MODNS) return 0; if (d) if (d.dflags % 2 == 0 && !isaccessor(d)) return 0; }
+    p = find(o, k);
+    if (p) {
+      if (p[2] >= F_ACC) { r = p[1].setter; if (r == UNDEF) return 0; call1(r, recv, v); return 1; }
+      if (p[2] % 2 == 0) return 0;
+      if (o == recv) { p[1] = v; return 1; }
+      break;
+    }
+    o = o.proto;
+  }
+  // create or update the property on the receiver
+  if (isint(recv)) return 0;
+  t = ty(recv);
+  if (t < T_OBJ) return 0;
+  if (recv == q && t != T_PROXY && t != T_TYPED && t != T_MODNS) {
+    if (recv.oflags % 2) return 0;
+    if (t == T_ARRAY) if (isint(k)) {
+      if (recv.d2) if (intval(k) >= recv.d1) return 0;
+      if (recv.d0) { arrput(recv, intval(k), v); return 1; }
+      if (intval(k) >= recv.d1) recv.d1 = intval(k) + 1;
+    }
+    if (t == T_ARGS) if (isint(k)) if (recv.d0) { arrput(recv, intval(k), v); return 1; }
+    if (recv.oflags > 1) fnprops(recv);
+    addprop(recv, k, v, 7);
+    return 1;
+  }
+  d = getown(recv, k);
+  if (d) {
+    if (isaccessor(d) || d.dflags % 2 == 0) return 0;
+    d = newdesc(v, 0); d.dmask = 0;
+    return defown(recv, k, d);
+  }
+  return defown(recv, k, newdesc(v, 7));
+}
+fn lendesc(v) { var d = newdesc(v, 0); d.dmask = 0; return d; }
+hot fn put(o, k, v) {
+  // o[k] = v, throwing on failure
+  if (!setprop(isobj(o) ? o : protoof(o), k, v, o)) typeerr(concat("Cannot assign to read only property '", concat(keystr(k), concat("' of object '", concat(objtag(o), "'")))));
+}
+fn objtag(o) { if (isobj(o)) return concat(ty(o) == T_ARRAY ? "[object Array]" : "#<Object>", ""); return tostring(o); }
+fn delete(o, k) {
+  var t = ty(o), i, p, d;
+  if (t == T_PROXY) return proxydelete(o, k);
+  if (t == T_ARRAY || t == T_ARGS) {
+    if (isint(k)) { if (o.d0) { i = intval(k); if (i < acap(o.d0)) { if (o.oflags % 2 && 0) return 0; o.d0[i + 2] = 0; } return 1; } }
+    else if (k == "length" && t == T_ARRAY) return 0;
+  } else if (t == T_STRO) { d = getown(o, k); if (d) if (d.dflags < 4) return 0; }
+  else if (t == T_TYPED) { i = numerickey(k); if (i != -2) return !tavalid(o, i); }
+  p = find(o, k);
+  if (!p) return 1;
+  if (p[2] / 4 % 2 == 0) return 0;
+  delprop(o, p);
+  return 1;
+}
+
+// ---- own keys in specification order ----
+fn sortints(l) {
+  // insertion sort when nearly sorted, heap sort otherwise
+  var a = l.lvec + 2, n = l.llen, i, j, v, moves = 0;
+  for (i = 1; i < n; i++) {
+    v = a[i]; j = i - 1;
+    while (j >= 0) { if (a[j] <= v) break; a[j + 1] = a[j]; j -= 1; moves++; }
+    a[j + 1] = v;
+    if (moves > n * 20 + 1000) { heapsort(a, n); return 0; }
+  }
+}
+fn heapsort(a, n) {
+  var i, e = n, v;
+  for (i = n / 2 - 1; i >= 0; i -= 1) siftdown(a, i, n);
+  while (e > 1) { e -= 1; v = a[0]; a[0] = a[e]; a[e] = v; siftdown(a, 0, e); }
+}
+fn siftdown(a, i, n) {
+  var c, v = a[i];
+  while (1) {
+    c = i * 2 + 1;
+    if (c >= n) break;
+    if (c + 1 < n) if (a[c + 1] > a[c]) c++;
+    if (a[c] <= v) break;
+    a[i] = a[c]; i = c;
+  }
+  a[i] = v;
+}
+// which: 1 strings (and indices), 2 symbols, 3 both
+fn ownkeys(o, which) {
+  var l = list(), t = ty(o), i, n, k, d, syms = 0;
+  if (t == T_PROXY) return proxyownkeys(o, which);
+  if (o.oflags > 1) fnprops(o);
+  if (which % 2) {
+    if (t == T_STRO) { n = o.d0.slen; for (i = 0; i < n; i++) push(l, mkint(i)); }
+    if (t == T_TYPED) { n = talen(o); for (i = 0; i < n; i++) push(l, mkint(i)); }
+    if ((t == T_ARRAY || t == T_ARGS) && o.d0) { d = o.d0; n = acap(d); for (i = 0; i < n; i++) if (d[i + 2]) push(l, mkint(i)); }
+    else {
+      n = o.np;
+      d = list();
+      for (i = 0; i < n; i++) { k = o.props[i * 3 + 2]; if (isint(k)) push(d, k); }
+      if (d.llen) { sortints(d); for (i = 0; i < d.llen; i++) push(l, at(d, i)); }
+    }
+    if (t == T_ARRAY || t == T_STRO) push(l, "length");
+  }
+  n = o.np;
+  for (i = 0; i < n; i++) {
+    k = o.props[i * 3 + 2];
+    if (k) if (!isint(k)) { if (ty(k) == T_SYM) { if (k.symkind != 2) syms = 1; } else if (which % 2) push(l, k); }
+  }
+  if (syms && which > 1) for (i = 0; i < n; i++) { k = o.props[i * 3 + 2]; if (k) if (!isint(k)) if (ty(k) == T_SYM) if (k.symkind != 2) push(l, k); }
+  return l;
+}
+
+// ---- errors ----
+fn mkerror(pr, msg) {
+  var e = newobj(T_ERROR, pr, 8);
+  if (msg) hidden(e, "message", msg);
+  hidden(e, "stack", 1);
+  find(e, "stack")[1] = errstack(e);
+  return e;
+}
+fn errstack(e) {
+  // a simple stack: the header line only, computed without running user code
+  var n = finddata(e, "name"), m = finddata(e, "message");
+  n = n ? n : "Error";
+  if (!isstr(n)) n = "Error";
+  if (m) if (isstr(m)) if (m.slen) n = concat(n, concat(": ", m));
+  return concat(n, "\n    at <anonymous>");
+}
+fn finddata(o, k) { var p; while (o) { if (ty(o) == T_PROXY) return 0; p = find(o, k); if (p) return p[2] < F_ACC ? p[1] : 0; o = o.proto; } return 0; }
+fn typeerr(msg) { throw mkerror(TypeErrorProto, msg); }
+fn rangeerr(msg) { throw mkerror(RangeErrorProto, msg); }
+fn referr(msg) { throw mkerror(ReferenceErrorProto, msg); }
+fn keystr(k) {
+  if (isint(k)) return inttostr(intval(k), 10);
+  if (ty(k) == T_SYM) return symstr(k);
+  return k;
+}
+fn symstr(k) { return concat("Symbol(", concat(k.symdesc == UNDEF || k.symdesc == 0 ? "" : k.symdesc, ")")); }
+
+// ---- conversions ----
+hot fn truthy(v) {
+  if (isint(v)) return v != 1;
+  switch (ty(v)) {
+    case T_BOOL: return v == TRUE;
+    case T_UNDEF, T_NULL: return 0;
+    case T_STR, T_ROPE: return v.slen > 0;
+    case T_FLOAT: return v != NAN && v != NZERO;
+    case T_BIGINT: return v.bigv != 0;
+    default: return 1;
+  }
+}
+// hint: 0 default, 1 number, 2 string
+fn toprimitive(v, hint) {
+  var f, r, i;
+  if (isint(v)) return v;
+  if (ty(v) < T_OBJ) return v;
+  f = get(v, SYM_TOPRIMITIVE);
+  if (f != UNDEF && f != NULL) {
+    if (!callable(f)) typeerr("Symbol.toPrimitive is not a function");
+    r = call1(f, v, hint == 0 ? "default" : hint == 1 ? "number" : "string");
+    if (isobj(r)) typeerr("Cannot convert object to primitive value");
+    return r;
+  }
+  for (i = 0; i < 2; i++) {
+    f = get(v, (hint == 2) == (i == 0) ? "toString" : "valueOf");
+    if (callable(f)) { r = call0(f, v); if (!isobj(r)) return r; }
+  }
+  typeerr("Cannot convert object to primitive value");
+}
+fn callable(v) {
+  if (isint(v)) return 0;
+  var t = ty(v);
+  if (t == T_PROXY) return v.d2;
+  return t >= T_FUNC && t < T_PROXY;
+}
+hot fn tostring(v) {
+  if (isint(v)) return inttostr(intval(v), 10);
+  switch (ty(v)) {
+    case T_STR, T_ROPE: return v;
+    case T_FLOAT: return numtostr(v);
+    case T_BOOL: return v == TRUE ? "true" : "false";
+    case T_UNDEF: return "undefined";
+    case T_NULL: return "null";
+    case T_BIGINT: return inttostr(v.bigv, 10);
+    case T_SYM: typeerr("Cannot convert a Symbol value to a string");
+    default: return tostring(toprimitive(v, 2));
+  }
+}
+hot fn tonumber(v) {
+  if (isint(v)) return v;
+  switch (ty(v)) {
+    case T_FLOAT: return v;
+    case T_BOOL: return v == TRUE ? 3 : 1;
+    case T_UNDEF: return NAN;
+    case T_NULL: return 1;
+    case T_STR, T_ROPE: return strtonum(v);
+    case T_SYM: typeerr("Cannot convert a Symbol value to a number");
+    case T_BIGINT: typeerr("Cannot convert a BigInt value to a number");
+    default: return tonumber(toprimitive(v, 1));
+  }
+}
+// number or bigint
+hot fn tonumeric(v) {
+  if (isint(v)) return v;
+  if (ty(v) == T_FLOAT || ty(v) == T_BIGINT) return v;
+  v = toprimitive(v, 1);
+  if (ty2(v) == T_BIGINT) return v;
+  return tonumber(v);
+}
+// property key
+hot fn tokey(v) {
+  if (isint(v)) { if (v > 0) if (v < 8589934591) return v; return atomize(numtostr(v)); }
+  var t = ty(v);
+  if (t == T_STR) return atomize(v);
+  if (t == T_SYM) return v;
+  if (t == T_ROPE) return atomize(flat(v));
+  if (t < T_OBJ) return atomize(flat(tostring(v)));
+  v = toprimitive(v, 2);
+  if (ty2(v) == T_SYM) return v;
+  return atomize(flat(tostring(v)));
+}
+fn keyval(k) { return isint(k) ? inttostr(intval(k), 10) : k; }  // key as a JavaScript value
+fn toobject(v) {
+  var o, p;
+  if (isobj(v)) return v;
+  if (v == UNDEF || v == NULL) typeerr("Cannot convert undefined or null to object");
+  p = protoof(v);
+  switch (isint(v) ? T_FLOAT : ty(v)) {
+    case T_STR, T_ROPE: o = newobj(T_STRO, p, 8); v = flat(v);
+    case T_FLOAT: o = newobj(T_NUMO, p, 8);
+    case T_BOOL: o = newobj(T_BOOLO, p, 8);
+    case T_SYM: o = newobj(T_SYMO, p, 8);
+    default: o = newobj(T_BIGO, p, 8);
+  }
+  o.d0 = v;
+  return o;
+}
+// ToIntegerOrInfinity as a plain integer clamped to +-2^60
+fn toint(v) {
+  v = tonumber(v);
+  if (isint(v)) return intval(v);
+  if (v == INF) return P2[60];
+  if (v == NINF) return 0 - P2[60];
+  v = trunc(v);
+  return v > P2[60] ? P2[60] : v < 0 - P2[60] ? 0 - P2[60] : v;
+}
+fn tolength(v) { var n = toint(v); return n < 0 ? 0 : n > MAXSAFE - 1 ? MAXSAFE - 1 : n; }
+fn toindex(v) { if (v == UNDEF) return 0; var n = toint(v); if (n < 0 || n > MAXSAFE - 1) rangeerr("Invalid index"); return n; }
+// relative index as used by slice, at, fill...: clamps to 0..len
+fn relindex(v, len, dflt) { if (v == UNDEF) return dflt; var n = toint(v); if (n < 0) { n += len; return n < 0 ? 0 : n; } return n > len ? len : n; }
+fn lengthof(o) { if (ty(o) == T_ARRAY) return o.d1; return tolength(get(o, "length")); }
+fn ikey(n) { return n < 4294967295 ? mkint(n) : atomize(numtostr(mknum(n))); }
+
+fn typeof(v) {
+  if (isint(v)) return "number";
+  switch (ty(v)) {
+    case T_UNDEF: return "undefined";
+    case T_NULL: return "object";
+    case T_BOOL: return "boolean";
+    case T_FLOAT: return "number";
+    case T_STR, T_ROPE: return "string";
+    case T_SYM: return "symbol";
+    case T_BIGINT: return "bigint";
+    default: return callable(v) ? "function" : "object";
+  }
+}
+hot fn stricteq(a, b) {
+  if (a == b) return a != NAN;
+  if (isint(a)) { if (isint(b)) return 0; return a == 1 && b == NZERO; }
+  if (isint(b)) return b == 1 && a == NZERO;
+  var t = ty(a), u = ty(b);
+  if (t >= T_OBJ) return 0;
+  if (t == T_STR || t == T_ROPE) return u == T_STR || u == T_ROPE ? streq(a, b) : 0;
+  if (t == T_FLOAT) return u == T_FLOAT && a.fm == b.fm && a.fe == b.fe && a.fm != 0;
+  if (t == T_BIGINT) return u == T_BIGINT && a.bigv == b.bigv;
+  return 0;
+}
+fn looseeq(a, b) {
+  var t = isint(a) ? T_FLOAT : ty(a), u = isint(b) ? T_FLOAT : ty(b);
+  if (t == T_ROPE) t = T_STR;
+  if (u == T_ROPE) u = T_STR;
+  if (t == u || (t >= T_OBJ && u >= T_OBJ)) return stricteq(a, b);
+  if ((t == T_UNDEF || t == T_NULL) && (u == T_UNDEF || u == T_NULL)) return 1;
+  if (t == T_UNDEF || t == T_NULL || u == T_UNDEF || u == T_NULL) return 0;
+  if (t >= T_OBJ) return looseeq(toprimitive(a, 0), b);
+  if (u >= T_OBJ) return looseeq(a, toprimitive(b, 0));
+  if (t == T_BOOL) return looseeq(tonumber(a), b);
+  if (u == T_BOOL) return looseeq(a, tonumber(b));
+  if (t == T_FLOAT && u == T_STR) return numeq(a, strtonum(b));
+  if (t == T_STR && u == T_FLOAT) return numeq(strtonum(a), b);
+  if (t == T_BIGINT && u == T_STR) { b = strtobig(b); return b != 0 && b.bigv == a.bigv; }
+  if (t == T_STR && u == T_BIGINT) return looseeq(b, a);
+  if (t == T_BIGINT && u == T_FLOAT) return bignumcmp(a, b) == 0;
+  if (t == T_FLOAT && u == T_BIGINT) return bignumcmp(b, a) == 0;
+  return 0;
+}
+// compare a bigint with a number: -1, 0, 1 or 2
+fn bignumcmp(a, b) {
+  var t;
+  if (b == NAN) return 2;
+  if (b == INF) return -1;
+  if (b == NINF) return 1;
+  if (isint(b)) { b = intval(b); return a.bigv < b ? -1 : a.bigv > b; }
+  if (b.fe >= 0) { t = b.fm * p2(b.fe); return a.bigv < t ? -1 : a.bigv > t; }
+  t = a.bigv * p2(0 - b.fe);
+  return t < b.fm ? -1 : t > b.fm;
+}
+fn strtobig(s) {
+  // StringToBigInt; 0 when the text is not an integer
+  s = flat(s);
+  var p = s + 4, e = p + s.slen, r = 10, c, sg = 0, q;
+  while (p < e && isspace(p[0])) p++;
+  while (p < e && isspace(e[-1])) e--;
+  if (p == e) return mkbig(0);
+  if (p[0] == '0' && e - p > 2) { c = p[1]; r = c == 'x' || c == 'X' ? 16 : c == 'o' || c == 'O' ? 8 : c == 'b' || c == 'B' ? 2 : 10; if (r != 10) p += 2; }
+  else if ((p[0] == '-' || p[0] == '+') && e - p > 1) { sg = p[0] == '-'; p++; }
+  for (q = p; q < e; q++) if (hexval(q[0]) >= r) return 0;
+  c = readdigits(p, e, r);
+  return mkbig(sg ? 0 - c : c);
+}
+fn tobigint(v) {
+  v = toprimitive(v, 1);
+  switch (isint(v) ? T_FLOAT : ty(v)) {
+    case T_BIGINT: return v;
+    case T_BOOL: return mkbig(v == TRUE);
+    case T_STR, T_ROPE: v = strtobig(v); if (!v) synerr("Cannot convert string to a BigInt"); return v;
+    default: typeerr("Cannot convert value to a BigInt");
+  }
+}
+// a < b: 1, 0, or 2 when undefined; operands are already primitive
+fn primless(a, b) {
+  var t = isint(a) ? T_FLOAT : ty(a), u = isint(b) ? T_FLOAT : ty(b), c;
+  if ((t == T_STR || t == T_ROPE) && (u == T_STR || u == T_ROPE)) return strcmp(a, b) < 0;
+  if (t == T_BIGINT && (u == T_STR || u == T_ROPE)) { b = strtobig(b); if (!b) return 2; return a.bigv < b.bigv; }
+  if (u == T_BIGINT && (t == T_STR || t == T_ROPE)) { a = strtobig(a); if (!a) return 2; return a.bigv < b.bigv; }
+  a = tonumeric(a); b = tonumeric(b);
+  t = ty2(a) == T_BIGINT; u = ty2(b) == T_BIGINT;
+  if (t && u) return a.bigv < b.bigv;
+  if (t) { c = bignumcmp(a, b); return c == 2 ? 2 : c < 0; }
+  if (u) { c = bignumcmp(b, a); return c == 2 ? 2 : c > 0; }
+  c = numcmp(a, b);
+  return c == 2 ? 2 : c < 0;
+}
+fn less(a, b, leftfirst) {
+  if (isint(a) && isint(b)) return a < b;
+  if (leftfirst) { a = toprimitive(a, 1); b = toprimitive(b, 1); }
+  else { b = toprimitive(b, 1); a = toprimitive(a, 1); }
+  return primless(a, b);
+}
+fn add(a, b) {
+  var t, u;
+  a = toprimitive(a, 0); b = toprimitive(b, 0);
+  t = ty2(a); u = ty2(b);
+  if (t == T_STR || t == T_ROPE || u == T_STR || u == T_ROPE) { a = tostring(a); return concat(a, tostring(b)); }
+  a = tonumeric(a); b = tonumeric(b);
+  t = ty2(a) == T_BIGINT; u = ty2(b) == T_BIGINT;
+  if (t && u) return mkbig(a.bigv + b.bigv);
+  if (t || u) mixerr();
+  return numadd(a, b);
+}
+fn mixerr() { typeerr("Cannot mix BigInt and other types, use explicit conversions"); }
+fn instanceof(v, f) {
+  var h, p;
+  if (!isobj(f)) typeerr("Right-hand side of 'instanceof' is not callable");
+  h = get(f, SYM_HASINSTANCE);
+  if (h != UNDEF && h != NULL) { if (!callable(h)) typeerr("Symbol.hasInstance is not a function"); return truthy(call1(h, f, v)); }
+  if (!callable(f)) typeerr("Right-hand side of 'instanceof' is not callable");
+  return ordinst(v, f);
+}
+fn ordinst(v, f) {
+  var p;
+  if (!callable(f)) return 0;
+  if (ty(f) == T_BOUND) return instanceof(v, f.d0);
+  if (!isobj(v)) return 0;
+  p = get(f, "prototype");
+  if (!isobj(p)) typeerr("Function has non-object prototype in instanceof check");
+  while (1) { v = getproto(v); if (v == NULL) return 0; if (v == p) return 1; }
+}
+fn isarray(v) {
+  if (!isobj(v)) return 0;
+  while (ty(v) == T_PROXY) { if (!v.d0) typeerr("Cannot perform 'IsArray' on a proxy that has been revoked"); v = v.d0; }
+  return ty(v) == T_ARRAY;
+}
+
+// ---- proxies: d0 target, d1 handler, d2 callable, d3 constructor ----
+fn trap(o, name) {
+  if (__sp > __shadow_end - 20000) rangeerr("Maximum call stack size exceeded");
+  if (!o.d1) typeerr(concat("Cannot perform '", concat(name, "' on a proxy that has been revoked")));
+  var f = get(o.d1, name);
+  if (f == NULL || f == UNDEF) return 0;
+  if (!callable(f)) typeerr(concat(name, " trap is not a function"));
+  return f;
+}
+fn proxyerr(name) { typeerr(concat("'", concat(name, "' on proxy: trap violated an invariant"))); }
+fn proxyget(o, k, recv) {
+  var f = trap(o, "get"), r, d;
+  if (!f) return getfrom(o.d0, k, recv);
+  r = call3(f, o.d1, o.d0, keyval(k), recv);
+  d = getown(o.d0, k);
+  if (d) if (d.dflags < 4) {
+    if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, r)) proxyerr("get"); }
+    else if (isaccessor(d)) if (d.dget == UNDEF && r != UNDEF) proxyerr("get");
+  }
+  return r;
+}
+fn proxyset(o, k, v, recv) {
+  var f = trap(o, "set"), r, d;
+  if (!f) return setprop(o.d0, k, v, recv);
+  r = call4(f, o.d1, o.d0, keyval(k), v, recv);
+  if (!truthy(r)) return 0;
+  d = getown(o.d0, k);
+  if (d) if (d.dflags < 4) {
+    if (!isaccessor(d) && d.dflags % 2 == 0) { if (!sametest(d.dval, v)) proxyerr("set"); }
+    else if (isaccessor(d)) if (d.dset == UNDEF) proxyerr("set");
+  }
+  return 1;
+}
+fn proxyhas(o, k) {
+  var f = trap(o, "has"), r, d;
+  if (!f) return hasprop(o.d0, k);
+  r = truthy(call2(f, o.d1, o.d0, keyval(k)));
+  if (!r) { d = getown(o.d0, k); if (d) { if (d.dflags < 4) proxyerr("has"); if (!isextensible(o.d0)) proxyerr("has"); } }
+  return r;
+}
+fn proxydelete(o, k) {
+  var f = trap(o, "deleteProperty"), d;
+  if (!f) return delete(o.d0, k);
+  if (!truthy(call2(f, o.d1, o.d0, keyval(k)))) return 0;
+  d = getown(o.d0, k);
+  if (d) { if (d.dflags < 4) proxyerr("deleteProperty"); if (!isextensible(o.d0)) proxyerr("deleteProperty"); }
+  return 1;
+}
+fn proxygetown(o, k) {
+  var f = trap(o, "getOwnPropertyDescriptor"), r, d, e;
+  if (!f) return getown(o.d0, k);
+  r = call2(f, o.d1, o.d0, keyval(k));
+  if (r != UNDEF && !isobj(r)) proxyerr("getOwnPropertyDescriptor");
+  d = getown(o.d0, k);
+  if (r == UNDEF) {
+    if (!d) return 0;
+    if (d.dflags < 4) proxyerr("getOwnPropertyDescriptor");
+    if (!isextensible(o.d0)) proxyerr("getOwnPropertyDescriptor");
+    return 0;
+  }
+  e = isextensible(o.d0);
+  r = todesc(r);
+  if (!isaccessor(r)) { if (!r.dval) r.dval = UNDEF; } else { if (!r.dget) r.dget = UNDEF; if (!r.dset) r.dset = UNDEF; }
+  r.dmask = 7;
+  if (!validdesc(e, r, d)) proxyerr("getOwnPropertyDescriptor");
+  if (r.dflags < 4) { if (!d) proxyerr("getOwnPropertyDescriptor"); if (d.dflags >= 4) proxyerr("getOwnPropertyDescriptor"); if (!isaccessor(r)) if (r.dflags % 2 == 0 && d.dflags % 2) proxyerr("getOwnPropertyDescriptor"); }
+  return r;
+}
+fn proxydefine(o, k, d) {
+  var f = trap(o, "defineProperty"), t, nc;
+  if (!f) return defown(o.d0, k, d);
+  if (!truthy(call3(f, o.d1, o.d0, keyval(k), fromdesc(d)))) return 0;
+  t = getown(o.d0, k);
+  nc = d.dmask / 4 && d.dflags < 4;
+  if (!t) { if (!isextensible(o.d0) || nc) proxyerr("defineProperty"); }
+  else {
+    if (!validdesc(isextensible(o.d0), d, t)) proxyerr("defineProperty");
+    if (nc && t.dflags >= 4) proxyerr("defineProperty");
+    if (!isaccessor(t) && t.dflags < 4 && t.dflags % 2) if (d.dmask % 2 && d.dflags % 2 == 0) proxyerr("defineProperty");
+  }
+  return 1;
+}
+fn proxygetproto(o) {
+  var f = trap(o, "getPrototypeOf"), r;
+  if (!f) return getproto(o.d0);
+  r = call1(f, o.d1, o.d0);
+  if (!isobj(r) && r != NULL) proxyerr("getPrototypeOf");
+  if (!isextensible(o.d0)) if (getproto(o.d0) != r) proxyerr("getPrototypeOf");
+  return r;
+}
+fn proxysetproto(o, p) {
+  var f = trap(o, "setPrototypeOf");
+  if (!f) return setproto(o.d0, p);
+  if (!truthy(call2(f, o.d1, o.d0, p))) return 0;
+  if (!isextensible(o.d0)) if (getproto(o.d0) != p) proxyerr("setPrototypeOf");
+  return 1;
+}
+fn proxyisext(o) {
+  var f = trap(o, "isExtensible"), r;
+  if (!f) return isextensible(o.d0);
+  r = truthy(call1(f, o.d1, o.d0));
+  if (r != isextensible(o.d0)) proxyerr("isExtensible");
+  return r;
+}
+fn proxyprevent(o) {
+  var f = trap(o, "preventExtensions");
+  if (!f) return prevent(o.d0);
+  if (!truthy(call1(f, o.d1, o.d0))) return 0;
+  if (isextensible(o.d0)) proxyerr("preventExtensions");
+  return 1;
+}
+fn proxyownkeys(o, which) {
+  var f = trap(o, "ownKeys"), r, n, i, k, l, seen, e, tk2, d, left;
+  if (!f) return ownkeys(o.d0, which);
+  r = call1(f, o.d1, o.d0);
+  if (!isobj(r)) typeerr("CreateListFromArrayLike called on non-object");
+  n = lengthof(r); l = list(); seen = newtable();
+  for (i = 0; i < n; i++) {
+    k = get(r, ikey(i));
+    if (!isstr(k) && ty2(k) != T_SYM) proxyerr("ownKeys");
+    k = tokey(k);
+    if (find(seen, k)) proxyerr("ownKeys");
+    tput(seen, k, 1);
+    push(l, k);
+  }
+  e = isextensible(o.d0);
+  tk2 = ownkeys(o.d0, 3);
+  left = l.llen;
+  for (i = 0; i < tk2.llen; i++) {
+    k = at(tk2, i); d = getown(o.d0, k);
+    if (find(seen, k)) left -= 1;
+    else { if (!e) proxyerr("ownKeys"); if (d) if (d.dflags < 4) proxyerr("ownKeys"); }
+  }
+  if (!e && left) proxyerr("ownKeys");
+  if (which == 3) return l;
+  r = list();
+  for (i = 0; i < l.llen; i++) { k = at(l, i); if ((ty2(k) == T_SYM) == (which == 2)) push(r, k); }
+  return r;
+}
+// JavaScript descriptor object <-> internal descriptor
+fn fromdesc(d) {
+  var o;
+  if (!d) return UNDEF;
+  o = newplain();
+  if (isaccessor(d)) { if (d.dget) setown(o, "get", d.dget); if (d.dset) setown(o, "set", d.dset); }
+  else { if (d.dval) setown(o, "value", d.dval); if (d.dmask % 2) setown(o, "writable", mkbool(d.dflags % 2)); }
+  if (d.dmask / 2 % 2) setown(o, "enumerable", mkbool(d.dflags / 2 % 2));
+  if (d.dmask / 4) setown(o, "configurable", mkbool(d.dflags / 4 % 2));
+  return o;
+}
+fn todesc(o) {
+  var d, v;
+  if (!isobj(o)) typeerr("Property description must be an object");
+  d = newdesc(0, 0); d.dmask = 0;
+  if (hasprop(o, "enumerable")) { d.dmask += 2; if (truthy(get(o, "enumerable"))) d.dflags += 2; }
+  if (hasprop(o, "configurable")) { d.dmask += 4; if (truthy(get(o, "configurable"))) d.dflags += 4; }
+  if (hasprop(o, "value")) d.dval = get(o, "value");
+  if (hasprop(o, "writable")) { d.dmask += 1; if (truthy(get(o, "writable"))) d.dflags += 1; }
+  if (hasprop(o, "get")) { v = get(o, "get"); if (v != UNDEF && !callable(v)) typeerr("Getter must be a function"); d.dget = v; }
+  if (hasprop(o, "set")) { v = get(o, "set"); if (v != UNDEF && !callable(v)) typeerr("Setter must be a function"); d.dset = v; }
+  if (isaccessor(d)) if (d.dval || d.dmask % 2) typeerr("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+  return d;
+}

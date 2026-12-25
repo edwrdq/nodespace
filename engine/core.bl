@@ -1,0 +1,304 @@
+// Memory, garbage collection, strings and atoms.
+//
+// A JavaScript value is one integer:
+//   odd  2n+1        the number n, for |n| <= 2^53
+//   even address     a heap block; block[0] = address * 64 + type, block[1] = cells * 2 + mark
+//   0                "nothing": array hole, uninitialised let, missing property
+const VSTK_SIZE = 262144;
+const SHADOW_SIZE = 262144;
+enum {
+  T_FREE,
+  // primitives
+  T_UNDEF, T_NULL, T_BOOL, T_FLOAT, T_BIGINT, T_SYM, T_STR, T_ROPE,
+  // objects
+  T_OBJ, T_ARRAY, T_ARGS, T_ERROR, T_BOOLO, T_NUMO, T_STRO, T_SYMO, T_BIGO, T_DATE, T_REGEXP,
+  T_MAP, T_SET, T_WEAKMAP, T_WEAKSET, T_WEAKREF, T_FINREG, T_PROMISE, T_ABUF, T_SABUF, T_TYPED, T_DATAVIEW,
+  T_GEN, T_AGEN, T_ITER, T_RAWJSON, T_MODNS,
+  // callable objects
+  T_FUNC, T_NATIVE, T_BOUND, T_PROXY,
+  // internal blocks
+  T_VEC, T_RAW, T_BOX, T_PAIR, T_NODE, T_LIST, T_FDEF, T_SCOPE, T_VARINFO, T_FS
+}
+fields 0 { hdr, size }
+macro ty(v) = v[0] % 64;
+macro isint(v) = v % 2;
+macro mkint(n) = n * 2 + 1;
+macro intval(v) = (v - 1) / 2;
+macro isobj(v) = v % 2 == 0 && ty(v) >= T_OBJ;
+macro even(n) = (n + 1) / 2 * 2;
+
+var bump, bumpend, top, hiwater, alloced, gclimit, chunks, H0, gcruns;
+array freel[66];
+var UNDEF, NULL, TRUE, FALSE, NAN, INF, NINF, NZERO;
+var sp, fp, pc;              // JavaScript stack pointer, frame pointer, program counter
+
+fn newchunk(n) {
+  // turn the rest of the current chunk into a free block so that the heap stays walkable
+  if (bump > hiwater) hiwater = bump;
+  if (bumpend > bump) { bump[0] = bump * 64; bump[1] = (bumpend - bump) * 2; if (bump + 2 > hiwater) hiwater = bump + 2; }
+  var prev = 0, c = chunks;
+  while (c) {
+    if (c[1] / 2 >= n) {
+      if (prev) prev[2] = c[2]; else chunks = c[2];
+      bump = c; bumpend = c + c[1] / 2;
+      return 0;
+    }
+    prev = c; c = c[2];
+  }
+  bump = top;
+  top += n > 65536 ? n : 65536;
+  bumpend = top;
+}
+hot fn alloc(t, n) {
+  var p, i;
+  alloced += n;
+  if (n <= 64) {
+    p = freel[n];
+    if (p) {
+      freel[n] = p[2];
+      p[0] = p * 64 + t;
+      for (i = p + 2; i < p + n; i++) i[0] = 0;
+      return p;
+    }
+  }
+  if (bump + n > bumpend) newchunk(n);
+  p = bump; bump += n;
+  p[0] = p * 64 + t; p[1] = n * 2;
+  for (i = p + 2; i < bump; i++) i[0] = 0;
+  return p;
+}
+macro leaf(t) = t == T_FLOAT || t == T_STR || t == T_RAW || t == T_BIGINT || t == T_FREE;
+var ms, msbase;
+hot fn mark(a, b) {
+  // conservatively mark everything referenced from cells a..b
+  var v, t;
+  for (; a < b; a++) {
+    v = a[0];
+    if (v >= H0) if (v < hiwater) if (v % 2 == 0) if (v[0] / 64 == v) if (v[1] % 2 == 0) {
+      v[1] += 1;
+      t = ty(v);
+      if (!leaf(t)) { ms[0] = v; ms++; }
+    }
+  }
+}
+fn gc() {
+  var p, n, run, i;
+  gcruns++;
+  if (bumpend > bump) { bump[0] = bump * 64; bump[1] = (bumpend - bump) * 2; }
+  if (bump + 2 > hiwater) hiwater = bump + 2;
+  msbase = ms = top;
+  mark(0, __vars_end);
+  mark(__shadow, __sp);
+  mark(__heap, sp + 16);
+  mark(char1, char1 + 256); mark(sint, sint + 256);
+  while (ms > msbase) { ms--; p = ms[0]; mark(p + 2, p + p[1] / 2); }
+  for (i = 0; i <= 64; i++) freel[i] = 0;
+  chunks = 0; run = 0; alloced = 0;
+  p = H0;
+  while (1) {
+    if (p < top) {
+      n = p[1];
+      if (n % 2 && ty(p)) {
+        if (run) { freerun(run, p); run = 0; }
+        p[1] = n - 1; n = n / 2; alloced += n; p += n;
+        continue;
+      }
+      if (!run) run = p;
+      p[0] = 0; p += n / 2;
+    } else { if (run) freerun(run, p); break; }
+  }
+  bump = bumpend = 0;
+  gclimit = alloced * 2;
+  if (gclimit < 8000000) gclimit = 8000000;
+}
+fn freerun(p, e) {
+  var n = e - p;
+  p[0] = p * 64; p[1] = n * 2;
+  if (n < 4) return 0;
+  if (n <= 64) { p[2] = freel[n]; freel[n] = p; }
+  else { p[2] = chunks; chunks = p; }
+}
+
+// ---- growable lists ----
+fields 2 { llen, lvec }
+fn list() { var l = alloc(T_LIST, 4); l.lvec = alloc(T_VEC, 10); return l; }
+hot fn push(l, v) {
+  var n = l.llen, d = l.lvec;
+  if (n + 2 >= d[1] / 2) {
+    var e = alloc(T_VEC, n * 2 + 18);
+    for (var i = 2; i < n + 2; i++) e[i] = d[i];
+    l.lvec = d = e;
+  }
+  d[n + 2] = v; l.llen = n + 1;
+}
+macro at(l, i) = l.lvec[i + 2];
+
+// ---- strings: [hdr, size, length, atom, chars...]; ropes: [hdr, size, length, left, right] ----
+fields 2 { slen, satom, chars }
+fields 3 { rleft, rright }
+macro isstr(v) = v % 2 == 0 && (ty(v) == T_STR || ty(v) == T_ROPE);
+fn newstr(n) { var s = alloc(T_STR, even(n + 4)); s.slen = n; return s; }
+hot fn copychars(d, s, n) { var e = s + n; while (s < e) { d[0] = s[0]; d++; s++; } }
+hot fn flat(s) {
+  if (ty(s) == T_STR) return s;
+  if (s.rright == 0) return s.rleft;
+  // fill the result from right to left using an explicit stack above the heap
+  var n = s.slen, r = newstr(n), p = r + 4 + n, base = top + 16, st = base, q, k;
+  st[0] = s; st++;
+  while (st > base) {
+    st--; q = st[0];
+    while (ty(q) == T_ROPE) {
+      if (q.rright == 0) { q = q.rleft; break; }
+      st[0] = q.rleft; st++; q = q.rright;
+    }
+    k = q.slen; p -= k;
+    copychars(p, q + 4, k);
+  }
+  s.rleft = r; s.rright = 0;
+  return r;
+}
+fn concat(a, b) {
+  var n = a.slen, m = b.slen, r;
+  if (n == 0) return b;
+  if (m == 0) return a;
+  if (n + m > 536870888) rangeerr("Invalid string length");
+  if (n + m < 24) {
+    a = flat(a); b = flat(b);
+    r = newstr(n + m);
+    copychars(r + 4, a + 4, n); copychars(r + 4 + n, b + 4, m);
+    return r;
+  }
+  r = alloc(T_ROPE, 6); r.slen = n + m; r.rleft = a; r.rright = b;
+  return r;
+}
+fn substr(s, a, b) {
+  if (a >= b) return "";
+  s = flat(s);
+  if (a == 0 && b == s.slen) return s;
+  if (b - a == 1) return charstr(s[a + 4]);
+  var r = newstr(b - a);
+  copychars(r + 4, s + 4 + a, b - a);
+  return r;
+}
+array char1[256];
+fn charstr(c) {
+  if (c < 256) if (char1[c]) return char1[c];
+  var r = newstr(1); r[4] = c;
+  if (c < 256) { atomize(r); char1[c] = r; }
+  return r;
+}
+hot fn streq(a, b) {
+  if (a == b) return 1;
+  var n = a.slen;
+  if (n != b.slen) return 0;
+  a = flat(a); b = flat(b);
+  if (a.satom) if (b.satom) return a.satom == b.satom;
+  var p = a + 4, e = p + n, q = b + 4;
+  while (p < e) { if (p[0] != q[0]) return 0; p++; q++; }
+  return 1;
+}
+hot fn strcmp(a, b) {
+  a = flat(a); b = flat(b);
+  var n = a.slen, m = b.slen, i = 4, e = (n < m ? n : m) + 4;
+  for (; i < e; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+  return n < m ? -1 : n > m;
+}
+// find t in s starting at i; -1 when missing
+hot fn strfind(s, t, i) {
+  s = flat(s); t = flat(t);
+  var n = s.slen, m = t.slen, j, c;
+  if (m == 0) return i <= n ? i : n;
+  c = t[4];
+  for (; i + m <= n; i++) if (s[i + 4] == c) {
+    for (j = 1; j < m; j++) if (s[i + j + 4] != t[j + 4]) break;
+    if (j == m) return i;
+  }
+  return -1;
+}
+fn strrfind(s, t, i) {
+  s = flat(s); t = flat(t);
+  var n = s.slen, m = t.slen, j;
+  if (i > n - m) i = n - m;
+  for (; i >= 0; i--) {
+    for (j = 0; j < m; j++) if (s[i + j + 4] != t[j + 4]) break;
+    if (j == m) return i;
+  }
+  return -1;
+}
+
+// ---- atoms: one shared string object per property name ----
+// satom of a string is its atom, or an odd integer when the text is an array index
+var atomtab, atomcap, atomcount;
+hot fn hashstr(s) { var h = s.slen, p = s + 4, e = p + s.slen; while (p < e) { h = (h * 31 + p[0]) % 1073741824; p++; } return h; }
+hot fn atomize(s) {
+  if (s.satom) return s.satom;
+  var n = s.slen, i, c, v;
+  if (n > 0) if (n <= 10) {
+    c = s[4];
+    if (c >= '0' && c <= '9' && (c != '0' || n == 1)) {
+      v = 0;
+      for (i = 0; i < n; i++) { c = s[i + 4]; if (c < '0' || c > '9') break; v = v * 10 + c - '0'; }
+      if (i == n) if (v < 4294967295) { s.satom = mkint(v); return s.satom; }
+    }
+  }
+  if (atomcount * 2 > atomcap) growatoms();
+  i = hashstr(s) % atomcap;
+  while (1) {
+    v = atomtab[i + 2];
+    if (v == 0) { atomtab[i + 2] = s; atomcount++; s.satom = s; return s; }
+    if (v.slen == n) if (samechars(v, s, n)) { s.satom = v; return v; }
+    i++; if (i == atomcap) i = 0;
+  }
+}
+hot fn samechars(a, b, n) { var p = a + 4, e = p + n, q = b + 4; while (p < e) { if (p[0] != q[0]) return 0; p++; q++; } return 1; }
+fn growatoms() {
+  var old = atomtab, n = atomcap, i, j, s;
+  atomcap = n * 2; atomtab = alloc(T_VEC, atomcap + 2);
+  for (i = 0; i < n; i++) {
+    s = old[i + 2];
+    if (s) { j = hashstr(s) % atomcap; while (atomtab[j + 2]) { j++; if (j == atomcap) j = 0; } atomtab[j + 2] = s; }
+  }
+}
+fn initmem() {
+  H0 = __heap + VSTK_SIZE; H0 = H0 + H0 % 2;
+  bump = bumpend = top = hiwater = H0;
+  sp = __heap; gclimit = 8000000;
+  atomcap = 4096; atomtab = alloc(T_VEC, atomcap + 2);
+}
+// called once at startup for every string literal in the engine
+fn __str(p, n) {
+  if (!H0) initmem();
+  var s = newstr(n);
+  copychars(s + 4, p, n);
+  atomize(s);
+  return s;
+}
+
+// ---- string builder ----
+fn bufs(b, s) { s = flat(s); var e = s + 4 + s.slen; for (var p = s + 4; p < e; p++) push(b, p[0]); }
+fn bufstr(b) { var s = newstr(b.llen); copychars(s + 4, b.lvec + 2, b.llen); return s; }
+
+// ---- output, as UTF-8 ----
+fn putu(c) {
+  if (c < 128) putc(c);
+  else if (c < 2048) { putc(192 + c / 64); putc(128 + c % 64); }
+  else if (c < 65536) { putc(224 + c / 4096); putc(128 + c / 64 % 64); putc(128 + c % 64); }
+  else { putc(240 + c / 262144); putc(128 + c / 4096 % 64); putc(128 + c / 64 % 64); putc(128 + c % 64); }
+}
+fn puts(s) {
+  s = flat(s);
+  var n = s.slen, c, d;
+  for (var i = 0; i < n; i++) {
+    c = s[i + 4];
+    if (c >= 0xD800 && c < 0xE000) {
+      d = i + 1 < n ? s[i + 5] : 0;
+      if (c < 0xDC00 && d >= 0xDC00 && d < 0xE000) { c = 65536 + (c - 0xD800) * 1024 + d - 0xDC00; i++; }
+      else c = 0xFFFD;
+    }
+    putu(c);
+  }
+}
+fn pushcp(b, c) {
+  if (c < 65536) push(b, c);
+  else { c -= 65536; push(b, 0xD800 + c / 1024); push(b, 0xDC00 + c % 1024); }
+}

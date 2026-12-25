@@ -1,0 +1,1268 @@
+// Source text to syntax tree.
+enum {
+  N_CONST, N_TEMPLATE, N_TAGGED, N_REGEX, N_ID, N_SUPER, N_ARRAY, N_OBJECT, N_PROP, N_FUNC, N_CLASS, N_CMEM,
+  N_UNARY, N_UPDATE, N_BIN, N_LOGIC, N_COND, N_ASSIGN, N_CALL, N_NEW, N_MEMBER, N_INDEX, N_PRIVMEM, N_PRIVIN, N_PRIVID,
+  N_OPTCHAIN, N_SEQ, N_SPREAD, N_YIELD, N_AWAIT, N_IMPORT, N_IMPORTMETA,
+  N_ARRPAT, N_OBJPAT, N_ASSIGNPAT, N_REST, N_ARROWHEAD,
+  N_VAR, N_DECL, N_EXPR, N_BLOCK, N_IF, N_FOR, N_FORIN, N_WHILE, N_DO, N_RETURN, N_BREAK, N_CONTINUE, N_THROW, N_TRY,
+  N_SWITCH, N_CASE, N_LABEL, N_EMPTY, N_WITH, N_FUNCDECL, N_CLASSDECL,
+  N_MODIMPORT, N_MODEXPORT, N_EXPDEFAULT
+}
+fields 2 { nk, npos, na, nb, nc, nd, ne, nf }
+fn node(k, a, b, c) { var n = alloc(T_NODE, 10); n.nk = k; n.npos = tpos * 2; n.na = a; n.nb = b; n.nc = c; return n; }
+macro isparen(n) = n.npos % 2;
+
+// property kinds
+enum { PK_INIT, PK_SHORT, PK_COVER, PK_METHOD, PK_GET, PK_SET, PK_SPREAD, PK_FIELD, PK_STATIC, PK_ACCESSOR }
+// declaration kinds
+enum { D_VAR = 1, D_PARAM, D_LET, D_CONST, D_CLASS, D_FUNC, D_CATCH, D_SCATCH, D_FNAME, D_USING }
+
+// A function while and after parsing
+fields 2 { fname, fparams, fbody, fscope, fvars, fsrc, fstart, fend, frefs, finner, fparent, fflags, fvarset, flen,
+           farrow, fasync, fgen, fkind, fstrict, fsimple, feval, fcapall, fexpr, fnfuncs, fisdecl, fselfref, fclassfields, fhasuse, fcode, fmodule }
+enum { FK_NORMAL, FK_METHOD, FK_GET, FK_SET, FK_CTOR, FK_DERIVED, FK_FIELD, FK_STATIC, FK_SCRIPT, FK_EVAL }
+
+// What direct eval code may refer to, taken from the calling function
+fields 2 { fsuper, fnewt, finit, fevalcs }
+
+// A block scope while and after parsing
+fields 2 { sparent, sfn, sset, slex, sfuncs, sswitch }
+
+var strict, infn, inscope, privs, covererr, noin, inclassinit, labels, evalctx, nfuncs, inparams, awaitpos, yieldpos;
+
+fn newscope() { var s = alloc(T_SCOPE, 8); s.sparent = inscope; s.sfn = infn; s.sset = newtable(); s.slex = list(); s.sfuncs = list(); inscope = s; return s; }
+fn newfn(kind) {
+  var f = alloc(T_FDEF, 32);
+  f.fparams = list(); f.fvars = list(); f.frefs = list(); f.finner = newtable(); f.fvarset = newtable();
+  f.fparent = infn; f.fkind = kind; f.fstrict = strict; f.fsimple = 1; f.fsrc = srcstr;
+  return f;
+}
+fn ref(name) { push(infn.frefs, name); }
+fn redecl(name) { synerr(concat("Identifier '", concat(name, "' has already been declared"))); }
+
+// ---- declarations ----
+fn declare(name, kind) {
+  var s = inscope, p, k;
+  if (kind == D_VAR) {
+    // conflicts with any lexical declaration between here and the function
+    while (s) {
+      p = find(s.sset, name);
+      if (p) { k = p[1]; if (k != D_VAR && k != D_PARAM && k != D_SCATCH && !(k == D_FUNC && s == infn.fscope)) redecl(name); }
+      if (s == infn.fscope) break;
+      if (!p) tput(s.sset, name, D_VAR);
+      s = s.sparent;
+    }
+    if (s) if (!find(s.sset, name)) tput(s.sset, name, D_VAR);
+    if (!find(infn.fvarset, name)) { tput(infn.fvarset, name, D_VAR); push(infn.fvars, name); }
+    return 0;
+  }
+  if (name == "let" && kind != D_PARAM && kind != D_CATCH && kind != D_SCATCH && kind != D_FUNC) synerr("let is disallowed as a lexically bound name");
+  p = find(s.sset, name);
+  if (p) {
+    k = p[1];
+    if (kind == D_FUNC && (k == D_FUNC || k == D_VAR || k == D_PARAM) && s == infn.fscope && !infn.fmodule) return 0;
+    if (kind == D_FUNC && k == D_FUNC && !strict) return 0;
+    redecl(name);
+  }
+  if (s == infn.fscope && kind != D_FUNC && kind != D_PARAM) if (find(infn.fvarset, name)) redecl(name);
+  tput(s.sset, name, kind);
+  push(s.slex, name); push(s.slex, kind);
+}
+
+// ---- token helpers ----
+macro isp(c) = tk == TK_P && tv == c;
+macro isword(w) = tk == TK_ID && tv == w && !tesc;
+fn eat(c) { if (tk == TK_P) if (tv == c) { next(); return 1; } return 0; }
+fn need(c) { if (tk == TK_P) if (tv == c) { next(); return 0; } unexpected(); }
+fn eatword(w) { if (isword(w)) { next(); return 1; } return 0; }
+fn needword(w) { if (!eatword(w)) unexpected(); }
+fn semi() { if (isp(';')) next(); else if (!isp('}') && tk != TK_EOF && !tnl) unexpected(); }
+fn peekch() { var c = cur, nl = tnl, r; skipspace(); r = src[cur]; if (tnl) r = 0 - r; cur = c; tnl = nl; return r; }
+var reserved;
+fn checkid(name) {
+  // may name be used as an identifier here?
+  if (find(reserved, name)) synerr(concat("Unexpected token '", concat(name, "'")));
+  if (strict) if (name == "implements" || name == "interface" || name == "let" || name == "package" || name == "private" || name == "protected" || name == "public" || name == "static" || name == "yield") synerr("Unexpected strict mode reserved word");
+  if (name == "yield") { if (infn.fgen) synerr("Unexpected identifier 'yield'"); if (!yieldpos) yieldpos = tpos + 1; }
+  if (name == "await") { if (infn.fasync || infn.fmodule || infn.fkind == FK_STATIC) synerr("Unexpected reserved word"); if (!awaitpos) awaitpos = tpos + 1; }
+  if (name == "arguments") if (inclassinit) synerr("'arguments' is not allowed in class field initializer or static initialization block");
+}
+fn ident() {
+  if (tk != TK_ID) unexpected();
+  var n = tv;
+  checkid(n);
+  next();
+  return n;
+}
+fn checkbind(name) { if (strict) if (name == "eval" || name == "arguments") synerr("Unexpected eval or arguments in strict mode"); }
+fn bindident() { var n = ident(); checkbind(n); return n; }
+fn deep() { if (__sp > __shadow_end - 20000) throw mkerror(RangeErrorProto, "Maximum call stack size exceeded"); }
+
+// ---- patterns ----
+fn bindpattern(kind) {
+  // binding identifier or pattern; declares names
+  var n, l, e, k, c;
+  deep();
+  if (isp('[')) {
+    next(); l = list(); n = node(N_ARRPAT, l, 0, 0);
+    while (!isp(']')) {
+      if (eat(',')) { push(l, 0); continue; }
+      if (eat(P_ELLIPSIS)) { push(l, node(N_REST, bindpattern(kind), 0, 0)); break; }
+      push(l, bindelem(kind));
+      if (!isp(']')) need(',');
+    }
+    need(']');
+    return n;
+  }
+  if (isp('{')) {
+    next(); l = list(); n = node(N_OBJPAT, l, 0, 0);
+    while (!isp('}')) {
+      if (eat(P_ELLIPSIS)) { c = bindident(); if (kind) declare(c, kind); push(l, node(N_REST, node(N_ID, c, 0, 0), 0, 0)); break; }
+      if (tk == TK_ID) {
+        k = tv; c = peekch(); if (c < 0) c = 0 - c;
+        if (c == ',' || c == '}' || c == '=') {
+          c = bindident(); if (kind) declare(c, kind);
+          e = node(N_ID, c, 0, 0);
+          if (eat('=')) e = node(N_ASSIGNPAT, e, defexpr(), 0);
+          push(l, node(N_PROP, node(N_CONST, k, 0, 0), e, PK_INIT));
+          if (!isp('}')) need(',');
+          continue;
+        }
+      }
+      k = propkey(0); c = keycomputed; need(':');
+      e = node(N_PROP, k, bindelem(kind), PK_INIT); e.nd = c;
+      push(l, e);
+      if (!isp('}')) need(',');
+    }
+    need('}');
+    return n;
+  }
+  n = bindident(); if (kind) declare(n, kind);
+  return node(N_ID, n, 0, 0);
+}
+fn defexpr() { var o = noin, r; noin = 0; r = assign(); noin = o; return r; }
+fn bindelem(kind) { var t = bindpattern(kind); if (eat('=')) return node(N_ASSIGNPAT, t, defexpr(), 0); return t; }
+// turn an already parsed expression into an assignment or parameter pattern
+fn topattern(n, binding) {
+  var l, i, e, p;
+  switch (n.nk) {
+    case N_ID:
+      if (binding && isparen(n)) synerr("Invalid destructuring assignment target");
+      if (strict || !binding) checkbind(n.na);
+      return n;
+    case N_MEMBER, N_INDEX, N_PRIVMEM: if (binding) synerr("Invalid destructuring assignment target"); return n;
+    case N_ARRPAT, N_OBJPAT: if (isparen(n)) synerr("Invalid destructuring assignment target"); return n;
+    case N_ASSIGN:
+      if (isparen(n) || n.na != '=') synerr("Invalid destructuring assignment target");
+      if (binding) n.nb = topattern(n.nb, 1);
+      n.nk = N_ASSIGNPAT; n.na = n.nb; n.nb = n.nc;
+      return n;
+    case N_ASSIGNPAT: if (binding) n.na = topattern(n.na, 1); return n;
+    case N_ARRAY:
+      if (isparen(n)) synerr("Invalid destructuring assignment target");
+      l = n.na;
+      for (i = 0; i < l.llen; i++) {
+        e = at(l, i);
+        if (e) {
+          if (e.nk == N_SPREAD) {
+            if (i != l.llen - 1 || n.nb) synerr("Rest element must be last element");
+            e.nk = N_REST; e.na = topattern(e.na, binding);
+            if (e.na.nk == N_ASSIGNPAT) synerr("Invalid destructuring assignment target");
+          } else { l.lvec[i + 2] = topattern(e, binding); }
+        }
+      }
+      n.nk = N_ARRPAT;
+      return n;
+    case N_OBJECT:
+      if (isparen(n)) synerr("Invalid destructuring assignment target");
+      l = n.na;
+      for (i = 0; i < l.llen; i++) {
+        p = at(l, i);
+        switch (p.nc) {
+          case PK_INIT: p.nb = topattern(p.nb, binding);
+          case PK_SHORT: checkbind(p.nb.na); p.nc = PK_INIT;
+          case PK_COVER: checkbind(p.nb.na.na); p.nc = PK_INIT;
+          case PK_SPREAD:
+            if (i != l.llen - 1 || n.nb) synerr("Rest element must be last element");
+            p.nk = N_REST; p.na = topattern(p.nb, binding);
+            if (p.na.nk == N_ASSIGNPAT || p.na.nk == N_ARRPAT || p.na.nk == N_OBJPAT) synerr("`...` must be followed by an assignable reference in assignment contexts");
+          default: synerr("Invalid destructuring assignment target");
+        }
+      }
+      n.nk = N_OBJPAT;
+      return n;
+    default: synerr("Invalid destructuring assignment target");
+  }
+}
+fn declpattern(n, kind) {
+  var l, i;
+  if (!n) return 0;
+  switch (n.nk) {
+    case N_ID: declare(n.na, kind);
+    case N_ASSIGNPAT, N_REST: declpattern(n.na, kind);
+    case N_ARRPAT: l = n.na; for (i = 0; i < l.llen; i++) declpattern(at(l, i), kind);
+    case N_OBJPAT: l = n.na; for (i = 0; i < l.llen; i++) if (at(l, i).nk == N_REST) declpattern(at(l, i), kind); else declpattern(at(l, i).nb, kind);
+  }
+}
+
+// ---- functions ----
+var sv_strict;
+// parse parameters and body into f; the current token is ( or, for arrows, the body
+fn funcrest(f, params) {
+  var os = strict, oi = infn, osc = inscope, on = noin, ol = labels, oc = inclassinit, oa = awaitpos, oy = yieldpos, oc2 = covererr, i, l, t, p, simple = 1, n, d;
+  nfuncs++;
+  infn = f; noin = 0; labels = 0; covererr = 0; yieldpos = 0;
+  if (!f.farrow) inclassinit = 0;
+  if (f.fkind == FK_FIELD || f.fkind == FK_STATIC) inclassinit = 1;
+  f.fscope = newscope(); f.fscope.sparent = osc;
+  if (params) {
+    // arrow function: parameters were parsed as an expression
+    for (i = 0; i < params.llen; i++) { p = at(params, i); if (p.nk != N_ID) simple = 0; push(f.fparams, p); }
+  } else if (f.fkind != FK_FIELD && f.fkind != FK_STATIC) {
+    need('(');
+    inparams++;
+    while (!isp(')')) {
+      if (eat(P_ELLIPSIS)) { push(f.fparams, node(N_REST, bindpattern(0), 0, 0)); simple = 0; break; }
+      p = bindelem(0); if (p.nk != N_ID) simple = 0;
+      push(f.fparams, p);
+      if (!isp(')')) need(',');
+    }
+    need(')');
+    inparams -= 1;
+    if (f.fkind == FK_GET && f.fparams.llen) synerr("Getter must not have any formal parameters.");
+    if (f.fkind == FK_SET && (f.fparams.llen != 1 || at(f.fparams, 0).nk == N_REST)) synerr("Setter must have exactly one formal parameter.");
+  }
+  l = f.fparams; f.fsimple = simple;
+  n = l.llen;
+  for (i = 0; i < l.llen; i++) if (at(l, i).nk == N_ASSIGNPAT || at(l, i).nk == N_REST) { n = i; break; }
+  f.flen = n;
+  if (f.farrow && !isp('{')) {
+    noin = on;
+    params2(f, simple);
+    f.fexpr = 1; f.fbody = assign();
+  } else if (f.fkind == FK_FIELD) { f.fexpr = 1; f.fbody = assign(); }
+  else {
+    need('{');
+    t = directives(f);
+    params2(f, simple);
+    f.fbody = t;
+    while (!isp('}')) push(t, statement(1));
+  }
+  f.fend = f.fexpr ? prevend : tend;
+  // names used by this function and not declared at its top level are free in the parent
+  closefn(f);
+  strict = os; infn = oi; inscope = osc; noin = on; labels = ol; inclassinit = oc; covererr = oc2; yieldpos = oy;
+  if (!f.fexpr) next();
+}
+fn directives(f) {
+  // directive prologue; the opening brace has been consumed
+  var t = list(), s, oct = 0, raw, e;
+  while (tk == TK_STR) {
+    raw = substr(srcstr, tpos + 1, tend - 1);
+    if (toct) oct = 1;
+    s = statement(1);
+    push(t, s);
+    if (s.nk != N_EXPR) break;
+    e = s.na;
+    if (e.nk != N_CONST || isparen(e)) break;
+    if (!isstr(e.na)) break;
+    if (streq(raw, "use strict")) {
+      if (!f.fsimple) synerr("Illegal 'use strict' directive in function with non-simple parameter list");
+      strict = 1; f.fstrict = 1;
+      if (oct) synerr("Octal escape sequences are not allowed in strict mode.");
+      if (toct && tk == TK_NUM) synerr("Octal literals are not allowed in strict mode.");
+      if (toct && tk == TK_STR) synerr("Octal escape sequences are not allowed in strict mode.");
+      if (tk == TK_ID && !tesc) if (tv == "yield" || tv == "let" || tv == "static" || tv == "public") { if (tv != "let" && tv != "yield" && tv != "static" && tv != "public") return t; }
+    }
+  }
+  return t;
+}
+fn params2(f, simple) {
+  // declare parameters now that strictness is known
+  var l = f.fparams, i, dup = strict || !simple || f.farrow || (f.fkind >= FK_METHOD && f.fkind <= FK_DERIVED), n, set;
+  if (f.fname) if (strict && f.fisdecl != 2) { if (!f.farrow && (f.fkind == FK_NORMAL)) { checkbind(f.fname); strictname(f.fname); } }
+  for (i = 0; i < l.llen; i++) {
+    n = at(l, i);
+    if (strict) checkparam(n);
+    if (n.nk == N_ID) {
+      if (find(inscope.sset, n.na)) { if (dup) synerr("Duplicate parameter name not allowed in this context"); }
+      else declare(n.na, D_PARAM);
+    } else declpattern(n, D_PARAM);
+  }
+}
+fn strictname(n) { if (n == "implements" || n == "interface" || n == "let" || n == "package" || n == "private" || n == "protected" || n == "public" || n == "static" || n == "yield") synerr("Unexpected strict mode reserved word"); }
+fn checkparam(n) {
+  var l, i;
+  if (!n) return 0;
+  switch (n.nk) {
+    case N_ID: checkbind(n.na); strictname(n.na);
+    case N_ASSIGNPAT, N_REST: checkparam(n.na);
+    case N_ARRPAT: l = n.na; for (i = 0; i < l.llen; i++) checkparam(at(l, i));
+    case N_OBJPAT: l = n.na; for (i = 0; i < l.llen; i++) if (at(l, i).nk == N_REST) checkparam(at(l, i)); else checkparam(at(l, i).nb);
+  }
+}
+fn closefn(f) {
+  var p = f.fparent, l = f.frefs, i, k, t;
+  if (!p) return 0;
+  for (i = 0; i < l.llen; i++) propagate(f, p, at(l, i));
+  t = f.finner;
+  for (i = 0; i < t.np; i++) propagate(f, p, t.props[i * 3 + 2]);
+  if (f.feval) { p.fcapall = 1; p.fcapall = 1; }
+  if (f.fcapall) p.fcapall = 1;
+}
+fn propagate(f, p, k) {
+  if (!k) return 0;
+  if (!f.farrow) if (k == "this" || k == "new.target" || k == "arguments" || k == "%home" || k == "%fn") return 0;
+  if (!f.feval && !f.fcapall) if (find(f.fvarset, k) || find(f.fscope.sset, k)) return 0;
+  tput(p.finner, k, 1);
+}
+// after the keyword function (async already consumed)
+fn functionexpr(start, async, decl) {
+  var f, gen = eat('*'), name = 0, n, a = infn.fasync, g = infn.fgen, oi;
+  f = newfn(FK_NORMAL); f.fstart = start; f.fasync = async; f.fgen = gen;
+  if (decl) {
+    if (tk == TK_ID) { name = bindident(); }
+    else if (decl != 2) unexpected();
+    if (name) { f.fname = name; }
+  } else if (tk == TK_ID) {
+    // the name of an expression belongs to the function itself
+    oi = infn; infn = f;
+    name = bindident();
+    infn = oi;
+    f.fname = name; f.fselfref = 1;
+  }
+  f.fisdecl = decl;
+  funcrest(f, 0);
+  return node(N_FUNC, f, 0, 0);
+}
+fn method(kind, async, gen, start) {
+  var f = newfn(kind);
+  f.fasync = async; f.fgen = gen; f.fstart = start;
+  funcrest(f, 0);
+  return node(N_FUNC, f, 0, 0);
+}
+// params: list of patterns; refs since mark belong to the arrow function
+fn arrow(params, async, start, mark, nf) {
+  var f = newfn(FK_NORMAL), l, i;
+  if (tnl) unexpected();
+  f.farrow = 1; f.fasync = async; f.fstart = start;
+  l = infn.frefs;
+  for (i = mark; i < l.llen; i++) if (at(l, i)) { tput(infn.finner, at(l, i), 1); }
+  if (nf != nfuncs) f.fcapall = 1;
+  next();
+  funcrest(f, params);
+  return node(N_FUNC, f, 0, 0);
+}
+
+// ---- expressions ----
+fn expression() {
+  var e = assign();
+  while (isp(',')) { next(); e = node(N_SEQ, e, assign(), 0); }
+  return e;
+}
+fn exprin() { var o = noin, e; noin = 0; e = expression(); noin = o; return e; }
+fn assign() {
+  var o = covererr, e;
+  covererr = 0;
+  e = assigncover();
+  if (covererr) synerr("Invalid shorthand property initializer");
+  covererr = o;
+  return e;
+}
+fn assigncover() {
+  var e, op, o = covererr, start = tpos, m = infn.frefs.llen, l, nf = nfuncs, oa, oy, id;
+  deep();
+  if (tk == TK_ID && !tesc) {
+    if (tv == "yield" && (infn.fgen)) return yieldexpr();
+    if (tv == "async") {
+      op = peekch();
+      if (op > 0 && (idstart(op) || op == '\\')) {
+        // async function, async x => ...
+        id = cur; next();
+        if (isword("function")) { cur = start; next(); }
+        else if (peekch() == '=') {
+          oa = infn.fasync; infn.fasync = 1; l = list(); 
+          e = node(N_ID, 0, 0, 0);
+          e.na = bindident();
+          infn.fasync = oa;
+          push(l, e);
+          if (isp(P_ARROW)) return arrow(l, 1, start, m, nf);
+          unexpected();
+        } else { cur = start; next(); }
+      }
+    }
+  }
+  covererr = 0; oa = awaitpos; oy = yieldpos; awaitpos = yieldpos = 0;
+  e = conditional();
+  if (isp(P_ARROW)) {
+    if (e.nk == N_ID && !isparen(e)) { l = list(); checkbind(e.na); push(l, e); covererr = o; return arrow(l, 0, start, m, nf); }
+    if (e.nk == N_ARROWHEAD) {
+      l = e.na;
+      if (e.nb && awaitpos) synerr("Illegal await-expression in formal parameters of async function");
+      for (op = 0; op < l.llen; op++) {
+        if (at(l, op).nk == N_SPREAD) {
+          if (op != l.llen - 1 || e.nc) synerr("Rest parameter must be last formal parameter");
+          at(l, op).nk = N_REST; at(l, op).na = topattern(at(l, op).na, 1);
+          if (at(l, op).na.nk == N_ASSIGNPAT) synerr("Rest parameter may not have a default initializer");
+        } else l.lvec[op + 2] = topattern(at(l, op), 1);
+      }
+      awaitpos = oa; yieldpos = oy;
+      covererr = o;
+      return arrow(l, e.nb, start, m, nf);
+    }
+    unexpected();
+  }
+  if (!awaitpos) awaitpos = oa;
+  if (!yieldpos) yieldpos = oy;
+  if (e.nk == N_ARROWHEAD) {
+    if (e.nb) { // a call of a function named async
+      if (covererr) synerr("Invalid shorthand property initializer");
+      unexpected();
+    }
+    unexpected();
+  }
+  if (tk == TK_P) {
+    op = tv;
+    if (op == '=') {
+      if ((e.nk == N_ARRAY || e.nk == N_OBJECT) && !isparen(e)) { e = topattern(e, 0); covererr = 0; }
+      else simpletarget(e, "Invalid left-hand side in assignment");
+      if (covererr) synerr("Invalid shorthand property initializer");
+      next();
+      l = node(N_ASSIGN, '=', e, 0); l.nc = assign();
+      covererr = o;
+      return l;
+    }
+    switch (op) {
+      case '+' + '=' * 256, '-' + '=' * 256, '*' + '=' * 256, '/' + '=' * 256, '%' + '=' * 256, '&' + '=' * 256, '|' + '=' * 256, '^' + '=' * 256: op = op % 256;
+      case P_SHL + '=' * 65536, P_SHR + '=' * 65536, P_POW + '=' * 65536, P_ANDAND + '=' * 65536, P_OROR + '=' * 65536, P_QQ + '=' * 65536: op = op % 65536;
+      case P_USHR + '=' * 16777216: op = P_USHR;
+      default: op = 0;
+    }
+    if (op) {
+      simpletarget(e, "Invalid left-hand side in assignment");
+      next();
+      l = node(N_ASSIGN, op, e, 0); l.nc = assign();
+      covererr = o;
+      return l;
+    }
+  }
+  if (covererr) if ((e.nk != N_ARRAY && e.nk != N_OBJECT) || isparen(e)) synerr("Invalid shorthand property initializer");
+  if (!covererr) covererr = o;
+  return e;
+}
+fn simpletarget(e, msg) {
+  if (e.nk == N_ID) { checkbind(e.na); return 0; }
+  if (e.nk == N_MEMBER || e.nk == N_INDEX || e.nk == N_PRIVMEM) return 0;
+  synerr(msg);
+}
+fn yieldexpr() {
+  var n = node(N_YIELD, 0, 0, 0);
+  if (inparams && infn.fgen) synerr("Yield expression not allowed in formal parameter");
+  if (!yieldpos) yieldpos = tpos + 1;
+  next();
+  if (tnl) return n;
+  if (isp('*')) { next(); n.nb = 1; n.na = assign(); return n; }
+  if (tk == TK_EOF || isp(')') || isp(']') || isp('}') || isp(',') || isp(';') || isp(':') || isword("in") || isword("of")) return n;
+  n.na = assign();
+  return n;
+}
+fn conditional() {
+  var e = binary(1), a, o;
+  if (isp('?')) {
+    if (e.nk == N_ARROWHEAD) unexpected();
+    next();
+    o = noin; noin = 0; a = assign(); noin = o;
+    need(':');
+    e = node(N_COND, e, a, assign());
+  }
+  return e;
+}
+fn binprec() {
+  if (tk == TK_P) switch (tv) {
+    case P_QQ, P_OROR: return 1;
+    case P_ANDAND: return 2;
+    case '|': return 3;
+    case '^': return 4;
+    case '&': return 5;
+    case P_EQ, P_NE, P_EQS, P_NES: return 6;
+    case '<', '>', P_LE, P_GE: return 7;
+    case P_SHL, P_SHR, P_USHR: return 8;
+    case '+', '-': return 9;
+    case '*', '/', '%': return 10;
+    case P_POW: return 11;
+    default: return 0;
+  }
+  if (tk == TK_ID && !tesc) {
+    if (tv == "instanceof") return 7;
+    if (tv == "in" && !noin) return 7;
+  }
+  return 0;
+}
+fn binary(lv) {
+  var e, p, op, r, n;
+  if (tk == TK_PRIV) {
+    e = tv; privref(e); next();
+    if (!isword("in") || noin || lv > 7) unexpected();
+    next();
+    e = node(N_PRIVIN, e, binary(8), 0);
+  } else e = unary();
+  while (1) {
+    p = binprec();
+    if (p == 0 || p < lv) return e;
+    if (e.nk == N_ARROWHEAD || (e.nk == N_FUNC && e.na.farrow && !isparen(e))) unexpected();
+    op = tk == TK_P ? tv : tv == "in" ? P_IN : P_INSTANCEOF;
+    if (op == P_POW) { if ((e.nk == N_UNARY || e.nk == N_AWAIT) && !isparen(e)) synerr("Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence"); next(); r = binary(11); }
+    else { next(); r = binary(p + 1); }
+    if (r.nk == N_FUNC && r.na.farrow && !isparen(r)) synerr("Malformed arrow function parameter list");
+    if (op == P_QQ || op == P_OROR || op == P_ANDAND) {
+      if (op == P_QQ) { if (mixes(e, P_QQ) || mixes(r, P_QQ)) unexpected(); }
+      else if (mixes(e, op) == P_QQ || mixes(r, op) == P_QQ) unexpected();
+      e = node(N_LOGIC, op, e, r);
+    } else { n = node(N_BIN, op, e, r); n.npos = e.npos / 2 * 2; e = n; }
+  }
+}
+fn mixes(e, op) { return e.nk == N_LOGIC && !isparen(e) && e.na != op ? e.na : 0; }
+fn unary() {
+  var e, op, n;
+  deep();
+  if (tk == TK_P) {
+    op = tv;
+    if (op == '!' || op == '-' || op == '+' || op == '~') { next(); e = unary(); notarrow(e); return node(N_UNARY, op, e, 0); }
+    if (op == P_INC || op == P_DEC) {
+      next(); e = unary(); simpletarget(e, "Invalid left-hand side expression in prefix operation");
+      return node(N_UPDATE, op, e, 1);
+    }
+  } else if (tk == TK_ID && !tesc) {
+    op = tv;
+    if (op == "typeof" || op == "void" || op == "delete") {
+      next(); e = unary(); notarrow(e);
+      if (op == "delete") {
+        if (strict && e.nk == N_ID) synerr("Delete of an unqualified identifier in strict mode.");
+        if (hasprivate(e)) synerr("Private fields can not be deleted");
+      }
+      return node(N_UNARY, op, e, 0);
+    }
+    if (op == "await") {
+      if (infn.fasync || infn.fmodule) {
+        if (inparams || inclassinit) synerr("Illegal await-expression in formal parameters of async function");
+        n = node(N_AWAIT, 0, 0, 0);
+        if (!awaitpos) awaitpos = tpos + 1;
+        next();
+        n.na = unary(); notarrow(n.na);
+        return n;
+      }
+    }
+  }
+  e = postfix();
+  if (tk == TK_P && (tv == P_INC || tv == P_DEC) && !tnl) {
+    simpletarget(e, "Invalid left-hand side expression in postfix operation");
+    e = node(N_UPDATE, tv, e, 0);
+    next();
+  }
+  return e;
+}
+fn notarrow(e) { if (e.nk == N_ARROWHEAD || (e.nk == N_FUNC && e.na.farrow && !isparen(e))) unexpected(); }
+fn hasprivate(e) { return e.nk == N_PRIVMEM || (e.nk == N_OPTCHAIN && hasprivate(e.na)); }
+fn arguments() {
+  // the opening parenthesis is the current token
+  var l = list(), o = noin;
+  noin = 0;
+  need('(');
+  while (!isp(')')) {
+    if (eat(P_ELLIPSIS)) push(l, node(N_SPREAD, assign(), 0, 0)); else push(l, assign());
+    if (!isp(')')) need(',');
+  }
+  next();
+  noin = o;
+  return l;
+}
+fn postfix() {
+  var e, l, start = tpos, opt = 0, n, m, o, nl;
+  if (isword("new")) e = newexpr();
+  else if (isword("super")) {
+    next();
+    if (isp('(')) {
+      if (!allowsuper(1)) synerr("'super' keyword unexpected here");
+      ref("this"); ref("%fn"); ref("new.target");
+      e = node(N_CALL, node(N_SUPER, 0, 0, 0), 0, 0); e.nb = arguments(); e.npos = start * 2;
+    } else {
+      if (!isp('.') && !isp('[')) synerr("'super' keyword unexpected here");
+      if (!allowsuper(0)) synerr("'super' keyword unexpected here");
+      ref("this"); ref("%home");
+      e = node(N_SUPER, 0, 0, 0);
+    }
+  } else if (isword("import")) e = importexpr();
+  else {
+    if (isword("async") && peekch() == '(') {
+      // async(...) call or async arrow function
+      l = tv; m = infn.frefs.llen;
+      next(); nl = tnl;
+      e = parenlist(1);
+      if (isp(P_ARROW) && !nl) return e;
+      if (covererr) synerr("Invalid shorthand property initializer");
+      ref("async");
+      e = node(N_CALL, node(N_ID, l, 0, 0), e.na, 0);
+      e.npos = start * 2;
+    } else e = primary();
+  }
+  if (e.nk == N_ARROWHEAD || (e.nk == N_FUNC && e.na.farrow && !isparen(e))) return e;
+  while (1) {
+    if (tk == TK_P) {
+      switch (tv) {
+        case '.':
+          next();
+          if (tk == TK_PRIV) { if (e.nk == N_SUPER) unexpected(); privref(tv); e = node(N_PRIVMEM, e, tv, 0); next(); }
+          else { if (tk != TK_ID) unexpected(); e = node(N_MEMBER, e, tv, 0); next(); }
+          e.npos = start * 2;
+          continue;
+        case '[':
+          next(); n = exprin(); need(']'); e = node(N_INDEX, e, n, 0); e.npos = start * 2;
+          continue;
+        case '(':
+          n = arguments();
+          if (e.nk == N_ID) if (e.na == "eval") if (!isparen(e)) { markeval(); }
+          e = node(N_CALL, e, n, 0); e.npos = start * 2;
+          continue;
+        case P_QDOT:
+          if (e.nk == N_SUPER) unexpected();
+          next(); opt = 1;
+          if (isp('(')) { n = arguments(); e = node(N_CALL, e, n, 1); }
+          else if (isp('[')) { next(); n = exprin(); need(']'); e = node(N_INDEX, e, n, 1); }
+          else if (tk == TK_PRIV) { privref(tv); e = node(N_PRIVMEM, e, tv, 1); next(); }
+          else { if (tk != TK_ID) unexpected(); e = node(N_MEMBER, e, tv, 1); next(); }
+          e.npos = start * 2;
+          if (tk == TK_TEMPL) synerr("Invalid tagged template on optional chain");
+          continue;
+        default: ;
+      }
+    }
+    if (tk == TK_TEMPL) { if (opt) synerr("Invalid tagged template on optional chain"); e = template(e); continue; }
+    if (opt) return node(N_OPTCHAIN, e, 0, 0);
+    return e;
+  }
+}
+fn markeval() {
+  var f = infn;
+  f.feval = 1; f.fcapall = 1;
+  ref("this"); ref("new.target"); 
+  if (f.fkind != FK_SCRIPT) { ref("arguments"); ref("%home"); }
+}
+// is super(...) (call = 1) or super.x (call = 0) allowed here?
+fn allowsuper(call) {
+  var f = infn;
+  while (f.farrow) f = f.fparent;
+  if (f.fkind == FK_EVAL) return evalctx ? (call ? evalctx.fsuper / 2 : evalctx.fsuper % 2) : 0;
+  if (call) return f.fkind == FK_DERIVED;
+  return f.fkind >= FK_METHOD && f.fkind <= FK_STATIC;
+}
+fn newexpr() {
+  var e, n, l, start = tpos;
+  next();
+  if (isp('.')) {
+    next();
+    if (!isword("target")) unexpected();
+    next();
+    n = infn;
+    while (n.farrow) n = n.fparent;
+    if (n.fkind == FK_SCRIPT || (n.fkind == FK_EVAL && !(evalctx && evalctx.fnewt))) synerr("new.target expression is not allowed here");
+    ref("new.target");
+    return node(N_ID, "new.target", 0, 0);
+  }
+  if (isword("new")) e = newexpr();
+  else if (isword("import")) { e = importexpr(); if (e.nk == N_IMPORT) synerr("Cannot use new with import"); }
+  else if (isword("super")) { next(); if (!isp('.') && !isp('[')) unexpected(); if (!allowsuper(0)) synerr("'super' keyword unexpected here"); ref("this"); ref("%home"); e = node(N_SUPER, 0, 0, 0); }
+  else e = primary();
+  notarrow(e);
+  while (1) {
+    if (isp('.')) {
+      next();
+      if (tk == TK_PRIV) { privref(tv); e = node(N_PRIVMEM, e, tv, 0); }
+      else { if (tk != TK_ID) unexpected(); e = node(N_MEMBER, e, tv, 0); }
+      next();
+    } else if (isp('[')) { next(); n = exprin(); need(']'); e = node(N_INDEX, e, n, 0); }
+    else if (tk == TK_TEMPL) e = template(e);
+    else break;
+  }
+  if (isp(P_QDOT)) synerr("Invalid optional chain from new expression");
+  l = isp('(') ? arguments() : list();
+  n = node(N_NEW, e, l, 0); n.npos = start * 2;
+  return n;
+}
+fn importexpr() {
+  var e;
+  next();
+  if (isp('.')) {
+    next();
+    if (tk == TK_ID && !tesc) if (tv == "meta") { if (!infn.fmodule) { e = infn; while (e) { if (e.fmodule) break; e = e.fparent; } if (!e) synerr("Cannot use 'import.meta' outside a module"); } next(); return node(N_IMPORTMETA, 0, 0, 0); }
+    unexpected();
+  }
+  need('(');
+  e = node(N_IMPORT, defexpr(), 0, 0);
+  if (eat(',')) if (!isp(')')) { e.nb = defexpr(); eat(','); }
+  need(')');
+  return e;
+}
+// ( ... ) after an identifier async (async = 1) or as a primary expression
+fn parenlist(async) {
+  var l = list(), n = node(N_ARROWHEAD, l, async, 0), o = noin;
+  noin = 0;
+  next();
+  while (!isp(')')) {
+    if (isp(P_ELLIPSIS)) { next(); push(l, node(N_SPREAD, assigncover(), 0, 0)); if (isp(',')) n.nc = 1; if (!async) n.nd = 1; }
+    else push(l, assigncover());
+    if (isp(')')) break;
+    need(',');
+    if (isp(')')) n.nd = 1;
+  }
+  noin = o;
+  next();
+  return n;
+}
+fn primary() {
+  var e, l, i, start = tpos, o;
+  switch (tk) {
+    case TK_NUM, TK_BIG, TK_STR: e = node(N_CONST, tv, 0, 0); next(); return e;
+    case TK_TEMPL: return template(0);
+    case TK_ID:
+      if (!tesc) {
+        if (tv == "function") { next(); return functionexpr(start, 0, 0); }
+        if (tv == "this") { next(); ref("this"); return node(N_ID, "this", 0, 0); }
+        if (tv == "null") { next(); return node(N_CONST, NULL, 0, 0); }
+        if (tv == "true") { next(); return node(N_CONST, TRUE, 0, 0); }
+        if (tv == "false") { next(); return node(N_CONST, FALSE, 0, 0); }
+        if (tv == "class") return classexpr(0);
+        if (tv == "async") {
+          i = peekch();
+          if (i == 'f') {
+            next();
+            if (isword("function") && !tnl) { next(); return functionexpr(start, 1, 0); }
+            cur = start; next();
+          }
+        }
+      }
+      e = node(N_ID, 0, 0, 0);
+      e.na = ident(); ref(e.na);
+      return e;
+    case TK_P:
+      switch (tv) {
+        case '(':
+          e = parenlist(0);
+          if (isp(P_ARROW)) return e;
+          l = e.na;
+          if (l.llen == 0 || e.nd) unexpected();
+          if (covererr) synerr("Invalid shorthand property initializer");
+          e = at(l, 0);
+          for (i = 1; i < l.llen; i++) e = node(N_SEQ, e, at(l, i), 0);
+          if (!isparen(e)) e.npos += 1;
+          return e;
+        case '[':
+          l = list(); e = node(N_ARRAY, l, 0, 0); o = noin; noin = 0;
+          next();
+          while (!isp(']')) {
+            if (eat(',')) { push(l, 0); continue; }
+            if (eat(P_ELLIPSIS)) { push(l, node(N_SPREAD, assigncover(), 0, 0)); if (isp(',')) e.nb = 1; }
+            else push(l, assigncover());
+            if (!isp(']')) need(',');
+          }
+          next(); noin = o;
+          return e;
+        case '{': return objectlit();
+        case '/', '/' + '=' * 256:
+          readregex();
+          e = node(N_REGEX, tv, traw, 0);
+          checkregex(tv, traw);
+          next();
+          return e;
+      }
+  }
+  unexpected();
+}
+fn template(tag) {
+  var c = list(), r = list(), l = list(), n = tag ? node(N_TAGGED, tag, c, r) : node(N_TEMPLATE, c, l, 0), o = noin;
+  noin = 0;
+  n.nd = l;
+  while (1) {
+    if (tv == UNDEF && !tag) synerr("Invalid escape sequence in template");
+    push(c, tv); push(r, traw);
+    if (toct) break;
+    next();
+    push(l, expression());
+    if (!isp('}')) unexpected();
+    tesc = 0; toct = 0;
+    readtemplate();
+  }
+  noin = o;
+  next();
+  return n;
+}
+var keycomputed;
+// property name: a node; keycomputed says whether it was [expr]
+fn propkey(priv) {
+  var e;
+  keycomputed = 0;
+  if (tk == TK_ID) { e = node(N_CONST, tv, 0, 0); next(); return e; }
+  if (tk == TK_STR || tk == TK_NUM) { e = node(N_CONST, tk == TK_NUM ? numtostr(tv) : tv, 0, 0); next(); return e; }
+  if (tk == TK_BIG) { e = node(N_CONST, inttostr(bigval(tv), 10), 0, 0); next(); return e; }
+  if (tk == TK_PRIV && priv) { e = node(N_PRIVID, tv, 0, 0); next(); return e; }
+  if (isp('[')) { next(); e = defexpr(); need(']'); keycomputed = 1; return e; }
+  unexpected();
+}
+// is the current token the end of a property name used as a plain name? (get, set, async, static)
+fn nameonly() { return tk == TK_P && (tv == '(' || tv == ',' || tv == '}' || tv == ':' || tv == '=' || tv == ';') || tk == TK_EOF; }
+fn objectlit() {
+  var l = list(), n = node(N_OBJECT, l, 0, 0), p, k, comp, async, gen, kind, start, o = noin, w, hasproto = 0, isid, esc, isstrk;
+  noin = 0;
+  next();
+  while (!isp('}')) {
+    start = tpos;
+    if (eat(P_ELLIPSIS)) { p = node(N_PROP, 0, assigncover(), PK_SPREAD); push(l, p); if (isp(',')) n.nb = 1; if (!isp('}')) need(','); continue; }
+    async = gen = 0; kind = PK_INIT; isid = tk == TK_ID; w = tv; esc = tesc;
+    if (isid && !esc && (w == "get" || w == "set" || w == "async")) {
+      k = node(N_CONST, w, 0, 0); next(); comp = 0;
+      if (!nameonly()) {
+        isid = 0;
+        if (w == "async") { if (tnl) unexpected(); async = 1; gen = eat('*'); kind = PK_METHOD; }
+        else kind = w == "get" ? PK_GET : PK_SET;
+        k = propkey(0); comp = keycomputed;
+      }
+    } else {
+      if (eat('*')) { gen = 1; kind = PK_METHOD; isid = 0; }
+      isstrk = tk == TK_STR || tk == TK_ID;
+      k = propkey(0); comp = keycomputed;
+    }
+    p = node(N_PROP, k, 0, kind); p.nd = comp;
+    if (kind == PK_GET) p.nb = method(FK_GET, 0, 0, start);
+    else if (kind == PK_SET) p.nb = method(FK_SET, 0, 0, start);
+    else if (kind == PK_METHOD || isp('(')) { p.nc = PK_METHOD; p.nb = method(FK_METHOD, async, gen, start); }
+    else if (isp(':')) {
+      next(); p.nb = assigncover();
+      if (!comp) if (isstr(k.na)) if (streq(k.na, "__proto__")) { p.ne = 1; if (hasproto && !covererr) covererr = start + 1; hasproto = 1; }
+    }
+    else if (isid) {
+      if (tk == TK_P && tv == '=') {
+        checkid(w); ref(w);
+        p.nc = PK_COVER; if (!covererr) covererr = start + 1;
+        next();
+        p.nb = node(N_ASSIGNPAT, node(N_ID, w, 0, 0), assign2(), 0);
+      } else { checkid(w); ref(w); p.nc = PK_SHORT; p.nb = node(N_ID, w, 0, 0); }
+    } else unexpected();
+    push(l, p);
+    if (!isp('}')) need(',');
+  }
+  next(); noin = o;
+  return n;
+}
+fn assign2() { var o = covererr, e; covererr = 0; e = assign(); covererr = o; return e; }
+
+// ---- classes ----
+fields 2 { pvparent, pvset, pvrefs }
+fn privref(name) {
+  var p = privs;
+  if (!p) { if (evalctx) { if (evalpriv(name)) { ref(name); return 0; } } synerr(concat("Private field '", concat(name, "' must be declared in an enclosing class"))); }
+  push(p.pvrefs, name); ref(name);
+}
+fn privdecl(name, kind, stat) {
+  var p = find(privs.pvset, name), k = kind * 2 + stat;
+  if (streq(name, "#constructor")) synerr("Classes may not have a private field named '#constructor'");
+  if (p) {
+    if ((p[1] == PK_GET * 2 + stat && kind == PK_SET) || (p[1] == PK_SET * 2 + stat && kind == PK_GET)) { p[1] = 1000; return 0; }
+    redecl(name);
+  }
+  tput(privs.pvset, name, k);
+}
+fn classexpr(decl) {
+  var n = node(N_CLASS, 0, 0, 0), o = strict, start = tpos, l = list(), sc, pv, m, k, async, gen, kind, stat, ms, w, comp, i, f, oc = inclassinit, on = noin, name;
+  strict = 1; noin = 0;
+  next();
+  if (tk == TK_ID && !(isword("extends"))) { n.na = bindident(); } else if (decl == 1) unexpected();
+  if (decl && n.na) { k = strict; strict = o; declare(n.na, D_CLASS); strict = k; }
+  sc = newscope(); n.ne = sc;
+  if (n.na) { declare(n.na, D_CONST); }
+  pv = alloc(T_VEC, 6); pv.pvparent = privs; pv.pvset = newtable(); pv.pvrefs = list();
+  if (eatword("extends")) { n.nb = postfix(); notarrow(n.nb); if (tk == TK_P && tv != '{') unexpected(); }
+  privs = pv;
+  need('{');
+  n.nd = l;
+  while (!isp('}')) {
+    if (eat(';')) continue;
+    ms = tpos; stat = async = gen = 0; kind = PK_FIELD; k = 0;
+    if (isword("static")) {
+      w = node(N_CONST, tv, 0, 0); next();
+      if (nameonly()) k = w;
+      else if (isp('{')) {
+        f = newfn(FK_STATIC); f.fstart = ms; f.fclassfields = 1;
+        funcrest(f, 0);
+        m = node(N_CMEM, 0, node(N_FUNC, f, 0, 0), PK_STATIC); m.nd = 1;
+        push(l, m);
+        continue;
+      } else { stat = 1; }
+    }
+    if (!k) {
+      if (tk == TK_ID && !tesc && (tv == "get" || tv == "set" || tv == "async" || tv == "accessor")) {
+        w = tv; k = node(N_CONST, w, 0, 0); comp = 0; next();
+        if (!nameonly() && !((tnl) && (w == "async" || w == "accessor")) && !(isp('*') && w != "async")) {
+          if (w == "async") { async = 1; gen = eat('*'); kind = PK_METHOD; }
+          else kind = w == "get" ? PK_GET : w == "set" ? PK_SET : PK_ACCESSOR;
+          k = propkey(1); comp = keycomputed;
+        }
+      } else {
+        if (eat('*')) { gen = 1; kind = PK_METHOD; }
+        k = propkey(1); comp = keycomputed;
+      }
+    } else comp = 0;
+    if (kind == PK_FIELD && isp('(')) kind = PK_METHOD;
+    name = !comp && k.nk == N_CONST ? k.na : 0;
+    m = node(N_CMEM, k, 0, kind); m.nd = stat; m.ne = comp;
+    if (k.nk == N_PRIVID) { privdecl(k.na, kind, stat); if (!find(sc.sset, k.na)) declare(k.na, D_CONST); }
+    if (kind == PK_FIELD || kind == PK_ACCESSOR) {
+      if (name) if (streq(name, "constructor") || (stat && streq(name, "prototype"))) synerr("Classes may not have a field named 'constructor'");
+      if (eat('=')) {
+        f = newfn(FK_FIELD); f.fstart = tpos;
+        funcrest(f, 0);
+        m.nb = node(N_FUNC, f, 0, 0);
+      }
+      semi();
+      push(l, m);
+      continue;
+    }
+    if (name) {
+      if (stat && streq(name, "prototype")) synerr("Classes may not have a static property named 'prototype'");
+      if (!stat && streq(name, "constructor")) {
+        if (kind != PK_METHOD || gen || async) synerr("Class constructor may not be an accessor, generator or async");
+        if (n.nc) synerr("A class may only have one constructor");
+        n.nc = method(n.nb ? FK_DERIVED : FK_CTOR, 0, 0, ms);
+        continue;
+      }
+    }
+    m.nb = method(kind == PK_GET ? FK_GET : kind == PK_SET ? FK_SET : FK_METHOD, async, gen, ms);
+    push(l, m);
+  }
+  // unresolved private names belong to an outer class
+  privs = pv.pvparent;
+  for (i = 0; i < pv.pvrefs.llen; i++) if (!find(pv.pvset, at(pv.pvrefs, i))) privref(at(pv.pvrefs, i));
+  inscope = sc.sparent;
+  strict = o; inclassinit = oc; noin = on;
+  n.nf = mkint(start) ; n.npos = tend * 2;
+  // the constructor and field functions capture the class scope
+  next();
+  return n;
+}
+
+// ---- statements ----
+fn block() {
+  // the opening brace is the current token
+  var l = list(), n = node(N_BLOCK, l, 0, 0);
+  need('{');
+  n.nb = newscope();
+  while (!isp('}')) push(l, statement(1));
+  inscope = n.nb.sparent;
+  next();
+  return n;
+}
+fn isletdecl() {
+  // the current token is let: does a declaration follow?
+  var c = peekch(), o, r;
+  if (c < 0) c = 0 - c;
+  if (c == '[' || c == '{' || c == '\\') return 1;
+  if (!idstart(c)) return 0;
+  // let in, let instanceof, let of are expressions
+  o = cur; next();
+  r = !(isword("in") || isword("instanceof"));
+  cur = o - 3;
+  next();
+  return r;
+}
+fn vardecls(kind) {
+  // after var/let/const
+  var l = list(), n = node(N_VAR, kind, l, 0), t, d;
+  while (1) {
+    t = bindpattern(kind);
+    d = node(N_DECL, t, 0, 0);
+    if (eat('=')) d.nb = assign();
+    else if ((t.nk != N_ID || kind == D_CONST) && !(noin && (isword("of") || isword("in")))) synerr("Missing initializer in const declaration");
+    push(l, d);
+    if (!isp(',')) return n;
+    next();
+  }
+}
+fn substatement() {
+  // body of if, while, for, with, or a label
+  if (tk == TK_ID && !tesc) {
+    if (tv == "class" || tv == "const") unexpected();
+    if (tv == "let") { var c = peekch(); if (c == '[' || c == 0 - '[' || (c > 0 && isletdecl())) synerr("Lexical declaration cannot appear in a single-statement context"); }
+    if (tv == "function") synerr("In strict mode code, functions can only be declared at top level or inside a block.");
+    if (tv == "async") if (peekch() == 'f') { c = cur; next(); if (isword("function") && !tnl) synerr("Async functions can only be declared at the top level or inside a block."); cur = c - 5; next(); }
+  }
+  return statement(0);
+}
+fn loopbody() {
+  var o = labels, b;
+  labels = alloc(T_VEC, 6); labels[2] = o; labels[3] = 0; labels[4] = 1;
+  b = substatement();
+  if (b.nk == N_LABEL && isfuncbody(b)) synerr("Function declarations are not allowed as loop bodies");
+  labels = o;
+  return b;
+}
+fn isfuncbody(b) { while (b.nk == N_LABEL) b = b.nb; return b.nk == N_FUNCDECL; }
+// labels: chain of [.., .., parent, name or 0, is loop(1)/switch(2)]
+fn findlabel(name, cont) {
+  var l = labels, k;
+  while (l) {
+    if (name) { if (l[3] == name) { if (cont && l[4] != 1) synerr("Illegal continue statement"); return 1; } }
+    else if (l[4] == 1 || (l[4] == 2 && !cont)) if (!l[3]) return 1;
+    l = l[2];
+  }
+  if (name) synerr(concat("Undefined label '", concat(name, "'")));
+  synerr(cont ? "Illegal continue statement: no surrounding iteration statement" : "Illegal break statement");
+}
+fn functiondecl(start, async) {
+  // the current token follows the word function
+  var n = functionexpr(start, async, 1), f = n.na, top = inscope == infn.fscope;
+  declare(f.fname, D_FUNC);
+  if (top) { if (!find(infn.fvarset, f.fname)) { tput(infn.fvarset, f.fname, D_FUNC); push(infn.fvars, f.fname); } }
+  else if (!strict && !async && !f.fgen) {
+    f.fhasuse = 1; n.nb = inscope;
+    if (!infn.fnfuncs) infn.fnfuncs = list();
+    push(infn.fnfuncs, n);
+  }
+  push(inscope.sfuncs, n);
+  n.nk = N_FUNCDECL;
+  return n;
+}
+fn statement(decl) {
+  var n, e, l, c, start = tpos, o, k, sc, name;
+  deep();
+  if (tk == TK_P) {
+    if (tv == '{') return block();
+    if (tv == ';') { next(); return node(N_EMPTY, 0, 0, 0); }
+  }
+  if (tk == TK_ID && !tesc) {
+    k = tv;
+    if (k == "var") { next(); n = vardecls(D_VAR); semi(); return n; }
+    if (k == "let") if (decl) if (isletdecl()) { next(); n = vardecls(D_LET); semi(); return n; }
+    if (k == "const") { if (!decl) unexpected(); next(); n = vardecls(D_CONST); semi(); return n; }
+    if (k == "function") { if (!decl) unexpected(); next(); return functiondecl(start, 0); }
+    if (k == "async") if (peekch() == 'f') {
+      next();
+      if (isword("function") && !tnl) { if (!decl) unexpected(); next(); return functiondecl(start, 1); }
+      cur = start; next();
+    }
+    if (k == "class") { if (!decl) unexpected(); n = classexpr(1); return node(N_CLASSDECL, n, 0, 0); }
+    if (k == "if") {
+      next(); need('('); e = exprin(); need(')');
+      n = node(N_IF, e, 0, 0);
+      n.nb = ifbody();
+      if (eatword("else")) n.nc = ifbody();
+      return n;
+    }
+    if (k == "for") return forstmt();
+    if (k == "while") { next(); need('('); e = exprin(); need(')'); return node(N_WHILE, e, loopbody(), 0); }
+    if (k == "do") {
+      next(); l = loopbody(); needword("while"); need('('); e = exprin(); need(')'); eat(';');
+      return node(N_DO, l, e, 0);
+    }
+    if (k == "return") {
+      if (infn.fkind == FK_SCRIPT || infn.fkind == FK_EVAL || infn.fkind == FK_STATIC) synerr("Illegal return statement");
+      next(); n = node(N_RETURN, 0, 0, 0);
+      if (!isp(';') && !isp('}') && tk != TK_EOF && !tnl) n.na = exprin();
+      semi();
+      return n;
+    }
+    if (k == "break" || k == "continue") {
+      next(); name = 0;
+      if (tk == TK_ID && !tnl) { name = ident(); }
+      findlabel(name, k == "continue");
+      semi();
+      return node(k == "break" ? N_BREAK : N_CONTINUE, name, 0, 0);
+    }
+    if (k == "throw") { next(); if (tnl) synerr("Illegal newline after throw"); e = exprin(); semi(); n = node(N_THROW, e, 0, 0); n.npos = start * 2; return n; }
+    if (k == "try") {
+      next();
+      if (!isp('{')) unexpected();
+      n = node(N_TRY, block(), 0, 0);
+      if (eatword("catch")) {
+        n.ne = newscope();
+        if (eat('(')) {
+          if (tk == TK_ID) n.nb = bindpattern(D_SCATCH); else n.nb = bindpattern(D_CATCH);
+          need(')');
+        }
+        // the block shares its names with the parameter for error checking
+        if (!isp('{')) unexpected();
+        n.nc = catchblock(n.ne);
+        inscope = n.ne.sparent;
+      } else if (!isword("finally")) synerr("Missing catch or finally after try");
+      if (eatword("finally")) { if (!isp('{')) unexpected(); n.nd = block(); }
+      return n;
+    }
+    if (k == "switch") return switchstmt();
+    if (k == "with") {
+      if (strict) synerr("Strict mode code may not include a with statement");
+      next(); need('('); e = exprin(); need(')');
+      infn.fcapall = 1;
+      n = node(N_WITH, e, substatement(), 0);
+      if (isfuncbody(n.nb)) unexpected();
+      return n;
+    }
+    if (k == "debugger") { next(); semi(); return node(N_EMPTY, 0, 0, 0); }
+    if (k == "import") { c = peekch(); if (c < 0) c = 0 - c; if (c != '(' && c != '.') synerr("Cannot use import statement outside a module"); }
+    if (k == "export") unexpected();
+  }
+  if (tk == TK_ID) {
+    c = peekch();
+    if (c == ':' || c == 0 - ':') {
+      if (!(tv == "await" && infn.fasync)) {
+      name = ident(); next();
+      for (l = labels; l; l = l[2]) if (l[3] == name) synerr(concat("Label '", concat(name, "' has already been declared")));
+      o = labels;
+      labels = alloc(T_VEC, 6); labels[2] = o; labels[3] = name;
+      labels[4] = islooplabel();
+      if (isword("function")) {
+        if (strict) synerr("In strict mode code, functions can only be declared at top level or inside a block.");
+        start = tpos; next(); if (isp('*')) synerr("Generators can only be declared at the top level or inside a block"); n = functiondecl(start, 0);
+      } else n = substatement();
+      labels = o;
+      return node(N_LABEL, name, n, 0);
+      }
+    }
+  }
+  e = expression();
+  semi();
+  n = node(N_EXPR, e, 0, 0); n.npos = start * 2;
+  return n;
+}
+fn islooplabel() {
+  // does a loop follow, possibly after more labels?
+  var o = cur, s = tpos, r, c;
+  while (tk == TK_ID) {
+    if (isword("for") || isword("while") || isword("do")) { cur = s; next(); return 1; }
+    c = peekch();
+    if (c != ':' && c != 0 - ':') break;
+    next(); next();
+  }
+  cur = s; next();
+  return 0;
+}
+fn ifbody() {
+  // a lone function declaration behaves as if it were in a block (Annex B)
+  var n, l, s, start = tpos;
+  if (isword("function") && !strict) {
+    l = list(); n = node(N_BLOCK, l, 0, 0); n.nb = newscope();
+    next(); if (isp('*')) unexpected();
+    push(l, functiondecl(start, 0));
+    inscope = n.nb.sparent;
+    return n;
+  }
+  n = substatement();
+  if (isfuncbody(n)) unexpected();
+  return n;
+}
+fn catchblock(ps) {
+  var l = list(), n = node(N_BLOCK, l, 0, 0), i, s;
+  need('{');
+  s = newscope(); n.nb = s;
+  while (!isp('}')) push(l, statement(1));
+  for (i = 0; i < s.slex.llen; i += 2) if (find(ps.sset, at(s.slex, i))) if (find(ps.sset, at(s.slex, i))[1] != D_VAR) redecl(at(s.slex, i));
+  inscope = s.sparent;
+  next();
+  return n;
+}
+fn switchstmt() {
+  var n, e, l = list(), c, o, d = 0;
+  next(); need('('); e = exprin(); need(')'); need('{');
+  n = node(N_SWITCH, e, l, 0);
+  n.ne = newscope(); n.ne.sswitch = 1;
+  o = labels; labels = alloc(T_VEC, 6); labels[2] = o; labels[4] = 2;
+  while (!isp('}')) {
+    c = node(N_CASE, 0, list(), 0);
+    if (eatword("default")) { if (d) synerr("More than one default clause in switch statement"); d = 1; } else { needword("case"); c.na = exprin(); }
+    need(':');
+    while (!isp('}') && !isword("case") && !isword("default")) push(c.nb, statement(1));
+    push(l, c);
+  }
+  labels = o;
+  inscope = n.ne.sparent;
+  next();
+  return n;
+}
+fn forstmt() {
+  var n, i = 0, sc, aw = 0, k, t, e, of, l, start, d, islet;
+  next();
+  if (isword("await")) { if (!infn.fasync && !infn.fmodule) unexpected(); aw = 1; next(); }
+  need('(');
+  sc = newscope();
+  noin = 1;
+  start = tpos; islet = isword("let");
+  if (isp(';')) ;
+  else {
+    k = 0;
+    if (isword("var")) k = D_VAR; else if (isword("const")) k = D_CONST;
+    else if (islet) {
+      if (isletdecl()) k = D_LET;
+    }
+    if (k) {
+      if (k == D_VAR) { next(); }
+      else { next(); }
+      if (k == D_LET && isword("of")) { t = peekch(); if (t != ';' && t != ',' && t != '=' && t != 'o') unexpected(); }
+      i = vardecls(k);
+      l = i.nb;
+      if (isword("of") || isword("in")) {
+        if (l.llen != 1) synerr("Invalid left-hand side in for-loop");
+        d = at(l, 0);
+        if (d.nb) if (isword("of") || strict || k != D_VAR || d.na.nk != N_ID) synerr("for-in loop variable declaration may not have an initializer.");
+      }
+    } else {
+      e = isword("async") && peekch() != '(' && peekch() != '=';
+      t = covererr; covererr = 0;
+      if (e) { d = cur; next(); if (isword("of") && !aw) { next(); if (!isp(P_ARROW)) unexpected(); } cur = start; next(); }
+      i = assigncover();
+      if (isword("of") || isword("in")) {
+        if (isword("of") && islet) synerr("The left-hand side of a for-of loop may not be 'let'.");
+        if ((i.nk == N_ARRAY || i.nk == N_OBJECT) && !isparen(i)) { i = topattern(i, 0); covererr = 0; }
+        else simpletarget(i, "Invalid left-hand side in for-loop");
+      } else {
+        while (isp(',')) { next(); i = node(N_SEQ, i, assign(), 0); }
+        i = node(N_EXPR, i, 0, 0);
+      }
+      if (covererr) synerr("Invalid shorthand property initializer");
+      covererr = t;
+    }
+  }
+  noin = 0;
+  if (i && (isword("of") || (isword("in") && !aw))) {
+    of = tv == "of";
+    next();
+    e = of ? assign() : expression();
+    need(')');
+    n = node(N_FORIN, i, e, 0);
+    n.nd = of ? 1 + aw : 0; n.ne = sc;
+    n.nc = loopbody();
+  } else {
+    if (aw) unexpected();
+    need(';');
+    n = node(N_FOR, i, 0, 0);
+    if (!isp(';')) n.nb = expression();
+    need(';');
+    if (!isp(')')) n.nc = expression();
+    need(')');
+    n.ne = sc;
+    n.nd = loopbody();
+  }
+  inscope = sc.sparent;
+  return n;
+}
+// Parse a whole script. kind is FK_SCRIPT or FK_EVAL.
+fn parseprogram(s, kind, str) {
+  var f, l;
+  setsource(s);
+  strict = str; infn = 0; inscope = 0; privs = 0; covererr = 0; noin = 0; inclassinit = 0; labels = 0; inparams = 0; awaitpos = yieldpos = 0;
+  cur = 0; tend = 0; prevend = 0; tnl = 1; toct = 0;
+  f = newfn(kind); infn = f;
+  if (kind == FK_EVAL && evalctx) { inclassinit = evalctx.finit; }
+  f.fscope = newscope();
+  next();
+  prevend = 1;
+  l = directives(f);
+  f.fbody = l;
+  while (tk != TK_EOF) push(l, statement(1));
+  return f;
+}

@@ -24,3 +24,4 @@ Whitespace has no local variables, so every local has a fixed heap address. When
 current function, the locals that are still needed are first copied to a shadow stack (`__shadow` to `__sp`).
 If the program defines `fn gc`, temporaries are also moved to locals before any call that can reach it, so all
 live values can be found in `0..__vars_end` and on the shadow stack.
+- `break` inside a `switch` leaves the enclosing loop, not the switch.
