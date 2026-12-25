@@ -60,8 +60,9 @@ const T54 = 18014398509481984;
 // a new float; its two cells are written by the caller
 hot fn newfloat() {
   var p = freel[4];
-  if (!p) return alloc(T_FLOAT, 4);
-  freel[4] = p[2]; alloced += 4;
+  alloced += 4;
+  if (p) freel[4] = p[2];
+  else { p = bump; if (p + 4 > bumpend) { newchunk(4); p = bump; } bump = p + 4; p[1] = 8; }
   p[0] = p * 64 + T_FLOAT;
   return p;
 }

@@ -819,7 +819,7 @@ fn newfs(fd) {
   f.fsups = list(); f.fshand = list(); f.fslab = list(); f.fsfix = list();
   return f;
 }
-fields 2 { hfcode, hfnloc, hfhand, hfups, hfsite }     // hfsite: see b_callsite.bl
+fields 2 { hfcode, hfnloc, hfhand, hfups, hfsite, hfnp }     // hfsite: see b_callsite.bl
 fn fixhand(f, v) {
   var h = f.fshand, u = alloc(T_VEC, even(h.llen + 2)), i;
   for (i = 0; i < h.llen; i += 4) { u[i + 2] = v + 2 + at(h, i); u[i + 3] = v + 2 + at(h, i + 1); u[i + 4] = v + 2 + f.fslab.lvec[at(h, i + 2) + 2]; u[i + 5] = at(h, i + 3); }
@@ -834,7 +834,7 @@ fn finishfs(f) {
   k = alloc(T_VEC, 8);
   if (f.fssite) { x = f.fssite; u = alloc(T_VEC, even(x.llen + 3)); u[2] = x.llen; copychars(u + 3, x.lvec + 2, x.llen); k.hfsite = u; }
   u = 0; h = f.fshand; if (h.llen) u = fixhand(f, v);
-  k.hfcode = v; k.hfnloc = f.fsmax; k.hfhand = h.llen ? u : 0;
+  k.hfcode = v; k.hfnp = fd.fparams.llen; k.hfnloc = f.fsmax; k.hfhand = h.llen ? u : 0;
   x = f.fsups;
   u = alloc(T_VEC, even(x.llen / 2 + 2) + 2);
   for (i = 0; i < x.llen; i += 2) u[i / 2 + 2] = at(x, i + 1);

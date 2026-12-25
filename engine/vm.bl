@@ -122,21 +122,21 @@ fn callnative(base, n, nt) {
   sp = base;
   return r;
 }
+// flag: 1 = the frame was entered through run(), 2 = a constructor call, 4 = the caller may belong to another realm
 hot fn pushframe(base, n, nt, flag) {
-  var f = base[0], fd = f.d0, k = fd.fcode, t = base[1], i, e, np = fd.fparams.llen, p;
-  if (sp + k.hfnloc > H0 - 3000 || __sp > __shadow_end - 24000) rangeerr("Maximum call stack size exceeded");
-  p = sp;
-  p.ffp = fp; p.fpc = pc; p.ffunc = f;
-  if (fd.frealm != realm) setrealm(fd.frealm);
-  if (!fd.fstrict) { if (isint(t)) t = toobject(t); else if (ty(t) < T_OBJ) t = t == UNDEF || t == NULL ? globalobj : toobject(t); }
-  p.fthis = t; p.fnt = nt; p.fflag = flag; p.fbase = base; p.fargc = n; p.fgenr = 0; p.fups = f.d1;
-  p += LOC;
-  i = 0;
-  if (n < np) { for (; i < n; i++) p[i] = base[i + 2]; } else for (; i < np; i++) p[i] = base[i + 2];
-  e = k.hfnloc;
+  var f = base[0], fd = f.d0, k = fd.fcode, t = base[1], i, e = k.hfnloc, p = sp;
+  if (p + e > H0 - 3000) rangeerr("Maximum call stack size exceeded");
+  if (flag) if (__sp > __shadow_end - 24000) rangeerr("Maximum call stack size exceeded");
+  if (fd.frealm != realm) { setrealm(fd.frealm); if (flag < 4) flag += 4; }
+  p.ffp = fp; p.fpc = pc; p.ffunc = f; p.fnt = nt; p.fflag = flag; p.fbase = base; p.fargc = n; p.fgenr = 0; p.fups = f.d1;
+  if (t == UNDEF) { if (!fd.fstrict) t = globalobj; }
+  else if (!fd.fstrict) { if (isint(t)) t = toobject(t); else if (ty(t) < T_OBJ) t = t == NULL ? globalobj : toobject(t); }
+  p.fthis = t;
+  fp = p; p += LOC; i = k.hfnp;
+  if (n > i) n = i;
+  for (i = 0; i < n; i++) p[i] = base[i + 2];
   for (; i < e; i++) p[i] = UNDEF;
   sp = p + e;
-  fp = p - LOC;
   pc = k.hfcode + 2;
 }
 fn isctor(v) {
@@ -780,7 +780,7 @@ hot fn run() {
             p = pc[2]; a = 0;
             if (p) {
               if (p % 2 == 0) a = p.boxval;
-              else { p = p / 2; b = globalobj.props; if (p + 2 < b[1] / 2) if (b[p] == pc[1]) if (b[p + 2] < F_ACC) a = b[p + 1]; }
+              else { b = globalobj.props; if (p + 4 < b[1]) { b += p / 2; if (b[0] == pc[1]) if (b[2] < F_ACC) a = b[1]; } }
             }
             if (!a) a = getglobal(pc[1], pc + 2, pc[0] == OP_TYPEOFGLOB);
             sp[0] = a; sp++; pc += 3;
@@ -788,7 +788,7 @@ hot fn run() {
             p = pc[2]; a = 0;
             if (p) {
               if (p % 2 == 0) a = p.boxval;
-              else { p = p / 2; b = globalobj.props; if (p + 2 < b[1] / 2) if (b[p] == pc[1]) if (b[p + 2] < F_ACC) a = b[p + 1]; }
+              else { b = globalobj.props; if (p + 4 < b[1]) { b += p / 2; if (b[0] == pc[1]) if (b[2] < F_ACC) a = b[1]; } }
             }
             if (!a) a = getglobal(pc[1], pc + 2, 0);
             sp[0] = a; sp[1] = UNDEF; sp += 2; pc += 3;
@@ -989,7 +989,7 @@ hot fn run() {
             }
           case OP_TAILCALL:
             n = pc[1]; p = sp - n - 2; f = p[0]; t = fp.fflag;
-            if (ty0(f) == T_FUNC && t < 2) if (f.d0.fkind != FK_CTOR && f.d0.fkind != FK_DERIVED) {
+            if (ty0(f) == T_FUNC && t % 4 < 2) if (f.d0.fkind != FK_CTOR && f.d0.fkind != FK_DERIVED) {
               if (alloced > gclimit) gc();
               a = fp.fbase; pc = fp.fpc; fp = fp.ffp;
               for (b = 0; b < n + 2; b++) a[b] = p[b];
@@ -1043,16 +1043,17 @@ hot fn run() {
             } else pc += 4;
           hot case OP_RET:
             r = sp[-1]; t = fp.fflag;
-            if (t > 1) if (!isobj(r)) r = fp.fthis;
-            sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
-            if (t % 2) return r;
-            if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
+            if (t) {
+              if (t % 4 > 1) if (!isobj(r)) r = fp.fthis;
+              sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+              if (t % 2) return r;
+              if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
+            } else { sp = fp.fbase; pc = fp.fpc; fp = fp.ffp; }
             sp[0] = r; sp++; pc += 2;
           hot case OP_RETU:
-            r = UNDEF; t = fp.fflag; if (t > 1) r = fp.fthis;
+            r = UNDEF; t = fp.fflag; if (t % 4 > 1) r = fp.fthis;
             sp = fp.fbase; pc = fp.fpc; fp = fp.ffp;
-            if (t % 2) return r;
-            if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm);
+            if (t) { if (t % 2) return r; if (fp.ffunc.d0.frealm != realm) setrealm(fp.ffunc.d0.frealm); }
             sp[0] = r; sp++; pc += 2;
           case OP_RETDERIVED: a = sp[-1]; if (isobj(a)) pc = pc[2]; else {
             // errors about the result belong to the realm of the caller

@@ -51,6 +51,7 @@ fn newchunk(n) {
   top += n > 65536 ? n : 65536;
   bumpend = top;
 }
+// a zeroed block of n cells; n is even
 hot fn alloc(t, n) {
   var p, i;
   alloced += n;
@@ -59,14 +60,14 @@ hot fn alloc(t, n) {
     if (p) {
       freel[n] = p[2];
       p[0] = p * 64 + t;
-      for (i = p + 2; i < p + n; i++) i[0] = 0;
+      n += p; for (i = p + 2; i < n; i += 2) { i[0] = 0; i[1] = 0; }
       return p;
     }
   }
   if (bump + n > bumpend) newchunk(n);
   p = bump; bump += n;
   p[0] = p * 64 + t; p[1] = n * 2;
-  for (i = p + 2; i < bump; i++) i[0] = 0;
+  n = bump; for (i = p + 2; i < n; i += 2) { i[0] = 0; i[1] = 0; }
   return p;
 }
 macro leaf(t) = t == T_FLOAT || t == T_STR || t == T_RAW || t == T_BIGINT || t == T_FREE;

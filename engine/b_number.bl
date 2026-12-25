@@ -263,7 +263,6 @@ fn bigpi(bits) {
   return (16 * a - 4 * b) / p2(20);
 }
 fn atanr2(k, g) { var t = p2(g) / k, s = t, i = 3, sg = -1; while (t) { t = t / (k * k); s += sg * (t / i); sg = 0 - sg; i += 2; } return s; }
-fn tiny(v) { return !isint(v) && v.fe < -82; }
 fn m_sqrt(this, n, a) { return numsqrt(tonumber(a[0])); }
 fn numpow(a, b) {
   var s = 0, r, k;
