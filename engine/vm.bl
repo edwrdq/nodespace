@@ -74,16 +74,20 @@ fn needsnew(f) {
   if (realm != o) setrealm(o);
   throw e;
 }
-fn invoke(n) {
+hot fn invoke(n) {
+  // call the function that lies below its receiver and n arguments
+  var f = sp - n - 2, i;
+  if (ty0(f[0]) != T_FUNC) return invokeother(n);
+  i = f[0].d0.fkind;
+  if (i == FK_CTOR || i == FK_DERIVED) needsnew(f[0]);
+  i = realm;
+  pushframe(f, n, UNDEF, 1);
+  n = run();
+  if (realm != i) setrealm(i);
+  return n;
+}
+fn invokeother(n) {
   var base = sp - n - 2, f = base[0], i, l, t = ty0(f), r, h;
-  if (t == T_FUNC) {
-    if (f.d0.fkind == FK_CTOR || f.d0.fkind == FK_DERIVED) needsnew(f);
-    i = realm;
-    pushframe(base, n, UNDEF, 1);
-    t = run();
-    if (realm != i) setrealm(i);
-    return t;
-  }
   if (t == T_NATIVE) return callnative(base, n, UNDEF);
   if (t == T_BOUND) {
     l = f.d2;
@@ -418,7 +422,12 @@ fn propget(o, k, hintp) {
 fn tdz(name) { referr(name == "this" ? "Must call super constructor in derived class before accessing 'this' or returning from derived constructor" : concat("Cannot access '", concat(name ? name : "variable", "' before initialization"))); }
 fn getglobal(name, cache, quiet) {
   var p = find(glex, name);
-  if (p) { p = p[1]; cache[0] = p; if (!p.boxval) tdz(name); return p.boxval; }
+  if (p) {
+    p = p[1]; if (!p.boxval) tdz(name);
+    if (p.boxkind == D_CONST) { cache[0] = p.boxval; cache[-2] = cache[-2] == OP_GETGLOBU ? OP_GCONSTU : OP_GCONST; }      // it never changes
+    else cache[0] = p;
+    return p.boxval;
+  }
   p = find(globalobj, name);
   if (p) if (p[2] < F_ACC) { cache[0] = (p - globalobj.props) * 2 + 1; return p[1]; }
   if (!p) if (!hasprop(globalobj, name)) { if (quiet) return UNDEF; referr(concat(name, " is not defined")); }
@@ -784,6 +793,8 @@ hot fn run() {
             }
             if (!a) a = getglobal(pc[1], pc + 2, pc[0] == OP_TYPEOFGLOB);
             sp[0] = a; sp++; pc += 3;
+          hot case OP_GCONST: sp[0] = pc[2]; sp++; pc += 3;
+          hot case OP_GCONSTU: sp[0] = pc[2]; sp[1] = UNDEF; sp += 2; pc += 3;
           hot case OP_GETGLOBU:
             p = pc[2]; a = 0;
             if (p) {
@@ -830,9 +841,9 @@ hot fn run() {
             if (!c) { if (a == 0) tdz(pc[2]); c = getelem(a, pc[3]); }
             sp[0] = c; sp++; pc += 4;
           hot case OP_GETELEM:
-            a = sp[-2]; k = sp[-1]; c = 0;
-            if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2) c = p[k + 2]; } }
-            if (!c) c = getelem(a, sp[-1]);
+            a = sp[-2]; k = sp[-1];
+            if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) if (k + 3 < p[1]) { c = p[k / 2 + 2]; if (c) { sp--; sp[-1] = c; pc++; continue; } } }
+            c = getelem(a, k);
             sp--; sp[-1] = c; pc++;
           hot case OP_PUTPROP, OP_PUTPROPP:
             a = sp[-2]; k = pc[3]; b = sp[-1];
@@ -843,15 +854,13 @@ hot fn run() {
             }
             if (pc[0] == OP_PUTPROPP) sp -= 2; else { sp--; sp[-1] = b; } pc += 4;
           hot case OP_PUTELEM, OP_PUTELEMP:
-            a = sp[-3]; k = sp[-2]; b = sp[-1]; c = 0;
-            if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) {
-              k = k / 2;
-              if (k < p[1] / 2 - 2) {
-                if (k < a.d1) { if (p[k + 2]) { p[k + 2] = b; c = 1; } }
-                else if (k == a.d1 && !protoindexed && a.proto == ArrayProto && !a.oflags && !a.d2) { p[k + 2] = b; a.d1 = k + 1; c = 1; }
-              }
+            a = sp[-3]; k = sp[-2]; b = sp[-1]; c = 1;
+            if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) if (k + 3 < p[1]) {
+              p += k / 2 + 2;
+              if (k < a.d1 * 2) { if (p[0]) { p[0] = b; c = 0; } }
+              else if (k == a.d1 * 2 + 1 && !protoindexed && a.proto == ArrayProto && !a.oflags && !a.d2) { p[0] = b; a.d1 = k / 2 + 1; c = 0; }
             } }
-            if (!c) setelem(a, sp[-2], b, pc[1]);
+            if (c) setelem(a, k, b, pc[1]);
             if (pc[0] == OP_PUTELEMP) sp -= 3; else { sp -= 2; sp[-1] = b; } pc += 2;
           hot case OP_GETMETHOD: a = sp[-1]; sp[-1] = propget(a, pc[1], pc + 2); sp[0] = a; sp++; pc += 3;
           case OP_GETMELEM: a = sp[-2]; sp[-2] = getelem(a, sp[-1]); sp[-1] = a; pc++;

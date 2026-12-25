@@ -38,6 +38,8 @@ fn unexpected() {
 fn setsource(s) {
   s = flat(s);
   srclen = s.slen;
+  src = s + 4 + srclen;
+  if (s[1] >= (srclen + 8) * 2) if (!src[0]) if (!src[1]) if (!src[2]) if (!src[3]) { srcstr = s; src = s + 4; return 0; }
   srcstr = newstr(srclen + 4); srcstr.slen = srclen;
   copychars(srcstr + 4, s + 4, srclen);
   src = srcstr + 4;

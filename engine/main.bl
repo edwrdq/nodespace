@@ -15,13 +15,36 @@ fn defget(o, k, id) { var n = isint(k) || ty(k) == T_STR ? k : concat("[", conca
 fn defconst(o, k, v) { addprop(o, k, v, 0); }
 fn prim(t) { return alloc(t, 4); }
 
-fn readutf8() {
-  // one code point, or -1 at the end
-  var c = readc(), n, v;
-  if (c < 128) return c == 0 ? -1 : c;
-  if (c >= 240) { n = 3; v = c % 8; } else if (c >= 224) { n = 2; v = c % 16; } else if (c >= 192) { n = 1; v = c % 32; } else return 0xFFFD;
-  while (n) { c = readc(); v = v * 64 + c % 64; n -= 1; }
-  return v;
+var lastread;                 // the character that ended the text
+fn readtext(line) {
+  // Read up to the end of the input, to a separator, or to the end of a line, straight into a new string at the end of the heap.
+  // Four zeros follow the text: setsource need not copy it.
+  var p, q, c, n, v;
+  if (bump > hiwater) hiwater = bump;
+  for (; hiwater < top; hiwater++) hiwater[0] = 0;
+  p = top; q = p + 4;
+  while (1) {
+    c = readc();
+    if (c < 11) {
+      if (c <= 0) { c = -1; break; }
+      if (c == 10) { if (line) break; } else if (c <= 6) if (q == p + 4 || q[-1] == 10) break;
+    } else if (c >= 128) {
+      n = 0; v = 0xFFFD;
+      if (c >= 240) { n = 3; v = c % 8; } else if (c >= 224) { n = 2; v = c % 16; } else if (c >= 192) { n = 1; v = c % 32; }
+      for (; n; n -= 1) { c = readc(); v = v * 64 + c % 64; }
+      if (v >= 65536) { v -= 65536; q[0] = 0xD800 + v / 1024; q++; v = 0xDC00 + v % 1024; }
+      c = v;
+    }
+    q[0] = c; q++;
+  }
+  lastread = c;
+  n = q - p - 4;
+  if (n) if (!line) if (c > 0) n -= 1;     // the line end before a separator is not part of the text
+  v = even(n + 8);
+  p[0] = p * 64 + T_STR; p[1] = v * 2; p[2] = n; p[3] = 0;
+  top = p + v; for (q = p + 4 + n; q < top; q++) q[0] = 0;
+  hiwater = top; alloced += v;
+  return p;
 }
 fn runscript(s) { return runscript_(s, 0); }
 fn runscript_(s, keep) {
@@ -71,7 +94,7 @@ fn main() {
   // 1 script, 2 module source, 3 main module, 4 binary module source in hexadecimal, 5 script as hexadecimal
   // UTF-16 code units (for sources with a NUL character), 6 settings of the host: "cannot block" makes Atomics.wait
   // throw in the main program, as in a browser window. 2, 3 and 4 have a name line.
-  var c = 1, b, ok = 1, bol, kind, name;
+  var b, ok = 1, kind, name;
   sp = __heap; fp = 0; pc = 0;
   initnum();
   realm = newrealm();
@@ -80,18 +103,11 @@ fn main() {
   initagents();
   initrealm();
   msrcs = list(); mods = list();
-  while (c > 0) {
-    kind = c; bol = 1; name = 0;
-    b = list();
-    while (1) {
-      c = readutf8();
-      if (c < 0 || (c >= 1 && c <= 6 && bol)) break;
-      bol = c == 10;
-      if (bol && kind > 1 && kind < 5 && !name) { name = bufstr(b); b = list(); continue; }
-      pushcp(b, c);
-    }
-    if (c > 0 && b.llen) b.llen -= 1;     // the line end before a separator is not part of the text
-    b = bufstr(b);
+  lastread = 1;
+  while (lastread > 0) {
+    kind = lastread; name = 0;
+    if (kind > 1 && kind < 5) name = readtext(1);
+    b = readtext(0);
     if (kind == 1) ok = topscript(b);
     else if (kind == 5) ok = topscript(unhex(b));
     else if (kind == 6) { if (streq(b, "cannot block")) mainblock = 0; else { puts("unknown setting\n"); return 0; } }
