@@ -202,6 +202,25 @@ static void magDivMod(const u64 *a, u32 an, const u64 *b, u32 bn, u64 *q, u64 *r
 static cell cellDivMod(cell x, cell y, bool wantMod, bool floorMode) {
   Mag a(x), b(y);
   cell q, r;
+  if (b.n && !(floorMode && a.neg != b.neg) && !(b.d[b.n - 1] & (b.d[b.n - 1] - 1))) {
+    // by a power of two: a shift
+    u32 i = 0, w = b.n - 1;
+    while (i < w && !b.d[i]) i++;
+    if (i == w) {
+      int s = __builtin_ctzll(b.d[w]);
+      if (wantMod) {
+        if (a.n <= w) return x;
+        Big *rb = bigAlloc(b.n);
+        for (i = 0; i < w; i++) rb->d[i] = a.d[i];
+        rb->d[w] = a.d[w] & (b.d[w] - 1);
+        return bigFinish(rb, a.neg);
+      }
+      if (a.n <= w) return 0;
+      Big *qb = bigAlloc(a.n - w);
+      for (i = w; i < a.n; i++) qb->d[i - w] = a.d[i] >> s | (s && i + 1 < a.n ? a.d[i + 1] << (64 - s) : 0);
+      return bigFinish(qb, a.neg != b.neg);
+    }
+  }
   if (magCmp(a.d, a.n, b.d, b.n) < 0) {
     q = 0;
     r = x;

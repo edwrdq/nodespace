@@ -3,7 +3,7 @@
 var seed = SEED;
 function rnd(n) { seed = (seed * 48271) % 2147483647; return seed % n; }
 function pick(a) { return a[rnd(a.length)]; }
-var LOCALES = 'en en-US en-GB en-IN en-CA de de-CH de-AT fr fr-CA fr-CH es es-MX it it-CH pt pt-PT nl sv pl ru tr sl ja ko zh zh-TW zh-Hant-HK ar ar-EG fa hi he th'.split(' ');
+var LOCALES = 'en en-US en-GB en-IN en-CA de de-CH de-AT fr fr-CA fr-CH es es-MX it it-CH pt pt-PT nl sv pl ru tr sl ja ko zh zh-TW zh-Hant-HK ar ar-EG fa hi he th gv'.split(' ');
 var CURRENCIES = ['USD', 'EUR', 'JPY', 'CHF', 'GBP', 'KRW', 'INR', 'XTS'];
 var UNITS = ['meter', 'kilometer', 'liter', 'byte', 'percent', 'day', 'celsius', 'kilometer-per-hour', 'meter-per-second', 'byte-per-second', 'liter-per-day', 'mile-per-gallon'];
 var MODES = ['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', 'halfTrunc', 'halfEven'];
@@ -37,7 +37,8 @@ for (var i = 0; i < COUNT; i++) {
   if (t < 4) console.log(head + show(function () { return new Intl.NumberFormat(l, o).format(v); }));
   else if (t == 4) console.log(head + show(function () { return new Intl.NumberFormat(l, o).formatToParts(v).map(function (p) { return p.type + ':' + p.value; }); }));
   else if (t == 5 && [v, w].some(function (x) { return x == VALUES[30]; })) continue;     // node calls different numbers of 20 digits equal
-  else if (t == 5) console.log(head + String(w) + ' ' + show(function () { return new Intl.NumberFormat(l, o).formatRange(v, w); }));
+  // node writes the range of a zero and a rounded negative number as two equal ends, and default digits instead of latn
+  else if (t == 5) { if (o.signDisplay && o.signDisplay != 'always') delete o.signDisplay; if (o.numberingSystem == 'latn') delete o.numberingSystem; console.log(head + String(w) + ' ' + show(function () { return new Intl.NumberFormat(l, o).formatRange(v, w); })); }
   else if (t == 6) console.log(head + show(function () { var r = new Intl.NumberFormat(l, o).resolvedOptions(); r.roundingPriority = r.currencySign = '-'; return r; }));
   else { var type = pick(['cardinal', 'ordinal']); console.log(head + type + ' ' + show(function () { return new Intl.PluralRules(l, { type: type }).select(Number(v)) + ' ' + new Intl.PluralRules(l, { type: type }).resolvedOptions().pluralCategories; })); }
 }

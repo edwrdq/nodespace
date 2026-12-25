@@ -177,15 +177,113 @@ fn fxlog(m, e) {
   for (i = 3; t; i += 2) { t = sgndiv(t * y2, p2(FX)); s += sgndiv(t, i); }
   return s * 2 + e * fxln2();
 }
+// ---- a quicker first stage: small integers with 68 fraction bits, tables filled on first use ----
+// Results are summed with 84 fraction bits. When the error could change the rounding the
+// answer is 0 and the caller goes on with 128 bits.
+const T30 = 1073741824;
+const QERR = 4194304;                           // 2^22 of 84 bits: 64 units of the 68 bits
+var LN84, PI84;
+array LNT[258];
+array EXPT[96];
+array EXPS[96];
+array SINT[404];
+array SINS[404];
+fn ln84() { if (!LN84) LN84 = fxln2() / P2[44]; return LN84; }
+// a * b / 2^68 and a * b / 2^60, at most 3 too small
+hot fn mul68(a, b) { var c = a / T30, d = b / T30; return (c * d + (c * (b % T30) + a % T30 * d) / T30) / 256; }
+hot fn mul60(a, b) { var c = a / T30, d = b / T30; return c * d + (c * (b % T30) + a % T30 * d) / T30; }
+// r * 2^e rounded, if everything within err of r rounds to one number
+hot fn surely(r, err, e) {
+  var s = 0, k, d, q;
+  if (r < 0) { s = 1; r = 0 - r; }
+  k = bitlen(r) - 53;
+  if (k < 8) return 0;
+  d = p2(k); q = r / d; r = r - q * d; d = d / 2;
+  if (r > d + err) q++; else if (r >= d - err) return 0;
+  return packf(q, e + k, s);
+}
+// ln(m * 2^e) for 0 < m < 2^53
+hot fn qlog(m, e) {
+  var k = 53 - bitlen(m), r, z, t, s, o, neg;
+  m = m * P2[k]; e += 53 - k;
+  k = m / 17592186044416;                       // the first 9 bits, 256 to 511
+  r = (524288 / (2 * k + 1) + 1) / 2;           // m * r / 2^61 is close to 1
+  z = m * r - 2305843009213693952;              // exactly: ln = ln(1 + z) - ln(r / 256)
+  neg = z < 0; if (neg) z = 0 - z;
+  z = z * 128; o = z;
+  t = mul68(z, z); s = t / 2;
+  t = mul68(t, z); o += t / 3;
+  t = mul68(t, z); s += t / 4;
+  t = mul68(t, z); o += t / 5;
+  t = mul68(t, z); s += t / 6;
+  t = mul68(t, z); o += t / 7;
+  t = mul68(t, z); s += t / 8;
+  s = neg ? 0 - o - s : o - s;
+  r -= 256;
+  if (!LNT[r]) LNT[r] = r ? fxlog(r + 256, -8) / P2[44] : 0;
+  return s * 65536 + e * ln84() - LNT[r];
+}
+// e^(r / 2^84) for |r| within err: the number, or 0
+hot fn qexp(r, err) {
+  var k, j, z, t, s, l = ln84();
+  if (r >= 0) { k = r / l; r = r - k * l; } else { r = 0 - r; k = r / l + 1; r = k * l - r; k = 0 - k; }
+  if (k < -1020 || k > 1022) return 0;
+  r = r / 65536; j = r / 2305843009213693952; z = r - j * 2305843009213693952;      // steps of 1/128
+  if (!EXPT[j]) { t = fxexp(j * p2(121)) * p2(expk); EXPT[j] = t / P2[44]; EXPS[j] = t / p2(68); }
+  t = mul68(z, z); s = z + t / 2;
+  t = mul68(t, z); s += t / 6;
+  t = mul68(t, z); s += t / 24;
+  t = mul68(t, z); s += t / 120;
+  t = mul68(t, z); s += t / 720;
+  t = mul68(t, z); s += t / 5040;
+  return surely(EXPT[j] + mul60(EXPS[j], s) * 65536, err * 3 + 2 * QERR, k - 84);
+}
+// sine of v plus q right angles for small v: the number, or 0
+hot fn qsin(v, q) {
+  var m, e, neg = 0, r, j, z, t, s, c;
+  if (isint(v)) { m = intval(v); e = 0; } else { m = v.fm; e = v.fe; }
+  if (m < 0) { neg = 1; m = 0 - m; }
+  if (m < T52) { r = 53 - bitlen(m); m = m * P2[r]; e -= r; }
+  if (e > -33) return 0;                        // up to 2^20
+  if (!PI84) PI84 = fxpi() / P2[45];
+  r = e >= -84 ? m * p2(e + 84) : m / p2(0 - e - 84);
+  if (r >= PI84) { t = r / PI84; r = r - t * PI84; } else t = 0;
+  if (neg) t = 0 - t;
+  q = (t + q) % 4; if (q < 0) q += 4;
+  r = r / 65536;
+  j = (r + 1152921504606846976) / 2305843009213693952; z = r - j * 2305843009213693952;
+  c = z < 0; if (c) z = 0 - z;
+  if (!SINT[j]) { t = j * p2(121); s = fxsin(t); t = fxcos(t); SINT[j] = s / P2[44] + 1; SINS[j] = s / p2(68); SINT[j + 202] = t / P2[44]; SINS[j + 202] = t / p2(68); }
+  t = mul68(z, z); m = t / 2;                   // 1 - cos z
+  t = mul68(t, z); s = z - t / 6;               // sin z
+  t = mul68(t, z); m -= t / 24;
+  t = mul68(t, z); s += t / 120;
+  t = mul68(t, z); m += t / 720;
+  t = mul68(t, z); s -= t / 5040;
+  if (c) s = 0 - s;
+  if (q % 2) {
+    // cos(j + z) = cos j cos z - sin j sin z
+    t = mul60(SINS[j], s < 0 ? 0 - s : s); if (s < 0) t = 0 - t;
+    r = SINT[j + 202] - (mul60(SINS[j + 202], m) + t) * 65536;
+  } else {
+    t = mul60(SINS[j + 202], s < 0 ? 0 - s : s); if (s < 0) t = 0 - t;
+    r = SINT[j] + (t - mul60(SINS[j], m)) * 65536;
+    if (neg) r = 0 - r;
+  }
+  if (q >= 2) r = 0 - r;
+  return surely(r, 2 * QERR, -84);
+}
+fn qlogv(v) { return isint(v) ? qlog(intval(v), 0) : qlog(v.fm, v.fe); }
 fn fxlogv(v) { return isint(v) ? fxlog(intval(v), 0) : fxlog(v.fm, v.fe); }
 fn m_exp(this, n, a) {
-  var v = tonumber(a[0]), r;
+  var v = tonumber(a[0]), r, q;
   if (isspec(v)) return v == NINF ? 1 : v == NZERO ? 3 : v;
   if (v == 1) return 3;
   r = tofx(v);
   if (r > 710 * p2(FX)) return INF;
   if (r < -746 * p2(FX)) return 1;
   if (iabs(r) < p2(FX - 60)) return numadd(3, v);
+  q = qexp(r / P2[44], 2); if (q) return q;
   r = fxexp(r);
   return mkfloat(r, expk - FX);
 }
@@ -201,7 +299,15 @@ fn m_expm1(this, n, a) {
   if (expk >= 0) return mkfloat(r * p2(expk) - p2(FX), 0 - FX);
   return mkfloat(r - p2(FX - expk), expk - FX);
 }
-fn logof(v) { return mkfloat(fxlogv(v), 0 - FX); }
+// ln(1 + d / 2^k) for |d / 2^k| < 2^-20, with enough bits for results close to 0
+fn lognear(d, k) {
+  var x = d * p2(400 - k), t = x, s = x, i;
+  for (i = 2; t; i++) { t = 0 - sgndiv(t * d, p2(k)); s += sgndiv(t, i); }
+  return mkfloat(s, -400);
+}
+fn logof(v) { var r;
+  if (!isint(v)) if (v.fe >= -54 && v.fe < -20) { r = v.fm - p2(0 - v.fe); if (iabs(r) < p2(-20 - v.fe)) return lognear(r, 0 - v.fe); }
+  r = surely(qlogv(v), QERR, -84); if (r) return r; return mkfloat(fxlogv(v), 0 - FX); }
 fn m_log(this, n, a) { var v = tonumber(a[0]); if (v == 1 || v == NZERO) return NINF; if (v == NAN || v == INF) return v; if (isneg(v)) return NAN; return logof(v); }
 fn m_log1p(this, n, a) {
   var v = tonumber(a[0]), e;
@@ -210,6 +316,7 @@ fn m_log1p(this, n, a) {
   if (numcmp(v, -1) < 0) return NAN;
   if (isint(v)) return mkfloat(fxlog(intval(v) + 1, 0), 0 - FX);
   if (v.fe < -110) return v;
+  if (v.fe < -72) return lognear(v.fm, 0 - v.fe);
   if (v.fe >= 0) return logof(v);
   return mkfloat(fxlog(p2(0 - v.fe) + v.fm, v.fe), 0 - FX);
 }
@@ -255,8 +362,8 @@ fn fxsin(r) { var s = r, t = r, i, r2 = r * r / p2(FX); for (i = 2; t; i += 2) {
 fn fxcos(r) { var s = p2(FX), t = s, i, r2 = r * r / p2(FX); for (i = 1; t; i += 2) { t = 0 - sgndiv(sgndiv(t * r2, p2(FX)), i * (i + 1)); s += t; } return s; }
 fn tiny(v) { return !isint(v) && v.fe < -82; }
 fn sinq(r, q) { switch (q) { case 0: return fxsin(r); case 1: return fxcos(r); case 2: return 0 - fxsin(r); default: return 0 - fxcos(r); } }
-fn m_sin(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? v : NAN; if (v == 1 || tiny(v)) return v; r = reduce(v); return mkfloat(sinq(r, trigq), 0 - FX); }
-fn m_cos(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? 3 : NAN; if (v == 1) return 3; r = reduce(v); return mkfloat(sinq(r, (trigq + 1) % 4), 0 - FX); }
+fn m_sin(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? v : NAN; if (v == 1 || tiny(v)) return v; r = qsin(v, 0); if (r) return r; r = reduce(v); return mkfloat(sinq(r, trigq), 0 - FX); }
+fn m_cos(this, n, a) { var v = tonumber(a[0]), r; if (isspec(v)) return v == NZERO ? 3 : NAN; if (v == 1) return 3; r = qsin(v, 1); if (r) return r; r = reduce(v); return mkfloat(sinq(r, (trigq + 1) % 4), 0 - FX); }
 fn m_tan(this, n, a) {
   var v = tonumber(a[0]), r, s, c;
   if (isspec(v)) return v == NZERO ? v : NAN;
@@ -388,6 +495,13 @@ fn numpow(a, b) {
     }
   }
   // e^(b ln a)
+  unpack(b);
+  if (ue <= 0) if (ue >= -1000) if (iabs(um) < p2(10 - ue)) {
+    r = qlogv(a) * um;
+    k = 0 - ue;
+    r = r < 0 ? 0 - (0 - r) / p2(k) : r / p2(k);
+    if (iabs(r) < 700 * p2(84)) { r = qexp(r, QERR * (iabs(um) / p2(k) + 2)); if (r) return s ? numneg(r) : r; }
+  }
   r = isint(b) ? intval(b) * fxlogv(a) : b.fe >= 0 ? b.fm * p2(b.fe) * fxlogv(a) : sgndiv(b.fm * fxlogv(a), p2(0 - b.fe));
   if (r > 710 * p2(FX)) return s ? NINF : INF;
   if (r < -746 * p2(FX)) return s ? NZERO : 1;

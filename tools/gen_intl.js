@@ -1,7 +1,7 @@
 // Writes engine/intldata.bl: the texts Intl's services need, one compressed chunk per language.
 // Every value is read off node's own Intl by formatting samples and noting where each part lands.
 const fs = require('fs');
-const LANGS = 'en de fr es it pt nl sv pl ru tr sl ja ko zh ar fa hi he th sr'.split(' ');
+const LANGS = 'en de fr es it pt nl sv pl ru tr sl ja ko zh ar fa hi he th sr gv'.split(' ');
 const locs = {}; // language -> supported locales, the bare language first
 const regions = []; for (let i = 0; i < 676; i++) regions.push(String.fromCharCode(65 + i / 26, 65 + i % 26));
 for (const l of LANGS) { locs[l] = []; for (const s of ['', '-Hans', '-Hant', '-Latn', '-Arab']) for (const r of ['', ...regions, '419', '150', '001']) { const t = l + s + (r && '-' + r); if (new Intl.NumberFormat(t).resolvedOptions().locale === t) locs[l].push(t); } }
@@ -20,8 +20,10 @@ function symbols(t) {
   const cur = s => nf(t, { style: 'currency', currency: 'EUR', currencySign: s }).formatToParts(1234567), size = p => { const w = p.filter(x => x.type === 'integer').map(x => [...x.value].length); return w[w.length - 2]; };
   const rng = nf(t).formatRangeToParts(1, 5).filter(x => x.source === 'shared').map(x => x.value).join('');
   return [part(a, 'decimal'), part(a, 'group'), part(a, 'minusSign'), part(nf(t, { signDisplay: 'always' }).formatToParts(1), 'plusSign'), part(nf(t, { style: 'percent' }).formatToParts(1), 'percentSign'),
-    part(nf(t).formatToParts(NaN), 'nan'), part(nf(t).formatToParts(Infinity), 'infinity'), part(sci, 'exponentSeparator'), sci.map((x, i) => x.type === 'exponentMinusSign' ? (sci[i - 1].type === 'literal' ? sci[i - 1].value : '') + x.value : '').join(''), part(nf(t).formatRangeToParts(1.0001, 1.0002), 'approximatelySign'), rng, big[big.length - 2] + '' + min, part(cur('standard'), 'decimal'), part(cur('standard'), 'group'), size(cur('standard')) + '' + size(cur('accounting'))].join('|');
+    part(nf(t).formatToParts(NaN), 'nan'), part(nf(t).formatToParts(Infinity), 'infinity'), part(sci, 'exponentSeparator'), sci.map((x, i) => x.type === 'exponentMinusSign' ? (sci[i - 1].type === 'literal' ? sci[i - 1].value : '') + x.value + (sci[i + 1].type === 'literal' ? sci[i + 1].value : '') : '').join(''), part(nf(t).formatRangeToParts(1.0001, 1.0002), 'approximatelySign'), rng, big[big.length - 2] + '' + min, part(cur('standard'), 'decimal'), part(cur('standard'), 'group'), size(cur('standard')) + '' + size(cur('accounting'))].join('|');
 }
+// the direction marks around minus, plus and percent signs, which belong to the signs of the numbering system
+const marks = t => [[-5, {}, 'minusSign'], [5, { signDisplay: 'always' }, 'plusSign'], [5, { style: 'percent' }, 'percentSign']].map(([n, o, k]) => { const p = nf(t, o).formatToParts(n), i = p.findIndex(x => x.type === k), m = x => x && x.type === 'literal' && /^[\u061c\u200e]+$/.test(x.value) ? x.value : ''; return [k === 'percentSign' ? '' : m(p[i - 1]), m(p[i + 1])]; });
 const signs = (t, o) => [nf(t, o).formatToParts(5), nf(t, o).formatToParts(-5), nf(t, { ...o, signDisplay: 'always' }).formatToParts(5)].map(pat).join('|');
 const patterns = t => [signs(t), signs(t, { style: 'percent' }), ...['narrowSymbol', 'code', 'name'].map(d => signs(t, { style: 'currency', currency: 'KRW', currencyDisplay: d })), ...['narrowSymbol', 'code'].map(d => signs(t, { style: 'currency', currency: 'KRW', currencyDisplay: d, currencySign: 'accounting' }))].join('|');
 const CAT = ['zero', 'one', 'two', 'few', 'many', 'other'], cats = t => new Intl.PluralRules(t).resolvedOptions().pluralCategories;
@@ -29,18 +31,18 @@ const CAT = ['zero', 'one', 'two', 'few', 'many', 'other'], cats = t => new Intl
 const plural = (t, f, samples) => { const by = {}; for (const n of samples) { const r = f(n); if (r) by[r[0]] ??= r[1]; } const other = by.other ?? Object.values(by)[0]; let s = ''; for (const c of CAT.slice(0, 5)) if (by[c] !== undefined && by[c] !== other) s += 'zotfm'[CAT.indexOf(c)] + by[c] + '\u0004'; return s + other; };
 const NUMS = [0, 1, 2, 3, 5, 11, 21, 100, 1.5, 0.5, 1000000];
 // one entry per magnitude: how many digits stay, then the text for each plural category of what is written
-const MANT = [, [1, 2, 3, 5, 1.5, 9], [21, 22, 23, 25, 11, 12, 21.5], [101, 102, 103, 105, 111, 121, 200]];
+const MANT = [, [1, 2, 3, 5, 1.5, 9], [21, 22, 23, 25, 11, 12, 21.5], [101, 102, 103, 105, 111, 121, 200, 101.5]];
 function compact(t, d, o) {
   const f = nf(t, { ...o, notation: 'compact', compactDisplay: d, maximumFractionDigits: 1 }), out = [], pr = new Intl.PluralRules(t, { maximumFractionDigits: 1 });
   for (let e = 3; e <= (/^ja/.test(t) ? 19 : 14); e++) {
     const p1 = f.formatToParts(10 ** e), digits = p1.filter(x => x.type === 'integer').reduce((a, x) => a + [...x.value].length, 0), k = digits || 1;
     if (o && !part(p1, 'compact')) { out.push(k + ''); continue; }
-    out.push(k + (digits ? '' : 'e' + part(p1, 'compact') + '\u0004') + plural(t, n => { const p = f.formatToParts(n * 10 ** (e - k + 1)); if (!part(p, 'integer')) return null; return [pr.select(n), pat(p)]; }, MANT[k] || [10 ** (k - 1)]));
+    out.push(k + (digits ? '' : 'e' + part(p1, 'compact') + '\u0004') + plural(t, n => { const p = f.formatToParts(n * 10 ** (e - k + 1)); if (!part(p, 'integer')) return null; return [pr.select(n), pat(p)]; }, MANT[k] || [10 ** (k - 1), 10 ** (k - 1) + 1.5]));
   }
   return out.join('|');
 }
 const UNITS = Intl.supportedValuesOf('unit'), CUR = Intl.supportedValuesOf('currency');
-const unit = (t, u, d) => { const f = nf(t, { style: 'unit', unit: u, unitDisplay: d }), pr = new Intl.PluralRules(t); return plural(t, n => { const p = f.formatToParts(n); return [pr.select(n), pat(p)]; }, NUMS); };
+const unit = (t, u, d) => { const f = nf(t, { style: 'unit', unit: u, unitDisplay: d, notation: u === 'percent' ? 'compact' : 'standard' }), pr = new Intl.PluralRules(t); return plural(t, n => { if (u === 'percent' && n > 999) return null; const p = f.formatToParts(n); return [pr.select(n), pat(p)]; }, NUMS); };
 // units with a text of their own, and "{unit} per second" patterns with \u0005 for the unit's text
 const OWN = ['kilometer-per-hour', 'mile-per-hour', 'meter-per-second', 'mile-per-gallon', 'liter-per-kilometer'];
 const inside = s => (s.match(/\u0003([^\u0003]*)\u0003/) || [])[1];
@@ -53,15 +55,16 @@ const curname = (t, c) => { const mk = o => [nf(t, { style: 'currency', currency
 const MAJOR = 'XTS USD EUR GBP JPY CNY KRW INR BRL CAD AUD CHF RUB MXN SEK NOK DKK PLN TRY ILS THB TWD HKD SGD NZD ZAR SAR AED EGP IRR CZK HUF'.split(' ');
 exports.LANGS = LANGS;
 const DSCRIPTS = 'Arab Cyrl Deva Grek Hang Hani Hans Hant Hebr Hira Jpan Kana Kore Latn Thai Zyyy Zzzz'.split(' ');
-const DLANGS = 'en en-US en-GB en-CA en-AU fr fr-CA fr-CH de de-AT de-CH es es-ES es-MX es-419 pt pt-BR pt-PT zh zh-Hans zh-Hant it nl nl-BE sv pl ru tr sl ja ko ar fa hi he th bn cs da el fi hu id la no ro sk uk ur vi und'.split(' ');
+const DLANGS = 'en en-US en-GB en-CA en-AU fr fr-CA fr-CH de de-AT de-CH es es-ES es-MX es-419 pt pt-BR pt-PT zh zh-Hans zh-Hant it nl nl-BE sv pl ru tr sl ja ko ar fa hi he th bn cs da el fi hu id la no ro sk uk ur vi gv und'.split(' ');
 const RUNITS = 'second minute hour day week month quarter year'.split(' ');
 const sizes0 = {}, memoY = {}, memo = f => { const m = new Map(); return t => { if (!m.has(t)) m.set(t, f(t)); return m.get(t); }; }; const count = (k, n) => sizes0[k] = (sizes0[k] || 0) + n;
 function build() { for (const l of LANGS) {
   E[l] = new Map(); const step = (k, f) => { const b = [...E[l]].join().length; f(); count(k, [...E[l]].join().length - b); };
-  step('numbers', () => { each(l, 'N', t => symbols(t + '-u-nu-latn')); for (const nu of ['arab', 'arabext']) each(l, 'N' + nu + ' ', t => { const v = symbols(t + '-u-nu-' + nu); return v; }, [l]); each(l, 'P', t => patterns(t));
+  step('numbers', () => { each(l, 'N', t => symbols(t + '-u-nu-latn')); for (const nu of ['arab', 'arabext']) each(l, 'N' + nu + ' ', t => { const s = symbols(t + '-u-nu-' + nu).split('|'), m = marks(t + '-u-nu-' + nu); s[2] = m[0].join(s[2]); s[3] = m[1].join(s[3]); s[4] = m[2].join(s[4]); return s.join('|'); }); each(l, 'P', t => patterns(t));
     // other digits can have other patterns; the marks around signs belong to the signs. iget looks for these first
-    const plain = s => s.replace(/[\u061c\u200e]+(?=[-+%])|(?<=[-+%])[\u061c\u200e]+/g, '');
-    for (const nu of ['latn', 'arab']) each(l, 'P' + nu + ' ', t => { const v = patterns(t + '-u-nu-' + nu); return plain(v) === plain(get(l, 'P', t)) ? undefined : nu === 'arab' ? plain(v) : v; }); });
+    each(l, 'Platn ', t => { const v = patterns(t + '-u-nu-latn'); return v === get(l, 'P', t) && get(l, 'Platn ', t) === undefined ? undefined : v; });
+    for (const nu of ['arab', 'arabext']) each(l, 'P' + nu + ' ', t => { let v = patterns(t + '-u-nu-' + nu); const m = marks(t + '-u-nu-' + nu); '-+%'.split('').forEach((c, i) => { if (m[i][0] + m[i][1]) v = v.replaceAll(m[i][0] + c + m[i][1], c); });
+      return v === (get(l, 'Platn ', t) ?? get(l, 'P', t)) && get(l, 'P' + nu + ' ', t) === undefined ? undefined : v; }); });
   step('ranges', () => { const pr = new Intl.PluralRules(l), by = {}; for (const n of NUMS) by[pr.select(n)] ??= n;
     E[l].set('R' + l, CAT.map(a => CAT.map(b => by[a] === undefined || by[b] === undefined ? 5 : CAT.indexOf(pr.selectRange(by[a], by[b]))).join('')).join('')); });
   step('lists', () => { const S = l === 'he' ? [...'אבגד'] : [...'ABCD']; for (const ty of ['conjunction', 'disjunction', 'unit']) for (const d of ['short', 'long', 'narrow']) for (const t of locs[l]) {
@@ -82,6 +85,7 @@ function build() { for (const l of LANGS) {
       all('Dl', 'language', DLANGS); all('Ds', 'script', DSCRIPTS); all('Dc', 'currency', l === 'en' ? CUR : MAJOR); all('Da', 'calendar', Intl.supportedValuesOf('calendar'));
       all('Df', 'dateTimeField', ['era', 'year', 'quarter', 'month', 'weekOfYear', 'weekday', 'day', 'dayPeriod', 'hour', 'minute', 'second', 'timeZoneName']);
       const w = dn(t, 'language', 'long').of('fr-Latn-BR'), x = dn(t, 'language', 'long').of('fr'), y = dn(t, 'script', 'long').of('Latn'), z = dn(t, 'region', 'long').of('BR');
+      if (!w) continue;                                   // no names of its own: the root pattern
       const i = w.indexOf(x), j = w.indexOf(y, i), k = w.indexOf(z, j); if (i || j < 0 || k < 0) console.error('names', t, w, x, y, z); else put('Dp', [w.slice(x.length, j), w.slice(j + y.length, k), w.slice(k + z.length)].join('|'));
       const q = dn(t, 'language', 'long').of('fr-Hant'), m = q && q.slice(x.length); if (m) put('Dh', ['Hant', 'Hans'].map(h => { const v = dn(t, 'language', 'long').of('fr-' + h), p = get(l, 'Dp', t).split('|'); return v.slice(x.length + p[0].length, v.length - p[2].length); }).join('|'));
     } });

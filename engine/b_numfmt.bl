@@ -252,14 +252,15 @@ fn plcard(li, i, v, z) {
   var a = i % 10, b = i % 100, mil = nvX ? nvX > 5 || nvX < 0 : i != 0 && v == 0 && i % 1000000 == 0;
   switch (li) {
     case 0, 1, 6, 7: return i == 1 && v == 0 ? 1 : 5;                            // en de nl sv
-    case 2: return i < 2 ? 1 : mil ? 4 : 5;                                      // fr
-    case 3: return i == 1 && z ? 1 : mil ? 4 : 5;                                // es
-    case 4: return i == 1 && v == 0 ? 1 : mil ? 4 : 5;                           // it
-    case 5: return i < 2 ? 1 : mil ? 4 : 5;                                      // pt
+    case 2: return mil ? 4 : i < 2 ? 1 : 5;                                      // fr
+    case 3: return mil ? 4 : i == 1 && z ? 1 : 5;                                // es
+    case 4: return mil ? 4 : i == 1 && v == 0 ? 1 : 5;                           // it
+    case 5: return mil ? 4 : i < 2 ? 1 : 5;                                      // pt
     case 8: if (v) return 5; return i == 1 ? 1 : a >= 2 && a <= 4 && (b < 12 || b > 14) ? 3 : 4;            // pl
     case 9: if (v) return 5; return a == 1 && b != 11 ? 1 : a >= 2 && a <= 4 && (b < 12 || b > 14) ? 3 : 4; // ru
     case 10: return i == 1 && z ? 1 : 5;                                         // tr
     case 20: a = i % 10; b = i % 100; return a == 1 && b != 11 ? 1 : a >= 2 && a <= 4 && (b < 12 || b > 14) ? 3 : 5;       // sr
+    case 21: return v ? 4 : a == 1 ? 1 : a == 2 ? 2 : b % 20 == 0 ? 3 : 5;       // gv
     case 11: if (v) return 3; return b == 1 ? 1 : b == 2 ? 2 : b == 3 || b == 4 ? 3 : 5;                    // sl
     case 15: if (!z) return 5; return i < 3 ? i : b >= 3 && b <= 10 ? 3 : b >= 11 ? 4 : 5;                  // ar
     case 16, 17: return i == 0 || (i == 1 && z) ? 1 : 5;                         // fa hi
@@ -286,8 +287,8 @@ fn plcat(x, ord) {
   if (sh > 0) { k = sh < v ? sh : v; s = concat(s, substr(n, 0, k)); n = flat(substr(n, k, v)); v -= k; s = flat(s); }
   for (k = 0; k < v; k++) if (n[k + 4] != '0') z = 0;
   i = readdigits(s + 4, s + 4 + s.slen, 10); if (sh > rdF.slen) i = i * ipow(10, sh - rdF.slen);
-  if (declen(i) > 18) { if (x.nxord == 15) { k = 1; while (i / k >= 9007199254740992) k = k * 2; i = (i + k / 2) / k * k; } else i = i % ipow(10, 18); } // as ICU: the last 18 digits
-    if (x.nxord == 5 && !ord) if (x.nxloc.lreg) if (streq(x.nxloc.lreg, "pt")) return plcard(4, i, v, z);
+  if (i >= 9007199254740992) if (x.nxord == 15) { z = 1; k = mknum(i); i = isint(k) ? intval(k) : k.fm * p2(k.fe); } else { i = i % ipow(10, 18); k = mknum(i); i = isint(k) ? intval(k) : k.fm * p2(k.fe); }  // as ICU: the last 18 digits, as a double
+  if (x.nxord == 5 && !ord) if (x.nxloc.lreg) if (streq(x.nxloc.lreg, "pt")) return plcard(4, i, v, z);
   if (x.nxord == 20 && !ord && !z) { i = readdigits(n + 4, n + 4 + n.slen, 10); v = 0; }     // Serbian looks at the fraction digits
   return ord ? plord(x.nxord, i, z) : plcard(x.nxord, i, v, z);
 }
@@ -333,10 +334,21 @@ fn issymbolch(c) { return c == '$' || c == '<' || c == '>' || c == '=' || c == '
 fn signpattern(x, g, k) {
   var p;
   // the pattern of a group for no sign, minus or plus
-  if (!x.nxpats) { p = iget(x, concat("P", concat(x.nxnu, " "))); if (!p && !streq(x.nxnu, "arabext")) p = iget(x, "Platn "); x.nxpats = splitstr(p ? p : iget(x, "P"), '|'); }
+  if (!x.nxpats) { p = iget(x, concat("P", concat(x.nxnu, " "))); if (!p) p = iget(x, "Platn "); x.nxpats = splitstr(p ? p : iget(x, "P"), '|'); }
   return at(x.nxpats, g * 3 + k);
 }
 fn part(l, t, s, lv) { push(l, t); push(l, s); push(l, lv); }
+fn isdirmark(c) { return c == 0x61C || c == 0x200E; }
+fn marked(l, t, s, lv) {
+  // a sign between its direction marks
+  var i = 0, j;
+  s = flat(s); j = s.slen;
+  while (i < j && isdirmark(s[i + 4])) i++;
+  while (j > i && isdirmark(s[j + 3])) j -= 1;
+  if (i) part(l, NP_LIT, substr(s, 0, i), lv);
+  part(l, t, substr(s, i, j), lv);
+  if (j < s.slen) part(l, NP_LIT, substr(s, j, s.slen), lv);
+}
 fn isnddigit(c) { return c != 0x3007 && (c < 0x4E00 || c > 0x9FFF); }   // the digits of hanidec do not count
 fn curgap(x, l, inner, i, ch, lv) {
   // a space between the text of a currency and a digit next to it
@@ -363,8 +375,9 @@ fn expand(x, l, pt, inner, lv, cur, approx, plus) {
         for (j = 0; j < inner.llen; j++) push(l, at(inner, j));
         if (i + 1 < pt.slen) if (pt[i + 5] == 0xA4) curgap(x, l, inner, inner.llen - 3, flat(cur)[4], lv);
       case 2, 3: q = i + 1; while (pt[q + 4] != c) q++; part(l, c == 2 ? NP_COMP : NP_UNIT, substr(pt, i + 1, q), lv); i = q;
-      case '-', '+': if (streq(x.nxnu, "arab")) part(l, NP_LIT, charstr(0x61C), lv); part(l, c == '-' ? NP_MINUS : NP_PLUS, sym(x, c == '-' ? 2 : 3), lv);
-      case '%': part(l, NP_PERCENT, sym(x, 4), lv); if (streq(x.nxnu, "arab")) part(l, NP_LIT, charstr(0x61C), lv);
+      case '-': marked(l, NP_MINUS, sym(x, 2), lv);
+      case '+': marked(l, NP_PLUS, sym(x, 3), lv);
+      case '%': marked(l, NP_PERCENT, sym(x, 4), lv);
       default: part(l, NP_CUR, cur, lv);
     }
   }
@@ -382,11 +395,25 @@ fn unitpattern(x, u, d, cat) {
   if (r) return bycat(r, cat);
   i = strfind(u, "-per-", 0); a = flat(substr(u, 0, i)); b = flat(substr(u, i + 5, u.slen));
   r = bycat(unittext(x, a, d), cat);
-  if (streq(a, "percent") && d < 2) return r;
+  if (streq(a, "percent") && d < 2) return replacech(signpattern(x, 1, 0), '%', "\x03%\x03");
   p = uget(x, concat(d == 0 ? "Vs" : d == 1 ? "Vn" : "Vl", concat(b, " ")));
   if (!p && d == 1) p = uget(x, concat("Vs", concat(b, " ")));
   if (!p) p = concat("\x05/", unitname(bycat(unittext(x, b, d), 5)));
-  n = unitname(r); p = replacech(p, 5, n);
+  n = unitname(r);
+  i = strfind(r, "\x03", 0); j = strfind(p, "\x05", 0);
+  if (strfind(p, "\x01", 0) < 0 && j >= 0 && i < strfind(r, "\x01", 0)) {
+    // the unit stands before the number: what follows the unit goes to the end
+    r = flat(concat(substr(r, 0, i + 1), concat(concat(substr(p, 0, j), n), substr(r, i + 1 + n.slen, r.slen))));
+    p = concat(substr(p, j + 1, p.slen), "\x03");
+    return r[r.slen + 3] == 3 ? concat(substr(r, 0, r.slen - 1), p) : concat(r, concat("\x03", p));
+  }
+  a = strfind(p, "\x01", 0);
+  if (a >= 0 && i < strfind(r, "\x01", 0)) {
+    // "per" stands before the number and the unit's own text in front of it: one text
+    b = flat(substr(p, 0, a)); i = b.slen; while (i > 0 && b[i + 3] != 3) i -= 1;
+    return concat(i ? concat(substr(b, 0, i - 1), substr(b, i, b.slen)) : b, i ? substr(r, 1, r.slen) : r);
+  }
+  p = replacech(p, 5, n);
   if (strfind(p, "\x01", 0) >= 0) return p;
   i = strfind(r, "\x03", 0); j = i + n.slen + 2;
   return concat(substr(r, 0, i + 1), concat(p, substr(r, j - 1, r.slen)));
@@ -396,7 +423,7 @@ var lastcat;
 fn nfparts(x, approx) {
   // the parts of the number in nvK, nvS, nvM, nvE
   var l = list(), i, n, g, k, m, s, lv, neg, zero, gs, cat = 5, ccat, own = 0, r, sc, st = x.nxstyle, cur = 0, pct, pre, b, sec;
-  pct = st == 3 && x.nxunitd < 2 && streq(x.nxunit, "percent"); if (pct) st = 1;   // the unit percent is written with the pattern for percentages
+  pct = st == 3 && x.nxunitd < 2 && x.nxnot != NN_COMPACT && streq(x.nxunit, "percent"); if (pct) st = 1;   // the unit percent is written with the pattern for percentages
   nvX = 0; zero = nvK == NV_NAN;
   if (nvK == NV_FINITE) {
     if (st == 1 && !pct) nvE += 2;
@@ -409,10 +436,14 @@ fn nfparts(x, approx) {
     }
     if (rdF.slen) { part(l, NP_DEC, sym(x, st == 2 ? 12 : 0), NL_NUM); part(l, NP_FRAC, nudigits(x, rdF), NL_NUM); }
     if (x.nxnot == NN_SCIENTIFIC || x.nxnot == NN_ENGINEERING) {
-      part(l, NP_EXPSEP, sym(x, 7), NL_EXP); if (nvX < 0) { s = sym(x, 8); if (s.slen > 1) part(l, NP_LIT, substr(s, 0, s.slen - 1), NL_EXP); part(l, NP_EXPMINUS, substr(s, s.slen - 1, s.slen), NL_EXP); }
+      part(l, NP_EXPSEP, sym(x, 7), NL_EXP); if (nvX < 0) marked(l, NP_EXPMINUS, sym(x, 8), NL_EXP);
       part(l, NP_EXPINT, nudigits(x, flat(inttostr(iabs(nvX), 10))), NL_EXP);
     }
-    k = nvX; if (x.nxnot == NN_COMPACT) nvX = 0; ccat = plcat(x, 0); nvX = k; cat = k ? plcat(x, 0) : ccat;
+    k = nvX; if (x.nxnot == NN_COMPACT) nvX = 0; ccat = plcat(x, 0); nvX = k;
+    if (k && x.nxnot == NN_COMPACT && (st == 3 || x.nxcurd == 3)) {
+      // units and names of currencies follow the number that is not shortened yet
+      s = rdI; r = rdF; zero = rdZ; nvX = 0; rounddigits(x, nvM, nvE); cat = plcat(x, 0); rdI = s; rdF = r; rdZ = zero; nvX = k;
+    } else cat = k ? plcat(x, 0) : ccat;
   } else part(l, nvK == NV_NAN ? NP_NAN : NP_INF, sym(x, nvK == NV_NAN ? 5 : 6), NL_NUM);
   lastcat = cat; if (rngcat >= 0) cat = rngcat;
   neg = nvS;
@@ -432,7 +463,7 @@ fn nfparts(x, approx) {
     if (st == 2 && x.nxcurd != 3) {
       // the pattern places the currency too; a sign goes in front
       if (r.slen) { r = bycat(r, ccat); s = l; l = list(); expand(x, l, r, s, NL_SIGN, flat(cursymbol(x)), 0, 0); own = 1; }
-    } else if (pre && !sc && st != 3 && rdI.slen == 1 && rdI[4] == '1' && !rdF.slen) { l = list(); part(l, NP_COMP, pre, NL_SIGN); }
+    } else if (pre && !sc && leadzero(rdI) == rdI.slen - 1 && rdI[rdI.slen + 3] == '1' && leadzero(rdF) == rdF.slen) { l = list(); part(l, NP_COMP, pre, NL_SIGN); }
     else { r = bycat(r, ccat); s = l; l = list(); expand(x, l, r, s, NL_SIGN + 4, 0, 0, 0); }
   }
   g = 0;
@@ -589,6 +620,7 @@ fn plcats(li, ord) {
     case 8, 9: return "1345";
     case 11: return "1235";
     case 20: return "135";
+    case 21: return "12345";
     case 15: return "012345";
     case 18: return "125";
   }

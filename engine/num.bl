@@ -7,6 +7,7 @@ const VLIM = 18014398509481985;         // mkint(2^53)
 array P2[2300];
 array P10[700];
 array ANDT[4096];
+array BITS[1024];                       // bit lengths
 var um, ue;                             // result of unpack
 
 fn p2(k) {
@@ -25,11 +26,16 @@ hot fn bitlen(n) {
   // number of bits of n >= 0
   var lo = 0, hi = 61, m;
   if (n >= 2305843009213693952) {
-    lo = 61; hi = 128;
+    if (n < p2(122)) return bitlen(n / P2[61]) + 61;
+    lo = 122; hi = 128;
     while (p2(hi) <= n) { lo = hi; hi *= 2; }
   }
   // invariant: n < 2^hi, and n >= 2^lo unless lo is 0
-  if (hi == 61) { while (lo < hi) { m = (lo + hi) / 2; if (n < P2[m]) hi = m; else lo = m + 1; } return lo; }
+  if (hi == 61) {
+    if (n >= 1099511627776) { n = n / 1099511627776; lo = 40; }
+    if (n >= 1048576) { n = n / 1048576; lo += 20; }
+    return n < 1024 ? BITS[n] + lo : BITS[n / 1024] + lo + 10;
+  }
   while (lo < hi) { m = (lo + hi) / 2; if (n < p2(m)) hi = m; else lo = m + 1; }
   return lo;
 }
@@ -37,6 +43,7 @@ fn special(e) { var f = alloc(T_FLOAT, 4); f.fe = e; return f; }
 fn initnum() {
   var i, j;
   j = 1; for (i = 0; i < 62; i++) { P2[i] = j; if (i < 61) j *= 2; }
+  for (i = 1; i < 1024; i++) BITS[i] = BITS[i / 2] + 1;
   j = 1; for (i = 0; i < 18; i++) { P10[i] = j; j *= 10; }
   for (i = 1; i < 64; i++) for (j = 1; j < 64; j++) ANDT[i * 64 + j] = ANDT[i / 2 * 64 + j / 2] * 2 + (i % 2) * (j % 2);
   NAN = special(1); INF = special(2); NINF = special(3); NZERO = special(4);
@@ -50,6 +57,14 @@ const T54 = 18014398509481984;
 
 // Numbers with a fraction are multiplied, added, divided and rooted without leaving 62 bits:
 // long integers are exact as well, but much slower.
+// a new float; its two cells are written by the caller
+hot fn newfloat() {
+  var p = freel[4];
+  if (!p) return alloc(T_FLOAT, 4);
+  freel[4] = p[2]; alloced += 4;
+  p[0] = p * 64 + T_FLOAT;
+  return p;
+}
 hot fn packf(q, e, s) {
   // q * 2^e with 2^52 <= q <= 2^53, already rounded; s is the sign
   var d;
@@ -61,7 +76,7 @@ hot fn packf(q, e, s) {
   } else if (e >= -52) {
     if (q % 2 == 0 || e == -52) { d = P2[0 - e]; if (q % d == 0) { q = q / d; return s ? 1 - q * 2 : q * 2 + 1; } }
   }
-  d = alloc(T_FLOAT, 4);
+  d = newfloat();
   d.fm = s ? 0 - q : q; d.fe = e;
   return d;
 }
@@ -132,7 +147,7 @@ hot fn mkfloat(m, e) {
     d = P2[0 - e];
     if (q % d == 0) { q = q / d; return s ? 1 - q * 2 : q * 2 + 1; }
   }
-  d = alloc(T_FLOAT, 4);
+  d = newfloat();
   d.fm = s ? 0 - q : q; d.fe = e;
   return d;
 }
@@ -177,7 +192,7 @@ fn numneg(a) {
   if (a == NAN) return NAN;
   if (a == INF) return NINF;
   if (a == NINF) return INF;
-  var d = alloc(T_FLOAT, 4); d.fm = 0 - a.fm; d.fe = a.fe; return d;
+  var d = newfloat(); d.fm = 0 - a.fm; d.fe = a.fe; return d;
 }
 hot fn numadd(a, b) {
   var m, e;
@@ -192,7 +207,13 @@ hot fn numadd(a, b) {
   unpack(a); m = um; e = ue; unpack(b);
   return e >= ue ? addfrac(m, e, um, ue) : addfrac(um, ue, m, e);
 }
-fn numsub(a, b) { if (isint(a) && isint(b)) return mknum(intval(a) - intval(b)); return numadd(a, numneg(b)); }
+hot fn numsub(a, b) {
+  var m, e;
+  if (isint(a) && isint(b)) return mknum(intval(a) - intval(b));
+  if (isspecial(a) || isspecial(b)) return numadd(a, numneg(b));
+  unpack(a); m = um; e = ue; unpack(b); um = 0 - um;
+  return e >= ue ? addfrac(m, e, um, ue) : addfrac(um, ue, m, e);
+}
 fn isneg(a) { return isint(a) ? a < 0 : a == NINF || a == NZERO || a.fm < 0; }
 hot fn nummul(a, b) {
   var m, e;
@@ -213,11 +234,13 @@ hot fn nummul(a, b) {
   if (!m || !um) return isneg(a) == isneg(b) ? 1 : NZERO;
   if (um < 512 && um > -512) return round62(m * um, e + ue);
   if (m < 512 && m > -512) return round62(m * um, e + ue);
-  if (iabs(m) >= T52) if (iabs(um) >= T52) { a = mulfrac(m, um, e + ue); if (a) return a; }
+  if (m >= T52 || m <= -T52) if (um >= T52 || um <= -T52) { a = mulfrac(m, um, e + ue); if (a) return a; }
   return mkfloat(m * um, e + ue);
 }
-fn numdiv(a, b) {
-  var m, e, s = isneg(a) != isneg(b);
+hot fn numdiv(a, b) {
+  var m, e, s;
+  if (isint(a)) if (isint(b)) if (a > 1) if (b > 1) { m = a / 2; e = b / 2; if (m % e == 0) return m / e * 2 + 1; }
+  s = isneg(a) != isneg(b);
   if (a == NAN || b == NAN) return NAN;
   if (b == INF || b == NINF) return a == INF || a == NINF ? NAN : s ? NZERO : 1;
   if (a == INF || a == NINF) return s ? NINF : INF;
@@ -225,6 +248,8 @@ fn numdiv(a, b) {
   if (a == 1 || a == NZERO) return s ? NZERO : 1;
   unpack(a); m = um; e = ue; unpack(b);
   if (um < 0) { um = 0 - um; m = 0 - m; }
+  s = bitlen(um) - 1; if (P2[s] == um) return mkfloat(m, e - ue - s);       // by a power of two
+  if (s < 52) { um = um * P2[52 - s]; ue -= 52 - s; }
   return divfrac(m, um, e - ue);
 }
 fn nummod(a, b) {
@@ -293,7 +318,7 @@ fn numfloor(a) {
 hot fn toint32(a) {
   var n;
   if (isint(a)) n = intval(a); else n = trunc(a);
-  if (n >= -2147483648) if (n < 2147483648) return n;
+  if (n >= -2147483648) { if (n < 2147483648) return n; if (n < 4294967296) return n - 4294967296; }
   n = fmodi(n, 4294967296);
   return n >= 2147483648 ? n - 4294967296 : n;
 }

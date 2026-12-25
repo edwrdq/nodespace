@@ -39,6 +39,14 @@ fn bitsfloat(b, mb, eb) {
 fn readval(p, kind, le) {
   var n = tasize(kind), v = 0, i;
   if (n == 1) v = p[0];
+  else if (n == 8 && le && kind == TA_F64) {
+    // in halves of 32 bits: the whole does not fit a small integer
+    v = (p[7] * 256 + p[6]) * 65536 + p[5] * 256 + p[4]; n = (p[3] * 256 + p[2]) * 65536 + p[1] * 256 + p[0];
+    i = v / 1048576; if (i >= 2048) i -= 2048;
+    if (i > 0 && i < 2047) return packf(v % 1048576 * 4294967296 + n + T52, i - 1075, v >= 2147483648);
+    if (v == 0 && n == 0) return 1;
+    v = v * 4294967296 + n;
+  }
   else if (le) for (i = n - 1; i >= 0; i -= 1) v = v * 256 + p[i];
   else for (i = 0; i < n; i++) v = v * 256 + p[i];
   switch (kind) {
@@ -68,12 +76,25 @@ fn valbits(kind, v) {
       kind = trunc(v); if (kind > 255) return 255;
       le = 2 * (v.fm - kind * p2(0 - v.fe)) - p2(0 - v.fe);
       return le > 0 || (le == 0 && kind % 2) ? kind + 1 > 255 ? 255 : kind + 1 : kind;
-    default: return fmodi(toint32(v), p2(8 * tasize(kind)));
+    default:
+      if (isint(v)) if (v < 4294967296) if (v > -4294967296) { v = intval(v); kind = tasize(kind); kind = kind == 1 ? 256 : kind == 2 ? 65536 : 4294967296; v = v % kind; return v < 0 ? v + kind : v; }
+      return fmodi(toint32(v), p2(8 * tasize(kind)));
   }
 }
 var le;
 fn writeval(p, kind, v, little) {
-  var n = tasize(kind), i;
+  var n = tasize(kind), i, m, s;
+  if (kind == TA_F64 && little) if (v != 1 && !isspecial(v)) {
+    unpack(v); m = um; s = 0;
+    if (m < 0) { m = 0 - m; s = 2147483648; }
+    if (m < T52) { i = 53 - bitlen(m); m = m * P2[i]; ue -= i; }
+    if (m < T53 && ue > -1075) {
+      v = m % 4294967296; m = m / 4294967296 - 1048576 + s + (ue + 1075) * 1048576;
+      p[0] = v % 256; v = v / 256; p[1] = v % 256; v = v / 256; p[2] = v % 256; p[3] = v / 256;
+      p[4] = m % 256; m = m / 256; p[5] = m % 256; m = m / 256; p[6] = m % 256; p[7] = m / 256;
+      return 0;
+    }
+  }
   v = valbits(kind, v);
   if (n == 1) { p[0] = v; return 0; }
   if (little) for (i = 0; i < n; i++) { p[i] = v % 256; v = v / 256; } else for (i = n - 1; i >= 0; i -= 1) { p[i] = v % 256; v = v / 256; }

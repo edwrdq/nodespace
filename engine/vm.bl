@@ -352,6 +352,14 @@ fn forinkeys(p, v) {
   p[1] = 1; p[2] = l; p[0] = 0;
   if (v == UNDEF || v == NULL) return 0;
   o = toobject(v); p[0] = o;
+  if (ty(o) == T_OBJ) if (noenums(getproto(o))) {
+    // only the object's own keys
+    ks = ownkeys(o, 1); d = 1;
+    for (i = 0; i < ks.llen; i++) if (!isenum(o, at(ks, i))) d = 0;
+    if (d) { p[2] = ks; return 0; }
+    for (i = 0; i < ks.llen; i++) if (isenum(o, at(ks, i))) push(l, at(ks, i));
+    return 0;
+  }
   seen = newtable();
   while (o) {
     ks = ownkeys(o, 1);
@@ -366,6 +374,17 @@ fn forinkeys(p, v) {
     o = getproto(o);
     if (o == NULL) break;
   }
+}
+// are o and the prototypes behind it ordinary objects without enumerable properties?
+fn noenums(o) {
+  var q, e;
+  while (o != NULL) {
+    if (ty(o) != T_OBJ || o.oflags > 1) return 0;
+    q = o.props;
+    if (q) { e = q + 2 + o.np * 3; for (q += 2; q < e; q += 3) if (q[0]) if (q[2] / 2 % 2) return 0; }
+    o = getproto(o);
+  }
+  return 1;
 }
 fn isenum(o, k) { var d = 0; if (ty(o) == T_OBJ) { d = find(o, k); return d ? d[2] / 2 % 2 : 0; } d = getown(o, k); return d ? d.dflags / 2 % 2 : 0; }
 fn forinnext(p) {
@@ -454,7 +473,8 @@ fn throwkind(k, name) {
     case 6: referr("Invalid left-hand side in assignment");
   }
 }
-fn setelem(o, k, v, isstrict) {
+hot fn setelem(o, k, v, isstrict) {
+  if (k % 2) if (k > 0) if (ty0(o) == T_TYPED) if (!o.d0.d4) { taput(o, k / 2, v); return 0; }
   if (o == UNDEF || o == NULL) typeerr(concat("Cannot set properties of ", concat(tostring(o), concat(" (setting '", concat(keystr(tokey(k)), "')")))));
   k = tokey(k);
   setnamed(o, k, v, isstrict);
@@ -466,7 +486,8 @@ fn setnamed(o, k, v, isstrict) {
     typeerr(concat("Cannot assign to read only property '", concat(keystr(k), concat("' of object '", concat(objtag(o), "'")))));
   }
 }
-fn getelem(o, k) {
+hot fn getelem(o, k) {
+  if (k % 2) if (k > 0) if (ty0(o) == T_TYPED) if (k / 2 < talen(o)) return taget(o, k / 2);
   if (o == UNDEF || o == NULL) typeerr(concat("Cannot read properties of ", concat(tostring(o), concat(" (reading '", concat(isobj(k) ? "object" : keystr(tokey(k)), "')")))));
   return get(o, tokey(k));
 }
@@ -503,6 +524,29 @@ fn arith(op, a, b) {
     case OP_SHL: return mkint(shl32(toint32(a), touint32(b) % 32));
     case OP_SHR: return mkint(fdiv(toint32(a), P2[touint32(b) % 32]));
     default: return mkint(touint32(a) / P2[touint32(b) % 32]);
+  }
+}
+// bit operations on two integers
+hot fn bitint(op, a, b) {
+  var t;
+  if (a > 0) if (b > 0) if (a < 4294967296) if (b < 4294967296) {
+    a = a / 2; b = b / 2;                       // both fit 31 bits
+    switch (op) {
+      case OP_BAND: return iand(a, b) * 2 + 1;
+      case OP_BOR: return (a + b - iand(a, b)) * 2 + 1;
+      case OP_BXOR: return (a + b - 2 * iand(a, b)) * 2 + 1;
+      case OP_SHL: t = a * P2[b % 32]; return t < 2147483648 ? t * 2 + 1 : mkint(s32(t % 4294967296));
+      default: return a / P2[b % 32] * 2 + 1;
+    }
+  }
+  if (op == OP_USHR) return mkint(touint32(a) / P2[touint32(b) % 32]);
+  a = toint32(a); b = toint32(b);
+  switch (op) {
+    case OP_BAND: return mkint(and32(a, b));
+    case OP_BOR: return mkint(or32(a, b));
+    case OP_BXOR: return mkint(xor32(a, b));
+    case OP_SHL: return mkint(shl32(a, u32(b) % 32));
+    default: t = P2[u32(b) % 32]; return mkint(a >= 0 ? a / t : 0 - (0 - a + t - 1) / t);
   }
 }
 // bitwise and of two's complement integers of any size
@@ -701,7 +745,7 @@ hot fn run() {
           hot case OP_UNDEF: sp[0] = UNDEF; sp++; pc++;
           hot case OP_POP: sp--; pc++;
           hot case OP_DUP: sp[0] = sp[-1]; sp++; pc++;
-          case OP_DUPN: n = pc[1]; p = sp - n; copychars(sp, p, n); sp += n; pc += 2;
+          hot case OP_DUPN: n = pc[1]; if (n == 1) { sp[0] = sp[-1]; sp++; } else if (n == 2) { a = sp[-2]; b = sp[-1]; sp[0] = a; sp[1] = b; sp += 2; } else { p = sp - n; copychars(sp, p, n); sp += n; } pc += 2;
           case OP_DUPX: n = pc[1]; a = sp[-1]; for (p = sp; p > sp - n; p--) p[-1] = p[-2]; sp[-1 - n] = a; sp[0] = a; sp++; pc += 2;
           case OP_DUPAT: sp[0] = sp[-1 - pc[1]]; sp++; pc += 2;
           case OP_SWAP: a = sp[-1]; sp[-1] = sp[-2]; sp[-2] = a; pc++;
@@ -775,6 +819,11 @@ hot fn run() {
             if (k % 2) if (k > 0) if (a) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2) c = p[k + 2]; } }
             if (!c) { if (a == 0) tdz(pc[2]); if (b == 0) tdz(pc[4]); c = getelem(a, b); }
             sp[0] = c; sp++; pc += 5;
+          hot case OP_KGETELEM:
+            a = fp[pc[1] + LOC]; k = pc[3]; c = 0;
+            if (k % 2) if (k > 0) if (a) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2) c = p[k + 2]; } }
+            if (!c) { if (a == 0) tdz(pc[2]); c = getelem(a, pc[3]); }
+            sp[0] = c; sp++; pc += 4;
           hot case OP_GETELEM:
             a = sp[-2]; k = sp[-1]; c = 0;
             if (k % 2) if (k > 0) if (a % 2 == 0) if (ty(a) == T_ARRAY) { p = a.d0; if (p) { k = k / 2; if (k < p[1] / 2 - 2) c = p[k + 2]; } }
@@ -834,7 +883,8 @@ hot fn run() {
           hot case OP_SUBI: a = sp[-1]; if (a % 2 && a > 4000000000 - VLIM) sp[-1] = a - pc[1] + 1; else sp[-1] = arith(OP_SUB, a, pc[1]); pc += 2;
           hot case OP_SUB:
             a = sp[-2]; b = sp[-1]; sp--;
-            if (a % 2 && b % 2) { r = a - b + 1; if (r > VLIM || r < -VLIM) r = mknum(intval(r)); } else r = arith(OP_SUB, a, b);
+            if (a % 2 && b % 2) { r = a - b + 1; if (r > VLIM || r < -VLIM) r = mknum(intval(r)); }
+            else r = (a % 2 || ty(a) == T_FLOAT) && (b % 2 || ty(b) == T_FLOAT) ? numsub(a, b) : arith(OP_SUB, a, b);
             sp[-1] = r; pc++;
           hot case OP_MUL: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a % 2 || ty(a) == T_FLOAT) && (b % 2 || ty(b) == T_FLOAT) ? nummul(a, b) : arith(OP_MUL, a, b); pc++;
           hot case OP_MOD:
@@ -843,9 +893,11 @@ hot fn run() {
             pc++;
           hot case OP_BOR:
             a = sp[-2]; b = sp[-1]; sp--;
-            if (b == 1 && a % 2 && a < 4294967296 && a > -4294967296) sp[-1] = a; else sp[-1] = arith(OP_BOR, a, b);
+            if (b == 1 && a % 2 && a < 4294967296 && a > -4294967296) sp[-1] = a; else sp[-1] = a % 2 && b % 2 ? bitint(OP_BOR, a, b) : arith(OP_BOR, a, b);
             pc++;
-          case OP_DIV, OP_POW, OP_BAND, OP_BXOR, OP_SHL, OP_SHR, OP_USHR: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = arith(pc[0], a, b); pc++;
+          case OP_DIV: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a % 2 || ty(a) == T_FLOAT) && (b % 2 || ty(b) == T_FLOAT) ? numdiv(a, b) : arith(OP_DIV, a, b); pc++;
+          hot case OP_BAND, OP_BXOR, OP_SHL, OP_SHR, OP_USHR: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = a % 2 && b % 2 ? bitint(pc[0], a, b) : arith(pc[0], a, b); pc++;
+          case OP_POW: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = arith(pc[0], a, b); pc++;
           hot case OP_LT: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a % 2 && b % 2 ? a < b : less(a, b, 1) == 1) ? TRUE : FALSE; pc++;
           case OP_GT: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a % 2 && b % 2 ? b < a : less(b, a, 0) == 1) ? TRUE : FALSE; pc++;
           case OP_LE: a = sp[-2]; b = sp[-1]; sp--; sp[-1] = (a % 2 && b % 2 ? a <= b : less(b, a, 0) == 0) ? TRUE : FALSE; pc++;

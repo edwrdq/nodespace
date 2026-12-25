@@ -17,7 +17,7 @@ enum {
   OP_ARGS, OP_MARGS, OP_REST, OP_GENSTART, OP_ASYNCSTART, OP_YIELD, OP_AWAIT, OP_RESUME, OP_YSCALL, OP_YSCHK, OP_YIELDRAW, OP_PUSHMODE, OP_YSINIT,
   OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP,
   OP_GETLOC2, OP_GETLOCK, OP_SETLOCP, OP_SETLOCCP, OP_PUTPROPP, OP_PUTELEMP, OP_GETUPU, OP_GETGLOBU, OP_GETLOCU, OP_GETLOCP, OP_THISP, OP_GETLOCADDI, OP_GETLOCSUBI,
-  OP_KLT, OP_KNLT, OP_KGT, OP_KNGT, OP_KSEQ, OP_KSNE, OP_LLT, OP_LNLT, OP_LADD, OP_LSUB, OP_LGETELEM, OP_INCLOOP, OP_RETU,
+  OP_KLT, OP_KNLT, OP_KGT, OP_KNGT, OP_KSEQ, OP_KSNE, OP_LLT, OP_LNLT, OP_LADD, OP_LSUB, OP_LGETELEM, OP_KGETELEM, OP_INCLOOP, OP_RETU,
   OP_DISPNEW, OP_DISPADD, OP_DISPBEGIN, OP_DISPSTEP, OP_DISPERR, OP_DISPEND, OP_TAILCALL
 }
 fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar, fsnotail, fslastcall, fsdexit }
@@ -56,7 +56,7 @@ hot fn e0(op, d) {
     case OP_LOOP: if (joins(c, OP_INCLOC, 4)) { join(c, OP_INCLOOP); return 0; }
     case OP_ADD: if (joins(c, OP_GETLOC2, 5)) { join(c, OP_LADD); return 0; }
     case OP_SUB: if (joins(c, OP_GETLOC2, 5)) { join(c, OP_LSUB); return 0; }
-    case OP_GETELEM: if (joins(c, OP_GETLOC2, 5)) { join(c, OP_LGETELEM); return 0; }
+    case OP_GETELEM: if (joins(c, OP_GETLOC2, 5)) { join(c, OP_LGETELEM); return 0; } if (joins(c, OP_GETLOCK, 4)) { join(c, OP_KGETELEM); return 0; }
   }
   push(c, op);
 }
@@ -419,7 +419,7 @@ fn genupdate(n, want) {
     return 0;
   }
   k = genref(t);
-  if (t.nk == N_INDEX) e1(OP_TOKEY, 1, 0);
+  if (t.nk == N_INDEX) if (t.nb.nk != N_CONST || !isint(t.nb.na) || t.nb.na < 0) e1(OP_TOKEY, 1, 0);
   e1(OP_DUPN, k, k);
   getref(t);
   e0(OP_TONUMERIC, 0);
@@ -452,7 +452,7 @@ fn genassign(n) {
     return 0;
   }
   k = genref(t);
-  if (t.nk == N_INDEX) e1(OP_TOKEY, 1, 0);
+  if (t.nk == N_INDEX) if (t.nb.nk != N_CONST || !isint(t.nb.na) || t.nb.na < 0) e1(OP_TOKEY, 1, 0);
   if (k) e1(OP_DUPN, k, k);
   w = -1;
   if (t.nk == N_ID) { w = wresolve(t.na); wget(t.na, w); } else getref(t);

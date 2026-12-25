@@ -233,7 +233,7 @@ fn strrfind(s, t, i) {
 // ---- atoms: one shared string object per property name ----
 // satom of a string is its atom, or an odd integer when the text is an array index
 var atomtab, atomcap, atomcount;
-hot fn hashstr(s) { var h = s.slen, p = s + 4, e = p + s.slen; while (p < e) { h = (h * 31 + p[0]) % 1073741824; p++; } return h; }
+hot fn hashstr(s) { var h = s.slen, p = s + 4, e = p + s.slen; while (p < e) { h = (h * 31 + p[0]) % 1073741824; p++; } return h * 2654435769 / 65536; }
 hot fn atomize(s) {
   if (s.satom) return s.satom;
   var n = s.slen, i, c, v;
