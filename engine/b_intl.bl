@@ -227,7 +227,7 @@ fn canonlist(v) {
     k = tokey(mknum(i));
     if (!hasprop(o, k)) continue;
     x = get(o, k);
-    if (!isstr(x) && !isobj(x)) typeerr("Incorrect locale information provided");
+    if (!isstr(x) && !isobj(x)) typeerr("Language ID should be string or object.");
     x = ikind(x) == IK_LOCALE ? x.d1 : needtag(tostring(x));
     s = locstring(x, 1); if (!instrs(seen, s)) { push(seen, s); push(l, x); }
   }
@@ -245,7 +245,7 @@ fn loclookup(p, l) {
   while (n) { r = lget(concat(p, joinstrs(w, 0, n))); if (r) return r; n -= 1; }
   return 0;
 }
-fn coerceopts(v) { return v == UNDEF ? 0 : toobject(v); }
+fn coerceopts(v) { if (v == NULL) nothis(); return v == UNDEF ? 0 : toobject(v); }
 fn matcheropt(o) { optidx(o, "localeMatcher", "lookup|best fit", 1); }
 fn i_supported(this, n, a) {
   var l = canonlist(a[0]), r = list(), i;
@@ -267,38 +267,45 @@ fn i_valuesof(this, n, a) {
 
 // ---- Intl.Locale ----
 fn stropt(o, name) { var v = o ? get(o, name) : UNDEF; return v == UNDEF ? 0 : flat(tostring(v)); }
-fn badopt(name, v) { rangeerr(cat3(cat3("Value ", tostring(v), " out of range for "), natpath(), concat(" options property ", name))); }
+fn badvalue(name, v) { rangeerr(cat3(concat("Invalid ", name), " : ", tostring(v))); }
+fn badloc() { rangeerr("Incorrect locale information provided"); }
+fn badopt(name, v) {
+  var p = natpath();
+  if (streq(p, "Temporal.PlainTime.prototype.round") || streq(p, "Temporal.ZonedDateTime.prototype.round")) p = "Temporal.PlainDateTime.prototype.round";      // what V8 says
+  rangeerr(cat3(cat3("Value ", tostring(v), " out of range for "), p, concat(" options property ", name)));
+}
 fn subtagopt(o, name, k) {
   // language, script or region
   var v = stropt(o, name), l, s;
   if (!v) return 0;
-  l = lowertag(v); if (!l || l.llen != 1) badopt(name, v);
-  s = at(l, 0); if (!(k == 0 ? islang(s) : k == 1 ? isscript(s) : isregion(s))) badopt(name, v);
+  l = lowertag(v); if (!l || l.llen != 1) badloc();
+  s = at(l, 0); if (!(k == 0 ? islang(s) : k == 1 ? isscript(s) : isregion(s))) badloc();
   return s;
 }
-fn typeopt(o, l, name, key) { var v = stropt(o, name), t; if (!v) return 0; t = validtype(v); if (!t) badopt(name, v); kwset(l, key, canonu(key, t)); }
-fn listopt(o, l, name, key, vals) { var v = stropt(o, name); if (!v) return 0; if (segidx(v, vals) < 0) badopt(name, v); kwset(l, key, v); }
+fn typeopt(o, l, name, key) { var v = stropt(o, name), t; if (!v) return 0; t = validtype(v); if (!t) badloc(); kwset(l, key, canonu(key, t)); }
+fn listopt(o, l, name, key, vals) { var v = stropt(o, name); if (!v) return 0; if (segidx(v, vals) < 0) rangeerr(cat3(cat3("Value ", v, " out of range for locale options property "), name, "")); kwset(l, key, v); }
 fn mklocale(l, nt) { var o = inew(IK_LOCALE, nt); o.d1 = l; return o; }
 fn l_ctor(this, n, a) {
   var nt = NT, r, l, o, v, i, x, any = 0;
   if (nt == UNDEF) typeerr("Constructor Intl.Locale requires 'new'");
   r = inew(IK_LOCALE, nt); v = a[0];
-  if (!isstr(v) && !isobj(v)) typeerr("Incorrect locale information provided");
+  if (!isstr(v) && !isobj(v)) typeerr("First argument to Intl.Locale constructor can't be empty or missing");
   if (ikind(v) == IK_LOCALE) x = locstring(v.d1, 1); else x = tostring(v);
-  o = coerceopts(a[1]); l = needtag(x);
+  o = coerceopts(a[1]); if (!flat(x).slen) rangeerr("First argument to Intl.Locale constructor can't be empty or missing");
+  l = parsetag(x); if (!l) badloc();
   v = subtagopt(o, "language", 0); if (v) { l.llang = v; any = 1; }
   v = subtagopt(o, "script", 1); if (v) { l.lscr = v; any = 1; }
   v = subtagopt(o, "region", 2); if (v) { l.lreg = v; any = 1; }
   v = stropt(o, "variants");
   if (v) {
-    x = lowertag(v); if (!x) badopt("variants", v);
+    x = lowertag(v); if (!x) badloc();
     l.lvars = list(); any = 1;
-    for (i = 0; i < x.llen; i++) { if (!isvariant(at(x, i)) || instrs(l.lvars, at(x, i))) badopt("variants", v); push(l.lvars, at(x, i)); }
+    for (i = 0; i < x.llen; i++) { if (!isvariant(at(x, i)) || instrs(l.lvars, at(x, i))) badloc(); push(l.lvars, at(x, i)); }
   }
   if (any) canonid(l);
   typeopt(o, l, "calendar", "ca"); typeopt(o, l, "collation", "co");
   v = stropt(o, "firstDayOfWeek");
-  if (v) { if (v.slen == 1 && v[4] >= '0' && v[4] <= '7') v = weekdayid(v[4] - '0'); x = validtype(v); if (!x) badopt("firstDayOfWeek", v); kwset(l, "fw", canonu("fw", x)); }
+  if (v) { if (v.slen == 1 && v[4] >= '0' && v[4] <= '7') v = weekdayid(v[4] - '0'); x = validtype(v); if (!x) badloc(); kwset(l, "fw", canonu("fw", x)); }
   listopt(o, l, "hourCycle", "hc", "h11|h12|h23|h24"); listopt(o, l, "caseFirst", "kf", "upper|lower|false");
   v = o ? get(o, "numeric") : UNDEF; if (v != UNDEF) kwset(l, "kn", truthy(v) ? "" : "false");
   typeopt(o, l, "numberingSystem", "nu");

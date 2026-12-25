@@ -152,7 +152,7 @@ fn mkdtf(locs, o, required, dflt, zone) {
   // zone: the time zone of a ZonedDateTime that is formatted, or 0
   var x = alloc(T_VEC, 34), l, ca, nu, h12, hc, r, v, z, i, f, need = 1, k, c, ex = 0, hd;
   l = canonlist(locs); o = coerceopts(o); matcheropt(o);
-  ca = stropt(o, "calendar"); if (ca) { v = validtype(ca); if (!v) badopt("calendar", ca); ca = canonu("ca", v); }
+  ca = stropt(o, "calendar"); if (ca) { v = validtype(ca); if (!v) badvalue("calendar", ca); ca = canonu("ca", v); }
   nu = nuopt(o);
   v = rawopt(o, "hour12"); h12 = v == UNDEF ? -1 : truthy(v);
   hc = optidx(o, "hourCycle", "h11|h12|h23|h24", -1); if (h12 >= 0) hc = -1;
@@ -185,7 +185,7 @@ fn mkdtf(locs, o, required, dflt, zone) {
   optidx(o, "formatMatcher", "basic|best fit", 1);
   x.dxds = optidx(o, "dateStyle", "full|long|medium|short", -1) + 1; x.dxts = optidx(o, "timeStyle", "full|long|medium|short", -1) + 1;
   if (x.dxds || x.dxts) {
-    if (ex) typeerr("Can't set other date or time options when dateStyle or timeStyle is used");
+    if (ex) typeerr("Invalid option : option");
     if (required == DR_DATE && x.dxts) typeerr("Invalid option : timeStyle");
     if (required == DR_TIME && x.dxds) typeerr("Invalid option : dateStyle");
     x.dxpat = stylepat(x, x.dxds, x.dxts, 1);
@@ -201,14 +201,15 @@ fn mkdtf(locs, o, required, dflt, zone) {
 
 // ---- a moment to format: local day, nanoseconds of the day, zone offset; kind: -1 a time value, otherwise a Temporal kind ----
 fields 2 { mted, mtns, mtoff, mtkind, mtcal, mtms }
+fn notemp(v) { typeerr(concat("Invalid argument for Temporal ", describe(v))); }
 fn momentof(x, v) {
   var m = alloc(T_VEC, 10), k = tkind(v), t;
   m.mtkind = k; m.mtcal = -1;
-  if (k == TK_ZDT) typeerr("Temporal.ZonedDateTime is not supported in DateTimeFormat");
+  if (k == TK_ZDT) notemp(v);
   if (k == TK_DUR) k = -1;
   if (k == TK_DATE || k == TK_DT || k == TK_YM || k == TK_MD) {
     m.mted = v.d1; m.mtns = k == TK_DT ? v.d2 : NSD / 2; m.mtcal = v.d3;
-    if (v.d3 != x.dxcal && (v.d3 != C_ISO || k == TK_YM || k == TK_MD)) rangeerr("the calendar of the value does not match the calendar of the format");
+    if (v.d3 != x.dxcal && (v.d3 != C_ISO || k == TK_YM || k == TK_MD)) rangeerr("Mismatched calendars.");
     return m;
   }
   if (k == TK_TIME) { m.mted = 0; m.mtns = v.d2; return m; }
@@ -222,7 +223,7 @@ fn momentof(x, v) {
   return setmoment(x, m, t);
 }
 fn setmoment(x, m, t) { m.mtms = t; m.mtoff = tzoff(x.dxzone, t); t += m.mtoff; m.mted = fdiv(t, NSD); m.mtns = fmodi(t, NSD); return m; }
-fn momentpat(x, k) {
+fn momentpat(x, k, v) {
   var r;
   switch (k) {
     case TK_DATE: r = kindpat(x, DR_DATE, 0);
@@ -233,7 +234,7 @@ fn momentpat(x, k) {
     case TK_INST: r = kindpat(x, DR_ANY, 1);
     default: return x.dxpat;
   }
-  if (!r) typeerr("the format has no field that the value has");
+  if (!r) notemp(v);
   return r;
 }
 
@@ -512,13 +513,13 @@ fn drange(x, a, b, p) {
 }
 fn dprange(this, a) {
   var x = ineed(this, IK_DATE).d1, u, v, l, m;
-  if (a[0] == UNDEF || a[1] == UNDEF) typeerr("startDate or endDate cannot be undefined");
+  if (a[0] == UNDEF || a[1] == UNDEF) typeerr("Invalid time value");
   u = a[0]; v = a[1];
   if (tkind(u) < 0) u = tonumber(u); if (tkind(v) < 0) v = tonumber(v);
-  if (tkind(u) != tkind(v)) typeerr("the two ends of a range must be of the same type");
-  if (tkind(u) >= TK_DATE && tkind(u) != TK_TIME && tkind(u) != TK_ZDT) if (u.d3 != v.d3) rangeerr("the two ends of a range have different calendars");
+  if (tkind(u) != tkind(v)) notemp(v);
+  if (tkind(u) >= TK_DATE && tkind(u) != TK_TIME && tkind(u) != TK_ZDT) if (u.d3 != v.d3) rangeerr("Mismatched calendars.");
   l = momentof(x, u); m = momentof(x, v);
-  return drange(x, l, m, momentpat(x, l.mtkind));
+  return drange(x, l, m, momentpat(x, l.mtkind, u));
 }
 
 // ---- Intl.DateTimeFormat ----
@@ -536,7 +537,7 @@ fn needdt(v) {
   if (ikind(v) != IK_DATE && isobj(v)) if (ordinst(v, get(iproto(IK_DATE), "constructor"))) v = get(v, fbsym());
   return ineed(v, IK_DATE).d1;
 }
-fn dt_parts(x, v) { var m = momentof(x, v); return dparts(x, m, momentpat(x, m.mtkind)); }
+fn dt_parts(x, v) { var m = momentof(x, v); return dparts(x, m, momentpat(x, m.mtkind, v)); }
 fn dt_bound(this, n, a) { return joinparts(dt_parts(CALLEE.d4, a[0])); }
 fn dt_format(this, n, a) { var x = needdt(this); if (!x.dxbound) { x.dxbound = mknative(&dt_bound, "", 1); x.dxbound.d4 = x; } return x.dxbound; }
 fn dt_toparts(this, n, a) { var x = ineed(this, IK_DATE).d1; return dpartsarr(dt_parts(x, a[0]), 0); }

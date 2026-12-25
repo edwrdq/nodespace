@@ -144,7 +144,7 @@ fn mkcoll(locs, o) {
   var x = alloc(T_VEC, 34), l, v, co, kn, kf, r;
   l = canonlist(locs); o = coerceopts(o);
   x.clusage = optidx(o, "usage", "sort|search", 0); matcheropt(o);
-  v = stropt(o, "collation"); co = 0; if (v) { co = validtype(v); if (!co) badopt("collation", v); co = canonu("co", co); }
+  v = stropt(o, "collation"); co = 0; if (v) { co = validtype(v); if (!co) badvalue("collation", v); co = canonu("co", co); }
   v = rawopt(o, "numeric"); kn = v == UNDEF ? -1 : truthy(v);
   kf = optidx(o, "caseFirst", "false|upper|lower", -1);
   l = picklocale(l); r = rlreq; x.clco = "default";

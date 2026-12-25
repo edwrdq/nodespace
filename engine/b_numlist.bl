@@ -17,7 +17,7 @@ fn strlist(v) {
   p = iteropen(v);
   while (1) {
     e = iterstep(p); if (!e) break;
-    if (!isstr(e)) { iterclosequiet(p); typeerr("Iterable yielded a value which is not a string"); }
+    if (!isstr(e)) { iterclosequiet(p); typeerr(cat3("Iterable yielded ", describe(e), " which is not a string")); }
     push(l, flat(e));
   }
   sp = s;
@@ -92,9 +92,9 @@ fn relparts(x, v, unit) {
   var i, l, r, t, s, neg;
   v = tonumber(v); s = flat(tostring(unit));
   i = segidx(s, "second|minute|hour|day|week|month|quarter|year"); if (i < 0) i = segidx(s, "seconds|minutes|hours|days|weeks|months|quarters|years");
-  if (i < 0) rangeerr(concat("Invalid unit argument for format() '", concat(s, "'")));
+  if (!finite(v)) rangeerr(cat3("Value need to be finite number for ", natpath(), "()"));
+  if (i < 0) rangeerr(cat3(cat3("Invalid unit argument for ", natpath(), "() '"), s, "'"));
   rfunit = nthword("second|minute|hour|day|week|month|quarter|year", i);
-  if (!finite(v)) rangeerr("The number of units must be finite");
   l = list(); neg = isneg(v);
   if (x.lftype) {
     // like ICU, to two digits after the point

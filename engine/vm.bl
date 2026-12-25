@@ -114,7 +114,7 @@ fn boundargs(base, n, l) {
   sp += k;
 }
 fn callnative(base, n, nt) {
-  var f = base[0], i, r;
+  var f = base[0], i, r, h = CALLEE;
   if (f.nrealm != realm) return crossnative(base, n, nt);
   for (i = n; i < 5; i++) base[i + 2] = UNDEF;
   sp = base + 2 + (n < 5 ? 5 : n);
@@ -123,7 +123,7 @@ fn callnative(base, n, nt) {
   i = realm;
   r = icall(f.d0, base[1], n, base + 2);
   if (realm != i) setrealm(i);
-  sp = base;
+  sp = base; CALLEE = h;        // errors after a getter or a callback name the function that is still running
   return r;
 }
 // flag: 1 = the frame was entered through run(), 2 = a constructor call, 4 = the caller may belong to another realm

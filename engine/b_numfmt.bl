@@ -15,7 +15,7 @@ fn picklocale(l) {
 }
 fn langnum(l) { var i = intllang(l.llang); return i < 0 ? 0 : i; }
 fn isnumsys(s) { return streq(s, "latn") || lget(concat("D", s)) != 0; }
-fn nuopt(o) { var v = stropt(o, "numberingSystem"), t; if (!v) return 0; t = validtype(v); if (!t) badopt("numberingSystem", v); return canonu("nu", t); }
+fn nuopt(o) { var v = stropt(o, "numberingSystem"), t; if (!v) return 0; t = validtype(v); if (!t) badvalue("numberingSystem", v); return canonu("nu", t); }
 fn picknu(l, opt) {
   // the numbering system: the option, the -u-nu- keyword, the locale's own; keeps the keyword in l if it was used
   var k = rlreq ? kwget(rlreq, "nu") : 0, r = at(splitstr(localnus(l), ' '), 0);
@@ -85,8 +85,8 @@ fn digitopts(x, o, dmin, dmax) {
   else x.nxround = p == 1 ? NR_MORE : p == 2 ? NR_LESS : sd ? NR_SIGNIFICANT : NR_FRACTION;
   x.nxprio = p;
   if (i != 1) {
-    if (x.nxround != NR_FRACTION) typeerr("roundingIncrement can only be used with fraction digits");
-    if (x.nxminf != x.nxmaxf) rangeerr("roundingIncrement needs equal minimum and maximum fraction digits");
+    if (x.nxround != NR_FRACTION) typeerr("RoundingType is not fractionDigits");
+    if (x.nxminf != x.nxmaxf) rangeerr("maximumFractionDigits value is out of range.");
   }
 }
 fn iscurrency(s) { s = flat(lowercase(flat(s))); return s.slen == 3 && letters(s); }
@@ -117,7 +117,7 @@ fn mknf(locs, o) {
   x.nxcurd = optidx(o, "currencyDisplay", "code|symbol|narrowSymbol|name", 1);
   x.nxacct = optidx(o, "currencySign", "standard|accounting", 0);
   u = stropt(o, "unit");
-  if (!u) { if (x.nxstyle == 3) typeerr("Unit is required with unit style."); } else if (!isunit(u)) rangeerr(concat("Invalid unit argument for Intl.NumberFormat() '", concat(u, "'")));
+  if (!u) { if (x.nxstyle == 3) typeerr(cat3("Invalid unit argument for ", natpath(), "() ''")); } else if (!isunit(u)) rangeerr(cat3(cat3("Invalid unit argument for ", natpath(), "() '"), u, "'"));
   x.nxunitd = optidx(o, "unitDisplay", "short|narrow|long", 0);
   if (x.nxstyle == 2) x.nxcur = flat(uppercase(flat(v)));
   if (x.nxstyle == 3) x.nxunit = u;
@@ -534,11 +534,12 @@ fn rangeparts(x, va, vb) {
   copyrange(r, b, k, m, 1); copyrange(r, b, m, b.llen, 2);
   return r;
 }
-fn rangeargs(a) {
+fn rangeargs(a, name) {
+  // the two ends as saved values; name is what the messages add to start and end
   var x, y, l = list();
-  if (a[0] == UNDEF || a[1] == UNDEF) typeerr("start and end of a range must be given");
+  for (x = 0; x < 2; x++) if (a[x] == UNDEF) typeerr(cat3(x ? "Invalid end" : "Invalid start", name, " : undefined"));
   x = a[1]; nvset(a[0]); push(l, nvsave()); nvset(x); push(l, nvsave());
-  if (at(l, 0)[2] == NV_NAN || at(l, 1)[2] == NV_NAN) rangeerr("Invalid argument: NaN");
+  for (x = 0; x < 2; x++) if (at(l, x)[2] == NV_NAN) rangeerr(cat3(cat3(x ? "Invalid end" : "Invalid start", name, " : "), describe(a[x]), ""));
   return l;
 }
 
@@ -561,8 +562,8 @@ fn neednf(v) {
 fn nf_bound(this, n, a) { var x = CALLEE.d4; nvset(a[0]); return joinparts(nfparts(x, 0)); }
 fn nf_getformat(this, n, a) { var x = neednf(this); if (!x.nxbound) { x.nxbound = mknative(&nf_bound, "", 1); x.nxbound.d4 = x; } return x.nxbound; }
 fn nf_parts(this, n, a) { var x = neednf(this); nvset(a[0]); return partsarr(nfparts(x, 0), 0); }
-fn nf_range(this, n, a) { var x = ineed(this, IK_NUMBER).d1, l; l = rangeargs(a); return joinparts(rangeparts(x, at(l, 0), at(l, 1))); }
-fn nf_rangeparts(this, n, a) { var x = ineed(this, IK_NUMBER).d1, l; l = rangeargs(a); return partsarr(rangeparts(x, at(l, 0), at(l, 1)), 1); }
+fn nf_range(this, n, a) { var x = ineed(this, IK_NUMBER).d1, l; l = rangeargs(a, ""); return joinparts(rangeparts(x, at(l, 0), at(l, 1))); }
+fn nf_rangeparts(this, n, a) { var x = ineed(this, IK_NUMBER).d1, l; l = rangeargs(a, ""); return partsarr(rangeparts(x, at(l, 0), at(l, 1)), 1); }
 fn nthword(l, i) { return at(splitstr(l, '|'), i); }
 fn resdigits(o, x) {
   createdata(o, "minimumIntegerDigits", mkint(x.nxmini));
@@ -610,7 +611,7 @@ fn prcat(x) { if (nvK) return 5; roundvalue(x); return plcat(x, x.nxstyle); }
 fn pr_select(this, n, a) { var x = ineed(this, IK_PLURAL).d1; nvset(a[0]); return catname(prcat(x)); }
 fn pr_range(this, n, a) {
   var x = ineed(this, IK_PLURAL).d1, l, i, j, s;
-  l = rangeargs(a); nvload(at(l, 0)); i = prcat(x); nvload(at(l, 1)); j = prcat(x);
+  l = rangeargs(a, "Range"); nvload(at(l, 0)); i = prcat(x); nvload(at(l, 1)); j = prcat(x);
   s = igetbare(x, "R"); return catname(s[i * 6 + j + 4] - '0');
 }
 fn plcats(li, ord) {

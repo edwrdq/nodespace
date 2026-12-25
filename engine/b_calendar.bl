@@ -131,7 +131,7 @@ fn eratoyear(c, e, y) {
     case C_PERSIAN: if (streq(e, "ap")) return y;
     case C_ICIVIL, C_ITBLA, C_IUMAL: if (streq(e, "ah")) return y; if (streq(e, "bh")) return 1 - y;
   }
-  rangeerr(concat("Invalid era: ", e));
+  rangeerr("Temporal error: Unknown era.");
 }
 
 // ---- date arithmetic ----
@@ -146,21 +146,22 @@ fn addmonths(c, y, m, k) {
   aY = y; aM = m;
 }
 fn inlimits(ed) { return ed >= -100000001 && ed <= 100000000; }
-fn needlimits(ed) { if (!inlimits(ed)) rangeerr("date is outside the supported range"); return ed; }
+fn needlimits(ed) { if (!inlimits(ed)) rangeerr("Temporal error: Date is not within ISO date time limits."); return ed; }
 // a date plus years, months, weeks and days; reject: do not adjust a day that does not exist
 fn caladd(c, ed, y, m, w, d, reject) {
   var k, cd, n;
   if (y || m) {
     caldate(c, ed); cd = cD; k = mcode(c, cY, cM); y += cY;
-    if (iabs(y) > 1000000 || iabs(m) > 10000000) rangeerr("date is outside the supported range");
+    if (iabs(y) > 1000000 || iabs(m) > 10000000) rangeerr("Temporal error: Date is not within ISO date time limits.");
     n = mord(c, y, k);
-    if (!n) { if (reject) rangeerr("this month does not exist in the resulting year"); n = mordcon(c, y, k); }
+    if (!n) { if (reject) rangeerr("Temporal error: MonthCode was not valid for the current calendar."); n = mordcon(c, y, k); }
     addmonths(c, y, n, m);
     n = dim(c, aY, aM);
-    if (cd > n) { if (reject) rangeerr("this day does not exist in the resulting month"); cd = n; }
+    if (cd > n) { if (reject) rangeerr("Temporal error: day value is not in a valid range."); cd = n; }
     ed = ymstart(c, aY, aM) + cd - 1;
   }
-  return needlimits(ed + 7 * w + d);
+  ed += 7 * w + d; if (!inlimits(ed) && (w || d)) rangeerr("Temporal error: epoch days exceed maximum range.");
+  return needlimits(ed);
 }
 var uY, uM, uW, uD;
 fn beyond(sign, y, m, d, y2, m2, d2) { return y != y2 ? (y > y2) == (sign > 0) : m != m2 ? (m > m2) == (sign > 0) : d != d2 && (d > d2) == (sign > 0); }

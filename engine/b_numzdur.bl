@@ -20,7 +20,7 @@ fn mkdf(locs, opts) {
     always = 1 - optidx(opts, tokey(concat(k, "Display")), "always|auto", 1 - always);
     if (always && i > 6 && s == DS_NUMERIC) rangeerr(concat("Invalid value for option ", concat(k, "Display: always")));
     if (prev >= DS_NUMERIC) {
-      if (s < DS_NUMERIC) rangeerr(concat("Invalid style for ", k));
+      if (s < DS_NUMERIC) rangeerr(concat("Invalid object : ", describe(opts)));
       if (i == 5 || i == 6) s = DS_2DIGIT;
     }
     push(x.dfunits, s); push(x.dfshow, always); prev = s;
@@ -31,7 +31,7 @@ fn mkdf(locs, opts) {
 }
 fn durarg(v) {
   if (tkind(v) == TK_DUR) return v.d1;
-  if (!isstr(v) && !isobj(v)) typeerr("expected a string or an object");
+  if (!isstr(v) && !isobj(v)) typeerr("Temporal error: Duration argument must be Duration or string.");
   return todur(v).d1;
 }
 fn dfparts(x, d) {

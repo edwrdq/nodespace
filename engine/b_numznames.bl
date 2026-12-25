@@ -5,10 +5,10 @@ fn dn_ctor(this, n, a) {
   var o, x, l, opts;
   if (NT == UNDEF) typeerr("Constructor Intl.DisplayNames requires 'new'");
   o = inew(IK_NAMES, NT); x = alloc(T_VEC, 34); l = canonlist(a[0]); opts = a[1];
-  if (!isobj(opts)) typeerr("Intl.DisplayNames needs an options object");
+  if (!isobj(opts)) typeerr("invalid_argument");
   matcheropt(opts); x.dnstyle = optidx(opts, "style", "narrow|short|long", 2);
   x.dntype = optidx(opts, "type", "language|region|script|currency|calendar|dateTimeField", -1);
-  if (x.dntype < 0) typeerr("Required option \"type\" must not be undefined");
+  if (x.dntype < 0) typeerr("invalid_argument");
   x.dnfall = optidx(opts, "fallback", "code|none", 0); x.dndial = optidx(opts, "languageDisplay", "dialect|standard", 0);
   setloc(x, picklocale(l)); o.d1 = x;
   return o;
@@ -62,7 +62,7 @@ fn dn_of(this, n, a) {
     case DN_CAL: s = validtype(s); if (!s) bad = 1; else { s = canonu("ca", s); if (streq(flat(c), lowercase(flat(c))) && !streq(flat(c), "islamicc")) { r = dnlookup(x, "Da", s); if (!r) c = streq(s, "gregory") ? "gregorian" : streq(s, "ethioaa") ? "ethiopic-amete-alem" : s; } }
     default: if (segidx(s, "era|year|quarter|month|weekOfYear|weekday|day|dayPeriod|hour|minute|second|timeZoneName") < 0) bad = 1; else r = dnlookup(x, "Df", s);
   }
-  if (bad) rangeerr(concat("Invalid argument to Intl.DisplayNames.prototype.of: ", tostring(a[0])));
+  if (bad) rangeerr("invalid_argument");
   return r ? r : x.dnfall ? UNDEF : c;
 }
 fn dn_resolved(this, n, a) {

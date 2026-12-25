@@ -19,7 +19,7 @@ Work in this order, then start again; never let the test262 rate drop.
 3. Intl: all services exist. Known gaps: `formatRange` picks other fields than ICU in rare cases, generic zone names with a country ("Côte d'Ivoire Time").
 4. Agents and Atomics.waitAsync: done.
 5. test262 failures: none left.
-6. Random programs against node: `tests/fuzz_js.py` (shrink with `tests/fuzz_js_shrink.py`), `fuzz_syntax.py`, `fuzz_api.py` (calls of every built-in with odd arguments: `COUNT SEED PARTS -v`, and `Temporal` or `Intl` for those: only the wording of errors still differs there), `fuzz_intl.py` (`COUNT SEED dtf` for dates), `fuzz_dates.py`, `fuzz_numbers.py`. What is left of `fuzz_js` with other seeds is wording of a few error messages.
+6. Random programs against node: `tests/fuzz_js.py` (shrink with `tests/fuzz_js_shrink.py`), `fuzz_syntax.py`, `fuzz_api.py` (calls of every built-in with odd arguments: `COUNT SEED PARTS -v`, and `Temporal` or `Intl` for those: a few hundred of 100,000 calls differ, mostly in the wording of errors), `fuzz_intl.py` (`COUNT SEED dtf` for dates), `fuzz_dates.py`, `fuzz_numbers.py`. What is left of `fuzz_js` with other seeds is wording of a few error messages.
 
 Where things are: `engine/b_math.bl` Math functions, `b_callsite.bl` error messages, `b_numfmt.bl`, `b_tzformat.bl` dates, `b_numzcoll.bl` collation, `b_num*.bl` other Intl services; generated tables in `*data.bl` and `unicode.bl` (scripts in `tools/gen_*.js`).
 
