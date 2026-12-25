@@ -7,6 +7,7 @@ const [program, out, expected] = process.argv.slice(2);
 const ROOT = path.resolve(__dirname, '..', 'build', 'npm'), files = new Map(), links = {};
 function pkgOf(file) { for (let d = path.dirname(file); d.length >= ROOT.length; d = path.dirname(d)) if (fs.existsSync(d + '/package.json') && JSON.parse(fs.readFileSync(d + '/package.json')).name) return d; }
 const isESM = f => !fs.existsSync(f) || !/js$/.test(f) || f.endsWith('.mjs') || /^\s*(import|export)\b\s*[\w{*"'$]/m.test(fs.readFileSync(f, 'utf8'));
+const BROWSER = fs.readFileSync(program, 'utf8').startsWith('// shims, browser');
 function browserMap(file) {
   // the "browser" field: replacements for files that need Node
   const d = pkgOf(file); if (!d) return null;
@@ -20,6 +21,16 @@ function resolve(from, name) {
   if (isBuiltin(name)) try { return createRequire(from).resolve(name + '/'); } catch { return null; }      // the package of that name made for browsers
   let r; try { r = createRequire(from).resolve(name); } catch { return null; }
   if (isBuiltin(r)) return null;
+  if (!name.startsWith('.') && name === (name[0] === '@' ? name.split('/').slice(0, 2).join('/') : name.split('/')[0])) {
+    // "browser" may also name one file to use for the whole package (for programs that start with "// shims, browser files")
+    const d = pkgOf(r), b = d && JSON.parse(fs.readFileSync(d + '/package.json')).browser;
+    if (typeof b === 'string' && BROWSER && !b.includes('min')) { const f = fileOf(path.resolve(d, b)); let ok = isFile(f) && !isESM(f); if (ok) try { new vm.Script('(function () {' + fs.readFileSync(f, 'utf8') + '\n})'); } catch { ok = false; } if (ok) return f; }
+  }
+  if (!name.startsWith('.') && isFile(r) && r.endsWith('.js')) try { new vm.Script('(function () {' + fs.readFileSync(r, 'utf8') + '\n})'); } catch {
+    // node may load an ES module here; take what the package has for "require" instead, if it has that
+    const d = pkgOf(r), pick = e => { if (!e || typeof e === 'string') return e; for (const k in e) if (['node', 'require', 'default'].includes(k)) { const x = pick(e[k]); if (x) return x; } };
+    const f = d && pick((JSON.parse(fs.readFileSync(d + '/package.json')).exports || {})['.']); if (f) r = path.resolve(d, f);
+  }
   const t = browserMap(r);
   if (t) for (const k in t.b) if (k.startsWith('.') && [k, k + '.js', k + '/index.js'].some(x => path.resolve(t.d, x) === r)) {
     if (t.b[k] === false) return '(empty)';
@@ -78,6 +89,11 @@ function fileOf(f) {
 }
 function resolveImport(spec, base) {
   // the entry for ES modules: conditions "module", "browser", "import" and "default"
+  if (spec[0] === '#') {
+    // the package's own "imports"
+    const d = pkgOf(base), m = JSON.parse(fs.readFileSync(d + '/package.json')).imports || {}, one = e => typeof e === 'string' ? e : one(e.browser || e.default || e.import);
+    if (m[spec]) return fileOf(path.resolve(d, one(m[spec])));
+  }
   const parts = spec.split('/'), n = spec[0] === '@' ? 2 : 1, pkg = parts.slice(0, n).join('/'), sub = ['.', ...parts.slice(n)].join('/');
   let d = path.dirname(base); while (!fs.existsSync(d + '/node_modules/' + pkg + '/package.json')) { if (d === '/') throw new Error('no package ' + pkg); d = path.dirname(d); }
   d += '/node_modules/' + pkg;

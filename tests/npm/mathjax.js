@@ -1,0 +1,9 @@
+// shims
+globalThis.PACKAGE_VERSION = '3.2.1';
+const { mathjax } = require('mathjax-full/js/mathjax.js'), { TeX } = require('mathjax-full/js/input/tex.js'), { SVG } = require('mathjax-full/js/output/svg.js'), { CHTML } = require('mathjax-full/js/output/chtml.js'), { MathML } = require('mathjax-full/js/input/mathml.js');
+const { liteAdaptor } = require('mathjax-full/js/adaptors/liteAdaptor.js'), { RegisterHTMLHandler } = require('mathjax-full/js/handlers/html.js'), { AllPackages } = require('mathjax-full/js/input/tex/AllPackages.js'), { SerializedMmlVisitor } = require('mathjax-full/js/core/MmlTree/SerializedMmlVisitor.js'), { STATE } = require('mathjax-full/js/core/MathItem.js');
+const p = x => console.log(x), adaptor = liteAdaptor(); RegisterHTMLHandler(adaptor);
+const tex = new TeX({ packages: AllPackages.filter(x => x !== 'bussproofs') }), svg = mathjax.document('', { InputJax: tex, OutputJax: new SVG({ fontCache: 'none' }) }), visitor = new SerializedMmlVisitor();
+const list = ['x^2 + \\sqrt[3]{y}', '\\frac{a}{b} = \\sum_{i=0}^{\\infty} \\binom{n}{i}', '\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}', '\\int_0^1 \\mathbb{R} \\alpha\\,dx \\quad \\text{for all } x \\in \\{1,\\dots\\}', '\\left( \\overline{ab} \\right) \\hat{x} \\mathcal{L}', '\\begin{align} a &= b \\tag{1}\\\\ c &\\le d \\end{align}', '\\ce{H2O + CO2 -> H2CO3}', '\\unknown', '\\frac{1}', '{a', '\\color{red}{x} \\newcommand{\\foo}[1]{#1^2} \\foo{y}'];
+for (const t of list) { p(visitor.visitTree(svg.convert(t, { display: true, end: STATE.CONVERT }))); const s = adaptor.outerHTML(svg.convert(t, { display: false })); p(s.length < 1500 ? s : s.length + s.slice(0, 700)) }
+const ch = mathjax.document('', { InputJax: new TeX(), OutputJax: new CHTML({ fontURL: 'x' }) }); p(adaptor.outerHTML(ch.convert(list[0]))); p(adaptor.textContent(ch.outputJax.styleSheet(ch)).length);

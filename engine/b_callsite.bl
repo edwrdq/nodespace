@@ -28,12 +28,13 @@ fn sitenode(s) {
 fn sitetext(s, iter) {
   var n, r = 0;
   if (s[1] == 0 - 3) return concat(ivtext(), concat(ivtext(), ivtext()));
+  if (s[1] == 0 - 6) return 0;
   if (s[1] == 0 - 4) return ".catch";
   if (s[1] == 0 - 5) return ".for";
   try {
     n = sitenode(s);
     if (s[2]) if (n.nk == N_OPTCHAIN && !isparen(n)) n = n.na;
-    if (iter && (n.nk == N_CALL || n.nk == N_NEW)) r = concat(showp(n.na, 1), " is not a function or its return value"); else r = showp(n, iter);
+    if (iter == 1 && (n.nk == N_CALL || n.nk == N_NEW)) r = concat(showp(n.na, 1), " is not a function or its return value"); else r = showp(n, iter);
   } catch (e) { r = 0; }
   peeking = 0;
   return r;
@@ -121,7 +122,8 @@ fn notapplied(how, f) {
 fn failcall(f, what) {
   // the callee of the current instruction cannot be called (or constructed)
   var s = sitehere(), t = 0;
-  if (s) t = sitetext(s, 0);
+  if (s) if (s[1] == 0 - 6) typeerr(concat(valsite(f), what));
+  if (s) if (s[3] >= 9) { t = s[3] == 9 ? sitetext(s, 2) : concat(sitetext(s, 0), "(...)"); what = s[3] == 9 ? " is not a function or its return value is not iterable" : " is not a function or its return value is not async iterable"; } else t = sitetext(s, 0);
   typeerr(concat(t ? t : describe(f), what));
 }
 fn notiterable(v, async) {
@@ -271,9 +273,13 @@ fn cantsetproto(o) {
 }
 fn cantprevent(o) { if (hastrap(o, "preventExtensions")) trapfalse("preventExtensions", -1); typeerr("Cannot prevent extensions"); }
 fn proxybad(name, text) { typeerr(cat3("'", name, cat3("' on proxy: trap ", text, ""))); }
+fn superword(f) {
+  if (ty0(f) == T_FUNC || ty0(f) == T_NATIVE || ty0(f) == T_BOUND) { f = plainprop(f, "name"); return isstr(f) && f.slen ? f : "null"; }
+  return describe(f);
+}
 fn notsuper(f) {
   var n = fp.ffunc.d0.fname;
-  typeerr(cat3("Super constructor ", f == FunctionProto ? "null" : describe(f), isstr(n) && n.slen ? cat3(" of class '", n, "' is not a constructor") : " of anonymous class is not a constructor"));
+  typeerr(cat3("Super constructor ", superword(f), isstr(n) && n.slen ? cat3(" of ", n, " is not a constructor") : " of anonymous class is not a constructor"));
 }
 fn notresult(v) { typeerr(cat3("Iterator result ", describe(v), " is not an object")); }
 fn cut1000(s) { s = flat(s); return s.slen > 1000 ? concat(substr(s, 0, 1000), newlistcp(0x2026)) : s; }

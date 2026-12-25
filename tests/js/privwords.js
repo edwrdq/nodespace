@@ -1,0 +1,19 @@
+// errors about private members, iterated calls, defaults of patterns and computed keys; long private names
+const t=(f,n)=>{try{const r=f();console.log(n||'','ok',typeof r)}catch(e){console.log(n||'',e.name+': '+e.message)}};
+class A{ #f=1; #m(){} get #g(){return 1} set #s(v){} get #b(){return 1} set #b(v){} static #sf=1; static #sm(){} static get #sg(){return 1} *#gen(){}
+ static t(o){
+  t(()=>o.#f,'read field');t(()=>{o.#f=1},'write field');t(()=>{o.#f++},'inc field');t(()=>{o.#f+=1},'+= field');t(()=>o.#f(),'call field');t(()=>[...o.#f],'spread field');t(()=>o.#f`a`,'tag field');
+  t(()=>o.#m,'read method');t(()=>{o.#m=1},'write method');t(()=>{o.#m++},'inc method');t(()=>o.#m(),'call method');t(()=>{[o.#m]=[1]},'destr method');t(()=>[...o.#m],'spread method');t(()=>[...o.#m()],'spread call');t(()=>new o.#m,'new method');t(()=>{o.#m??=1},'??= m');
+  t(()=>o.#g,'read getter');t(()=>{o.#g=1},'write getter');t(()=>{o.#g++},'inc getter');t(()=>o.#g(),'call getter');
+  t(()=>o.#s,'read setter');t(()=>{o.#s=1},'write setter');t(()=>{o.#s++},'inc setter');t(()=>o.#s(),'call setter');t(()=>o.#s?.(),'?call setter');
+  t(()=>o.#b,'read both');t(()=>{o.#b=1},'write both');t(()=>{o.#b+=1},'+= both');
+  t(()=>o.#sf,'read sfield');t(()=>{o.#sf=1},'write sfield');t(()=>o.#sf(),'call sfield');t(()=>o.#sm,'read smethod');t(()=>{o.#sm=1},'write smethod');t(()=>o.#sm(),'call smethod');t(()=>o.#sg,'read sgetter');t(()=>{o.#sg=1},'write sgetter');
+  t(()=>[...o.#gen],'spread gen');t(()=>[...o.#f(2)],'spread call field');t(()=>o.#f in o,'in');t(()=>#f in o,'#in');t(()=>#sm in o,'#in sm');t(()=>#m in o,'#in m');
+ }}
+console.log('-- instance');A.t(new A);console.log('-- foreign');A.t({});console.log('-- class');A.t(A);console.log('-- 5');A.t(5);console.log('-- undefined');A.t(undefined);console.log('-- null');A.t(null);
+t(()=>{(class{ #m(){} static t(o){o.#m()} }).t({})});t(()=>{const Q=class{ #m(){} static t(o){o.#m()} };Q.t({})});t(()=>{const Q=class R{ #m(){} static t(o){o.#m()} };Q.t({})});t(()=>{(class{ static #m(){} static t(o){o.#m()} }).t({})});t(()=>{const Q=class{ static #m(){} static t(o){o.#m()} };Q.t({})});
+t(()=>{const Q=class{ #m(){} static t(o){o.#m()} };Q.t(null)});t(()=>{(class{ #m(){} static t(o){o.#m()} }).t(null)});t(()=>{(class{ #m(){} static t(o){#m in o} }).t(null)});
+t(()=>{class A{ #x=1; constructor(o){return o} };class B extends A{ #y=1; #m(){} };const o={};new B(o);new B(o)});t(()=>{class A{ constructor(o){return o} };class B extends A{ #m(){} };const o={};new B(o);new B(o)});t(()=>{class A{ constructor(o){return o} };class B extends A{ get #m(){} };const o={};new B(o);new B(o)});
+{const g=null,o={};t(()=>({[[...5]]:1}));t(()=>({[[...g]]:1}));t(()=>({[[...o.x()]]:1}));t(()=>({[(()=>o.x())()]:1}));t(()=>({[({})()]:1}));t(()=>({[({a:o.x()}).b]:1}));t(()=>{let {[o.x()]:a}=o});t(()=>{let a;({[o.x()]:a}=o)});t(()=>({[o[o.x()]]:1}));t(()=>({['a']:o.x()}));t(()=>({get [o.x()](){}}));t(()=>({[(()=>{let [{a}=g]=[]})()]:1}));t(()=>({[(([a])=>1)(5)]:1}));t(()=>({[new Set(5)]:1}));t(()=>({[Math.x()]:1}));t(()=>({[g.x]:1}));t(()=>({[1 in 5]:1}));t(()=>({[1 instanceof 5]:1}));t(()=>{class A{static [o.x()]=1}});t(()=>{class A{static x=o.x()}});t(()=>{class A extends o.x(){}});t(()=>({...o.x()}));t(()=>({[o]:o.x()}));t(()=>({x:{[o.x()]:1}}));t(()=>({[[1].map(5)]:1}));t(()=>({[o?.x()]:1}));t(()=>({[eval('o.x()')]:1}));t(()=>({m(){return {[super.x()]:1}}}).m());t(()=>({[o.x``]:1}));t(()=>({[parseInt()()]:1}));t(()=>({[Symbol()()]:1}));t(()=>({[1n()]:1}));t(()=>({[true()]:1}));t(()=>({[(class{})()]:1}));t(()=>({[new (()=>1)]:1}));t(()=>({[new Symbol]:1}));}
+class Long { #aVeryLongNameThatIsPutTogetherFromManyParts1 = 1; #aVeryLongNameThatIsPutTogetherFromManyParts2 = 2; sum() { return this.#aVeryLongNameThatIsPutTogetherFromManyParts1 + this.#aVeryLongNameThatIsPutTogetherFromManyParts2; } }
+console.log(new Long().sum());

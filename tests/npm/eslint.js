@@ -1,0 +1,6 @@
+// shims, browser files
+const { Linter } = require('eslint/universal'), espree = require('espree'), esquery = require('esquery'); const p = x => console.log(typeof x === "string" ? x : JSON.stringify(x));
+const L = new Linter(), code = 'var a = 1;\nfunction f(x, y) { if (x == 2) { return a } else { return 3 } ; }\nlet s = "it\\\'s" + `x`; for (;;) { break }\nconst o = { "b": 1, c: c }; debugger; undefinedThing(); async () => { await 1 }\nswitch (a) { case 1: f(); case 2: }\n';
+const rules = Object.fromEntries('no-var prefer-const eqeqeq no-unused-vars no-undef semi quotes no-else-return no-extra-semi no-debugger no-fallthrough prefer-template object-shorthand quote-props curly complexity no-useless-escape no-redeclare max-lines-per-function indent no-magic-numbers arrow-body-style'.split(' ').map(r => [r, 'error']));
+const m = L.verify(code, { rules, languageOptions: { ecmaVersion: 2024, sourceType: 'module' } }); for (const x of m) p([x.ruleId, x.line, x.column, x.message]);
+p(L.verifyAndFix(code, { rules }).output); p(L.verify('let = ;', {})); p(esquery(espree.parse('a.b(c, d => d + 1)', { ecmaVersion: 2022 }), 'CallExpression > Identifier, ArrowFunctionExpression BinaryExpression[operator="+"]').map(n => [n.type, n.start]));

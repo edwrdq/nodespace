@@ -125,7 +125,7 @@ fn bindpattern(kind) {
         if (c == ',' || c == '}' || c == '=') {
           c = bindident(); if (kind) declare(c, kind);
           e = node(N_ID, c, 0, 0);
-          if (eat('=')) e = node(N_ASSIGNPAT, e, defexpr(), 0);
+          if (eat('=')) e = defpat(e);
           push(l, node(N_PROP, node(N_CONST, k, 0, 0), e, PK_INIT));
           if (!isp('}')) need(',');
           continue;
@@ -143,7 +143,9 @@ fn bindpattern(kind) {
   return node(N_ID, n, 0, 0);
 }
 fn defexpr() { var o = noin, r; noin = 0; r = assign(); noin = o; return r; }
-fn bindelem(kind) { var t = bindpattern(kind); if (eat('=')) return node(N_ASSIGNPAT, t, defexpr(), 0); return t; }
+fn bindelem(kind) { var t = bindpattern(kind); if (eat('=')) return defpat(t); return t; }
+// a target with a default value; nd: where the value starts, plus 1
+fn defpat(t) { var p = tpos, n = node(N_ASSIGNPAT, t, defexpr(), 0); n.nd = p + 1; return n; }
 // turn an already parsed expression into an assignment or parameter pattern
 fn topattern(n, binding) {
   var l, i, e, p;
@@ -159,7 +161,7 @@ fn topattern(n, binding) {
     case N_ASSIGN:
       if (isparen(n) || n.na != '=') synerr("Invalid destructuring assignment target");
       if (binding) n.nb = topattern(n.nb, 1); else if (n.nb.nk == N_CALL) synerr("Invalid destructuring assignment target");
-      n.nk = N_ASSIGNPAT; n.na = n.nb; n.nb = n.nc;
+      n.nk = N_ASSIGNPAT; n.na = n.nb; n.nb = n.nc; n.nc = 0; n.nd = n.nd + 1;
       return n;
     case N_ASSIGNPAT: if (binding) n.na = topattern(n.na, 1); return n;
     case N_ARRAY:

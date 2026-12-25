@@ -1,6 +1,7 @@
 // The few things of a browser that packages expect beside the language itself. Run before the program, in node and in the engine alike.
 (function (g) {
-  g.window = g.self = g.global = g; g.process = { env: { NODE_ENV: 'production' }, nextTick: function (f) { var a = Array.prototype.slice.call(arguments, 1); queueMicrotask(function () { f.apply(null, a); }); } };
+  g.performance = { now: function () { return 0; } }; g.crypto = { subtle: {}, getRandomValues: function (a) { for (var i = 0; i < a.length; i++) a[i] = i * 37 + 11; return a; } };
+  g.window = g.self = g.global = g; g.location = { href: 'http://localhost/', protocol: 'http:', pathname: '/', toString() { return this.href } }; g.process = { cwd: function () { return '/'; }, env: { NODE_ENV: 'production' }, nextTick: function (f) { var a = Array.prototype.slice.call(arguments, 1); queueMicrotask(function () { f.apply(null, a); }); } };
   g.URL = class URL { constructor(s) { const m = /^([a-z][a-z0-9+.-]*:)(\/\/([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s); if (!m) throw new TypeError('Invalid URL'); this.href = s; this.protocol = m[1]; this.host = this.hostname = m[3] || ''; this.pathname = m[4]; this.search = m[5] || ''; this.hash = m[6] || ''; } toString() { return this.href; } };
   g.TextEncoder = class TextEncoder {
     get encoding() { return 'utf-8'; }

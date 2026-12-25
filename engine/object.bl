@@ -8,7 +8,7 @@ const F_C = 4;
 const F_ACC = 8;
 fields 2 { getter, setter }                 // T_PAIR
 fields 2 { boxval, boxkind }                // T_BOX
-fields 2 { symdesc, symkind }               // T_SYM: kind 0 unique, 1 registered, 2 private
+fields 2 { symdesc, symkind, symcls, symstat }               // T_SYM: kind 0 unique, 1 registered, 2 private
 fields 2 { bigv }                           // T_BIGINT
 
 
@@ -37,7 +37,7 @@ var SYM_ITERATOR, SYM_ASYNCITERATOR, SYM_HASINSTANCE, SYM_TOPRIMITIVE, SYM_TOSTR
 fn mkbool(b) { return b ? TRUE : FALSE; }
 fn mkbig(n) { var b = alloc(T_BIGINT, 4); b.bigv = n; return b; }
 macro bigval(b) = b.bigv;
-fn newsym(desc, kind) { var s = alloc(T_SYM, 4); s.symdesc = desc; s.symkind = kind; return s; }
+fn newsym(desc, kind) { var s = alloc(T_SYM, 6); s.symdesc = desc; s.symkind = kind; return s; }
 fn newobj(t, p, n) { var o = alloc(t, n); o.proto = p; return o; }
 fn newplain() { var o = alloc(T_OBJ, 8); o.proto = ObjectProto; return o; }
 fn newtable() { return alloc(T_OBJ, 8); }

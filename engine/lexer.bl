@@ -86,7 +86,7 @@ fn next() {
   else if (isdigit(c) || (c == '.' && isdigit(src[cur + 1]))) readnumber();
   else if (c == '"' || c == '\'') readstring(c);
   else if (c == '`') { cur++; readtemplate(); }
-  else if (c == '#') { cur++; if (!idstart(curcp()) && src[cur] != '\\') synerr("Invalid or unexpected token"); tv = atomize(concat("#", readident())); tk = TK_PRIV; }
+  else if (c == '#') { cur++; if (!idstart(curcp()) && src[cur] != '\\') synerr("Invalid or unexpected token"); tv = atomize(flat(concat("#", readident()))); tk = TK_PRIV; }
   else {
     tk = TK_P; tv = c; d = src[cur + 1]; e = src[cur + 2]; n = 1;
     switch (c) {

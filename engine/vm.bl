@@ -648,16 +648,29 @@ fn freeze(o) {
   o.oflags = 1;
 }
 // ---- private names and class elements ----
+// a private method or accessor is missing: the error names the class
+fn nobrand(o, k) {
+  if (!k.symcls) return 0;
+  if (k.symstat) typeerr(concat("Receiver must be class ", k.symcls));
+  if (nullish(o)) reading(o, k.symcls);
+  typeerr(concat("Receiver must be an instance of class ", k.symcls));
+}
+fn privtwice(k) {
+  if (k.symcls) typeerr(cat3("Cannot initialize private methods of class ", k.symcls, " twice on the same object"));
+  typeerr(cat3("Cannot initialize ", k.symdesc, " twice on the same object"));
+}
 fn privget(o, k) {
   var p;
-  if (!isobj(o)) { if (nullish(o)) reading(o, k.symdesc); typeerr(cat3("Cannot read private member ", k.symdesc, " from an object whose class did not declare it")); };
+  if (!isobj(o)) { nobrand(o, k); if (nullish(o)) reading(o, k.symdesc); typeerr(cat3("Cannot read private member ", k.symdesc, " from an object whose class did not declare it")); };
   p = find(o, k);
+  if (!p) nobrand(o, k);
   if (!p) typeerr(concat("Cannot read private member ", concat(k.symdesc, " from an object whose class did not declare it")));
   if (p[2] >= F_ACC) { p = p[1].getter; if (p == UNDEF) typeerr(concat("'", concat(k.symdesc, "' was defined without a getter"))); return call0(p, o); }
   return p[1];
 }
 fn privset(o, k, v) {
   var p = isobj(o) ? find(o, k) : 0;
+  if (!p) { nobrand(o, k); if (nullish(o)) typeerr(cat3("Cannot set properties of ", tostring(o), cat3(" (setting '", k.symdesc, "')"))); }
   if (!p) typeerr(concat("Cannot write private member ", concat(k.symdesc, " to an object whose class did not declare it")));
   if (p[2] >= F_ACC) { p = p[1].setter; if (p == UNDEF) typeerr(concat("'", concat(k.symdesc, "' was defined without a setter"))); call1(p, o, v); return 0; }
   if (p[2] % 2 == 0) typeerr(concat("Private method '", concat(k.symdesc, "' is not writable")));
@@ -666,9 +679,9 @@ fn privset(o, k, v) {
 macro ispriv(k) = ty0(k) == T_SYM && k.symkind == 2;
 fn privadd(o, k, v, fl) {
   var p = find(o, k);
-  if (p && fl < F_ACC) typeerr("Cannot initialize private member twice on the same object");
+  if (p && fl < F_ACC) privtwice(k);
   if (o.oflags % 2) typeerr("Cannot define private member on a non-extensible object");
-  if (p) { p = p[1]; if ((v.getter != UNDEF && p.getter != UNDEF) || (v.setter != UNDEF && p.setter != UNDEF)) typeerr("Cannot initialize private member twice on the same object"); if (v.getter != UNDEF) p.getter = v.getter; if (v.setter != UNDEF) p.setter = v.setter; return 0; }
+  if (p) { p = p[1]; if ((v.getter != UNDEF && p.getter != UNDEF) || (v.setter != UNDEF && p.setter != UNDEF)) privtwice(k); if (v.getter != UNDEF) p.getter = v.getter; if (v.setter != UNDEF) p.setter = v.setter; return 0; }
   addprop(o, k, v, fl);
 }
 fn mkclass(heritage, fd, unnamed) {
@@ -878,7 +891,7 @@ hot fn run() {
           case OP_PUTSUPER: a = sp[-4]; b = sp[-3]; if (b == NULL) typeerr("Cannot set properties of null"); k = tokey(sp[-2]); if (!setprop(b, k, sp[-1], a)) if (pc[1]) typeerr("Cannot assign to read only property"); sp[-4] = sp[-1]; sp -= 3; pc += 2;
           case OP_GETPRIV: sp--; sp[-1] = privget(sp[-1], sp[0]); pc++;
           case OP_PUTPRIV: privset(sp[-3], sp[-2], sp[-1]); sp[-3] = sp[-1]; sp -= 2; pc++;
-          case OP_HASPRIV: a = sp[-2]; if (!isobj(a)) typeerr(cat3("Cannot use 'in' operator to search for '", sp[-1].symdesc, cat3("' in ", describe(a), ""))); sp--; sp[-1] = mkbool(find(a, sp[0])); pc++;
+          case OP_HASPRIV: a = sp[-2]; if (!isobj(a)) typeerr(cat3("Cannot use 'in' operator to search for '", sp[-1].symcls && !sp[-1].symstat ? sp[-1].symcls : sp[-1].symdesc, cat3("' in ", describe(a), ""))); sp--; sp[-1] = mkbool(find(a, sp[0])); pc++;
           case OP_TOKEY: a = sp[-1]; if (!isint(a) || a < 0) { if (pc[1]) if (nullish(sp[-2])) typeerr("Cannot read properties of undefined"); k = tokey(a); sp[-1] = keyval(k); } pc += 2;
           hot case OP_ADD:
             a = sp[-2]; b = sp[-1]; sp--;
@@ -1121,7 +1134,7 @@ hot fn run() {
             sp--; a = sp[-1]; b = sp[0];
             if (ty0(b) == T_LIST) { sp++; initfields(a, at(b, 0), 0); c = at(b, 1); for (r = 0; r < c.llen; r++) call0(at(c, r), a); sp--; pc++; continue; }
             if (!find(a, "name")) addprop(a, "name", "", F_C); initfields(a, a.d5, 0); pc++;
-          case OP_NEWPRIV: sp[0] = newsym(pc[1], 2); sp++; pc += 2;
+          case OP_NEWPRIV: a = newsym(pc[1], 2); a.symcls = pc[2]; a.symstat = pc[3]; sp[0] = a; sp++; pc += 4;
           case OP_ITERINIT: sp--; iterinit(fp + pc[1] + LOC, sp[0]); pc += 2;
           case OP_ITERNEXT: a = iterstep(fp + pc[1] + LOC); if (a) { sp[0] = a; sp++; pc += 3; } else pc = pc[2];
           case OP_ITERSTEP: a = iterstep(fp + pc[1] + LOC); sp[0] = a ? a : UNDEF; sp++; pc += 2;
