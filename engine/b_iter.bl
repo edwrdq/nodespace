@@ -2,7 +2,7 @@
 // helper objects: T_ITER with d0 source, d1 state (0 fresh, 1 running, 2 finished), d2 kind, d3 IT_HELPER, d4 next, d5 function, d6 counter
 enum { IH_MAP, IH_FILTER, IH_TAKE, IH_DROP, IH_FLATMAP, IH_CONCAT, IH_ZIP, IH_CHUNKS, IH_WINDOWS, IH_WINDOWSP, IH_END }
 
-fn it_ctor(this, n, a) { if (NT == UNDEF || NT == CALLEE) typeerr("Abstract class Iterator not directly constructable"); return newobj(T_OBJ, protofrom(NT, IteratorProto), 8); }
+fn it_ctor(this, n, a) { if (NT == UNDEF) typeerr("Constructor Iterator requires 'new'"); if (NT == CALLEE) typeerr("Abstract class Iterator not directly constructable"); return newobj(T_OBJ, protofrom(NT, IteratorProto), 8); }
 fn needit(v) { if (!isobj(v)) typeerr(concat(natpath(), " called on non-object")); }
 fn closeobj(o) { var f = get(o, "return"); if (nullish(f)) return 0; f = call0(f, o); if (!isobj(f)) typeerr("iterator.return() did not return an object"); }
 fn closequiet(o) { var s = sp; try { closeobj(o); } catch { sp = s; } }
@@ -13,14 +13,14 @@ fn mkhelper(this, kind, f) { var h = newiter(this, kind, IT_HELPER, IteratorHelp
 fn fnarg(this, f) { needit(this); if (!callable(f)) { closequiet(this); notcallable(f); } }
 fn ip_map(this, n, a) { fnarg(this, a[0]); return mkhelper(this, IH_MAP, a[0]); }
 fn ip_filter(this, n, a) { fnarg(this, a[0]); return mkhelper(this, IH_FILTER, a[0]); }
-fn ip_flatmap(this, n, a) { fnarg(this, a[0]); return mkhelper(this, IH_FLATMAP, a[0]); }
+fn ip_flatmap(this, n, a) { needit(this); if (!callable(a[0])) { closequiet(this); typeerr("Iterator.prototype.flatMap is not a function"); } return mkhelper(this, IH_FLATMAP, a[0]); }
 fn limitarg(this, v) {
   var k, s = sp;
   needit(this);
   try { k = tonumber(v); } catch (e) { sp = s; closequiet(this); throw e; }
-  if (k == NAN) { closequiet(this); rangeerr(concat(tostring(v), " must be positive")); }
+  if (k == NAN) { closequiet(this); rangeerr(concat(describe(v), " must be positive")); }
   s = toint(k);
-  if (s < 0) { closequiet(this); rangeerr(concat(tostring(k), " must be positive")); }
+  if (s < 0) { closequiet(this); rangeerr(concat(describe(v), " must be positive")); }
   if (k != INF && s > MAXSAFE - 1) { closequiet(this); rangeerr(concat(tostring(k), " is too large")); }
   return k == INF ? -1 : s;
 }
@@ -150,7 +150,7 @@ fn getflat(v, strings) {
 }
 fn ih_next(this, n, a) {
   var r, s = sp;
-  if (ty0(this) != T_ITER || this.d3 != IT_HELPER) typeerr("Iterator Helper.next called on incompatible receiver");
+  if (ty0(this) != T_ITER || this.d3 != IT_HELPER) badthis(this);
   if (this.d1 == 1) typeerr("Generator is already running");
   if (this.d1 == 2) return iterresult(UNDEF, 1);
   this.d1 = 1;
@@ -160,7 +160,7 @@ fn ih_next(this, n, a) {
 }
 fn ih_return(this, n, a) {
   var st, k, s = sp;
-  if (ty0(this) != T_ITER || this.d3 != IT_HELPER) typeerr("Iterator Helper.return called on incompatible receiver");
+  if (ty0(this) != T_ITER || this.d3 != IT_HELPER) badthis(this);
   st = this.d1; k = this.d2;
   if (st == 1) typeerr("Generator is already running");
   if (st == 2) return iterresult(UNDEF, 1);
@@ -321,7 +321,7 @@ fn it_zipkeyed(this, n, a) {
 }
 // accessors that behave like data properties for ordinary receivers
 fn weirdset(this, k, v) {
-  needobj(this, "Iterator.prototype setter");
+  needobj(this, "set Iterator.prototype[Symbol.toStringTag]");
   if (this == IteratorProto) typeerr("Cannot assign to this property of Iterator.prototype");
   if (getown(this, k)) put(this, k, v); else createdatathrow(this, k, v);
   return UNDEF;
@@ -329,16 +329,16 @@ fn weirdset(this, k, v) {
 fn ip_gettag(this, n, a) { return "Iterator"; }
 fn ip_settag(this, n, a) { return weirdset(this, SYM_TOSTRINGTAG, a[0]); }
 fn ip_getctor(this, n, a) { return IteratorCtor; }
-fn ip_setctor(this, n, a) { return weirdset(this, "constructor", a[0]); }
+fn ip_setctor(this, n, a) { needobj(this, "set Iterator.prototype.constructor"); return weirdset(this, "constructor", a[0]); }
 fn ip_dispose(this, n, a) { var f = get(this, "return"); if (!nullish(f)) call0(f, this); return UNDEF; }
 fn inititer() {
   var p = IteratorProto, c = mkctor("Iterator", &it_ctor, 0, 0);
   IteratorCtor = c; addprop(c, "prototype", p, 0);
   def(c, "from", &it_from, 1); def(c, "concat", &it_concat, 0); def(c, "zip", &it_zip, 1); def(c, "zipKeyed", &it_zipkeyed, 1);
   defsym(p, SYM_ITERATOR, "[Symbol.iterator]", &retthis, 0); defsym(p, SYM_DISPOSE, "[Symbol.dispose]", &ip_dispose, 0);
-  def(p, "map", &ip_map, 1); def(p, "filter", &ip_filter, 1); def(p, "take", &ip_take, 1); def(p, "drop", &ip_drop, 1); def(p, "flatMap", &ip_flatmap, 1); def(p, "reduce", &ip_reduce, 1);
-  def(p, "chunks", &ip_chunks, 1); def(p, "windows", &ip_windows, 1); def(p, "includes", &ip_includes, 1); def(p, "join", &ip_join, 1);
-  def(p, "toArray", &ip_toarray, 0); def(p, "forEach", &ip_foreach, 1); def(p, "some", &ip_some, 1); def(p, "every", &ip_every, 1); def(p, "find", &ip_find, 1);
+  def(p, "reduce", &ip_reduce, 1); def(p, "toArray", &ip_toarray, 0); def(p, "forEach", &ip_foreach, 1); def(p, "some", &ip_some, 1); def(p, "every", &ip_every, 1); def(p, "find", &ip_find, 1);
+  def(p, "map", &ip_map, 1); def(p, "filter", &ip_filter, 1); def(p, "take", &ip_take, 1); def(p, "drop", &ip_drop, 1);
+  def(p, "flatMap", &ip_flatmap, 1); def(p, "chunks", &ip_chunks, 1); def(p, "windows", &ip_windows, 1); def(p, "includes", &ip_includes, 1); def(p, "join", &ip_join, 1);
   addprop(p, SYM_TOSTRINGTAG, mkpair(mknative(&ip_gettag, "get [Symbol.toStringTag]", 0), mknative(&ip_settag, "set [Symbol.toStringTag]", 1)), F_ACC + F_C);
   addprop(p, "constructor", mkpair(mknative(&ip_getctor, "get constructor", 0), mknative(&ip_setctor, "set constructor", 1)), F_ACC + F_C);
   p = IteratorHelperProto = newobj(T_OBJ, IteratorProto, 8); def(p, "next", &ih_next, 0); def(p, "return", &ih_return, 0); tag(p, "Iterator Helper");

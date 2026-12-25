@@ -194,7 +194,6 @@ fn parsedate(s) {
   }
   if (!diso) { if (y >= 0 && y < 50) y += 2000; else if (y >= 50 && y < 100) y += 1900; }
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return NAN;
-  if (diso) if (d > daysfromciv(y, mo, 1) - daysfromciv(y, mo - 1, 1)) return NAN;
   h = dtim[0];
   if (dhalf >= 0) { if (h > 12) return NAN; h = h % 12 + dhalf; }
   if (h > 23 || dtim[1] > 59 || dtim[2] > 59 || dtim[3] > 999) if (h != 24 || dtim[1] || dtim[2] || dtim[3]) return NAN;
@@ -205,7 +204,7 @@ fn parsedate(s) {
 // MakeTime / MakeDay from numbers in l (year, month, day, h, m, s, ms): NAN or an integer time
 fn maketime(l) {
   var i, v, x;
-  for (i = 0; i < 7; i++) { x = at(l, i); if (!isint(x)) { if (x == NAN || x == INF || x == NINF) return 0; } }
+  for (i = 0; i < 7; i++) { x = at(l, i); if (!isint(x)) { if (x == NAN || x == INF || x == NINF || x.fe > 900) return 0; } }
   for (i = 0; i < 7; i++) { v = trunc(at(l, i)); tm[i] = v; }
   if (iabs(tm[0]) > 400000 || iabs(tm[1]) > 5000000) return 0;
   // every step rounds to a double, as the standard says
@@ -242,7 +241,7 @@ fn dp_todate(this, n, a) { return datestr(thisdate(this), 1); }
 fn dp_totime(this, n, a) { return datestr(thisdate(this), 2); }
 fn dp_toutc(this, n, a) { return datestr(thisdate(this), 3); }
 fn dp_toiso(this, n, a) { return datestr(thisdate(this), 4); }
-fn dp_tojson(this, n, a) { var o = toobject(this), v = toprimitive(o, 1); if (isnum(v)) if (!finite(v)) return NULL; return call0(get(o, "toISOString"), o); }
+fn dp_tojson(this, n, a) { var o = toobject(this), v = toprimitive(o, 1); if (isnum(v)) if (!finite(v)) return NULL; v = get(o, "toISOString"); if (!callable(v)) typeerr("toISOString is not a function"); return call0(v, o); }
 fn dp_getfield(this, n, a) { var v = thisdate(this), k = CALLEE.d4; if (v == NAN) return NAN; civil(intval(v)); return mkint(k == 8 ? dt[0] - 1900 : dt[k]); }
 fn dp_time(this, n, a) { return thisdate(this); }
 fn dp_tz(this, n, a) { return thisdate(this) == NAN ? NAN : 1; }
@@ -269,9 +268,9 @@ fn dp_setyear(this, n, a) {
 fn dp_toprim(this, n, a) {
   var h = a[0], i, f, r;
   if (!isobj(this)) typeerr(concat("Method Date.prototype [ @@toPrimitive ] called on incompatible receiver ", describe(this)));
-  if (!isstr(h)) typeerr("Invalid hint");
+  if (!isstr(h)) typeerr(concat("Invalid hint: ", describe(h)));
   h = streq(h, "number") ? 1 : streq(h, "string") || streq(h, "default") ? 2 : 0;
-  if (!h) typeerr("Invalid hint");
+  if (!h) typeerr(concat("Invalid hint: ", a[0]));
   for (i = 0; i < 2; i++) { f = get(this, (h == 2) == (i == 0) ? "toString" : "valueOf"); if (callable(f)) { r = call0(f, this); if (!isobj(r)) return r; } }
   typeerr("Cannot convert object to primitive value");
 }
@@ -282,8 +281,8 @@ fn initdate() {
   DateProto = p;
   def(c, "now", &d_now, 0); def(c, "parse", &d_parse, 1); def(c, "UTC", &d_utc, 7);
   def(p, "toString", &dp_tostring, 0); def(p, "toDateString", &dp_todate, 0); def(p, "toTimeString", &dp_totime, 0); def(p, "toISOString", &dp_toiso, 0); f = def(p, "toUTCString", &dp_toutc, 0); addprop(p, "toGMTString", f, 5);
-  def(p, "toLocaleString", &dp_loc, 0); def(p, "toLocaleDateString", &dp_locd, 0); def(p, "toLocaleTimeString", &dp_loct, 0); def(p, "toJSON", &dp_tojson, 1);
-  def(p, "getTime", &dp_time, 0); def(p, "valueOf", &dp_time, 0); def(p, "getTimezoneOffset", &dp_tz, 0); def(p, "setTime", &dp_settime, 1);
+  def(p, "getTime", &dp_time, 0); def(p, "setTime", &dp_settime, 1); def(p, "getTimezoneOffset", &dp_tz, 0); def(p, "valueOf", &dp_time, 0);
+  def(p, "toJSON", &dp_tojson, 1); def(p, "toLocaleString", &dp_loc, 0); def(p, "toLocaleDateString", &dp_locd, 0); def(p, "toLocaleTimeString", &dp_loct, 0);
   dfield(p, "FullYear", 0); dfield(p, "Month", 1); dfield(p, "Date", 2); dfield(p, "Hours", 3); dfield(p, "Minutes", 4); dfield(p, "Seconds", 5); dfield(p, "Milliseconds", 6); dfield(p, "Day", 7);
   f = def(p, "getYear", &dp_getfield, 0); f.d4 = 8; def(p, "setYear", &dp_setyear, 1);
   dsetter(p, "FullYear", 0, 3); dsetter(p, "Month", 1, 2); dsetter(p, "Date", 2, 1); dsetter(p, "Hours", 3, 4); dsetter(p, "Minutes", 4, 3); dsetter(p, "Seconds", 5, 2); dsetter(p, "Milliseconds", 6, 1);

@@ -122,7 +122,7 @@ fn jparse(s, rec) {
   var v, r;
   s = flat(s); js = s + 4; jp = 0; je = s.slen; jrec = rec;
   v = jvalue(); jskip();
-  if (jp < je) jfailat("Unexpected non-whitespace character after");
+  if (jp < je) { if (rec == 2) synerr("Invalid value for JSON.rawJSON"); jfailat("Unexpected non-whitespace character after"); }
   return v;
 }
 fn j_parse(this, n, a) {
@@ -151,7 +151,7 @@ fn jquote(b, s) {
 }
 fn jnl(b, ind) { if (jgap.slen) { push(b, 10); bufs(b, ind); } }
 // writes the value; returns 0 for undefined
-fn jkeyname(k) { return isint(k) ? concat("index ", keystr(k)) : cat3("property '", keystr(k), "'"); }
+fn jkeyname(k) { return k == "" ? "<anonymous>" : isint(k) ? concat("index ", keystr(k)) : cat3("property '", keystr(k), "'"); }
 fn jctor(v) { var n = ctorname(v); return cat3("object with constructor '", n ? n : "Object", "'"); }
 fn jcircle(i, k) {
   // the way from the object to itself: the first steps and the last one
@@ -236,9 +236,9 @@ fn j_raw(this, n, a) {
   var s = flat(tostring(a[0])), c, d, o;
   if (s.slen == 0) synerr("Invalid value for JSON.rawJSON");
   c = s[4]; d = s[s.slen + 3];
-  if (c == 9 || c == 10 || c == 13 || c == 32 || d == 9 || d == 10 || d == 13 || d == 32) synerr("Invalid value for JSON.rawJSON");
-  if (c == '{' || c == '[') synerr("Invalid value for JSON.rawJSON");
-  jparse(s, 0);
+  if (c == 9 || c == 10 || c == 13 || c == 32 || c == '{' || c == '[') { js = s + 4; jp = 0; je = s.slen; jerr(); }
+  if (d == 9 || d == 10 || d == 13 || d == 32) synerr("Invalid value for JSON.rawJSON");
+  jparse(s, 2);
   o = newobj(T_RAWJSON, 0, 8); addprop(o, "rawJSON", s, 2); o.oflags = 1;
   return o;
 }
@@ -465,8 +465,8 @@ fn initmisc() {
   var o = newplain(), f;
   addprop(globalobj, "JSON", o, 5); tag(o, "JSON"); def(o, "parse", &j_parse, 2); def(o, "stringify", &j_stringify, 3); def(o, "rawJSON", &j_raw, 1); def(o, "isRawJSON", &j_israw, 1);
   o = newplain(); addprop(globalobj, "Reflect", o, 5); tag(o, "Reflect");
-  def(o, "apply", &r_apply, 3); def(o, "construct", &r_construct, 2); def(o, "defineProperty", &r_defprop, 3); def(o, "deleteProperty", &r_delete, 2); def(o, "get", &r_get, 2); def(o, "set", &r_set, 3); def(o, "getOwnPropertyDescriptor", &r_getdesc, 2);
-  def(o, "getPrototypeOf", &r_getproto, 1); def(o, "setPrototypeOf", &r_setproto, 2); def(o, "has", &r_has, 2); def(o, "isExtensible", &r_isext, 1); def(o, "preventExtensions", &r_prevent, 1); def(o, "ownKeys", &r_ownkeys, 1);
+  def(o, "defineProperty", &r_defprop, 3); def(o, "deleteProperty", &r_delete, 2); def(o, "apply", &r_apply, 3); def(o, "construct", &r_construct, 2); def(o, "get", &r_get, 2); def(o, "getOwnPropertyDescriptor", &r_getdesc, 2); def(o, "getPrototypeOf", &r_getproto, 1);
+  def(o, "has", &r_has, 2); def(o, "isExtensible", &r_isext, 1); def(o, "ownKeys", &r_ownkeys, 1); def(o, "preventExtensions", &r_prevent, 1); def(o, "set", &r_set, 3); def(o, "setPrototypeOf", &r_setproto, 2);
   f = mkctor("Proxy", &px_ctor, 2, 0); def(f, "revocable", &px_revocable, 2);
   o = newplain(); addprop(globalobj, "console", o, 5); logindent = "";
   def(o, "log", &c_log, 0); def(o, "info", &c_log, 0); def(o, "debug", &c_log, 0); def(o, "error", &c_nop, 0); def(o, "warn", &c_nop, 0); def(o, "trace", &c_nop, 0); def(o, "group", &c_group, 0); def(o, "groupEnd", &c_groupend, 0); def(o, "assert", &c_assert, 0); def(o, "dir", &c_log, 0);

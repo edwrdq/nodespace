@@ -801,7 +801,7 @@ fn rx_compile(this, n, a) {
   var p = a[0], f;
   needregexp(this, "compile");
   if (!this.d3 || this.d4 != realm) typeerr("RegExp.prototype.compile called on a regular expression of a subclass or another realm");
-  if (ty0(p) == T_REGEXP) { if (a[1] != UNDEF) typeerr("Invalid flags"); return rxinit(this, p.d0, p.d1); }
+  if (ty0(p) == T_REGEXP) { if (a[1] != UNDEF) typeerr("Cannot supply flags when constructing one RegExp from another"); return rxinit(this, p.d0, p.d1); }
   p = p == UNDEF ? "" : tostring(p); f = a[1] == UNDEF ? "" : tostring(a[1]);
   return rxinit(this, flat(p), flat(f));
 }
@@ -833,7 +833,7 @@ fn rxbuiltin(r, s) {
   return a;
 }
 array lastcap[24];
-fn lastmatch(x, s) { var i; for (i = 0; i < 20; i++) lastcap[i] = i < x.xgroups * 2 ? rr[i + 2] : -1; lastcap[20] = s; lastcap[21] = x.xgroups; }
+fn lastmatch(x, s) { var i; for (i = 0; i < 20; i++) lastcap[i] = i < x.xgroups * 2 ? rr[i + 2] : -1; lastcap[20] = s; lastcap[21] = x.xgroups; lastcap[22] = 0; }
 fn rxmatch(r, s) {
   // RegExpExec
   var e = get(r, "exec"), v;

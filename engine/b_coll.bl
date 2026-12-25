@@ -103,7 +103,7 @@ fn map_keys(this, n, a) { needty(this, T_MAP, "Map.prototype.keys"); return coll
 fn map_values(this, n, a) { needty(this, T_MAP, "Map.prototype.values"); return colliter(this, 1, IT_MAP); }
 fn map_entries(this, n, a) { needty(this, T_MAP, "Map.prototype.entries"); return colliter(this, 2, IT_MAP); }
 fn map_getorinsert(this, n, a) { needty(this, T_MAP, "Map.prototype.getOrInsert"); var p = maphas(this, a[0]); if (p) return p[1]; mapset(this, a[0], a[1]); return a[1]; }
-fn map_getorcomp(this, n, a) { var p, v; needty(this, T_MAP, "Map.prototype.getOrInsertComputed"); callcheck(a[1]); p = maphas(this, a[0]); if (p) return p[1]; v = call1(a[1], UNDEF, a[0] == NZERO ? 1 : a[0]); mapset(this, a[0], v); return v; }
+fn map_getorcomp(this, n, a) { var p, v; needty(this, T_MAP, "Map.prototype.getOrInsertComputed"); if (!callable(a[1])) typeerr("Map.prototype.getOrInsertComputed is not a function"); p = maphas(this, a[0]); if (p) return p[1]; v = call1(a[1], UNDEF, a[0] == NZERO ? 1 : a[0]); mapset(this, a[0], v); return v; }
 fn colnext(this, cls) {
   var o, p;
   needgiter(this, cls);
@@ -185,7 +185,7 @@ fn wm_set(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.set"); if (!c
 fn wm_has(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.has"); return mkbool(mapfind(this, a[0])); }
 fn wm_delete(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.delete"); return mkbool(mapdel(this, a[0])); }
 fn wm_getorinsert(this, n, a) { needty(this, T_WEAKMAP, "WeakMap.prototype.getOrInsert"); if (!canweak(a[0])) typeerr("Invalid value used as weak map key"); var p = mapfind(this, a[0]); if (p) return p[1]; mapset(this, a[0], a[1]); return a[1]; }
-fn wm_getorcomp(this, n, a) { var p, v; needty(this, T_WEAKMAP, "WeakMap.prototype.getOrInsertComputed"); if (!canweak(a[0])) typeerr("Invalid value used as weak map key"); callcheck(a[1]); p = mapfind(this, a[0]); if (p) return p[1]; v = call1(a[1], UNDEF, a[0]); mapset(this, a[0], v); return v; }
+fn wm_getorcomp(this, n, a) { var p, v; needty(this, T_WEAKMAP, "WeakMap.prototype.getOrInsertComputed"); if (!callable(a[1])) typeerr("WeakMap.prototype.getOrInsertComputed is not a function"); if (!canweak(a[0])) typeerr("Invalid value used as weak map key"); p = mapfind(this, a[0]); if (p) return p[1]; v = call1(a[1], UNDEF, a[0]); mapset(this, a[0], v); return v; }
 fn ws_add(this, n, a) { needty(this, T_WEAKSET, "WeakSet.prototype.add"); if (!canweak(a[0])) typeerr("Invalid value used in weak set"); mapset(this, a[0], TRUE); return this; }
 fn ws_has(this, n, a) { needty(this, T_WEAKSET, "WeakSet.prototype.has"); return mkbool(mapfind(this, a[0])); }
 fn ws_delete(this, n, a) { needty(this, T_WEAKSET, "WeakSet.prototype.delete"); return mkbool(mapdel(this, a[0])); }
@@ -208,7 +208,7 @@ fn initcoll() {
   p = SetProto = newplain(); c = mkctor("Set", &set_ctor, 0, p); SetCtor = c; defspecies(c);
   def(p, "has", &set_has, 1); def(p, "add", &set_add, 1); def(p, "delete", &set_delete, 1); def(p, "clear", &set_clear, 0); def(p, "entries", &set_entries, 0); def(p, "forEach", &set_foreach, 1); defget(p, "size", &set_size);
   f = def(p, "values", &set_values, 0); addprop(p, "keys", f, 5); addprop(p, SYM_ITERATOR, f, 5); tag(p, "Set");
-  def(p, "union", &set_union, 1); def(p, "intersection", &set_intersection, 1); def(p, "difference", &set_difference, 1); def(p, "symmetricDifference", &set_symdiff, 1); def(p, "isSubsetOf", &set_subset, 1); def(p, "isSupersetOf", &set_superset, 1); def(p, "isDisjointFrom", &set_disjoint, 1);
+  def(p, "difference", &set_difference, 1); def(p, "intersection", &set_intersection, 1); def(p, "isSubsetOf", &set_subset, 1); def(p, "isSupersetOf", &set_superset, 1); def(p, "isDisjointFrom", &set_disjoint, 1); def(p, "symmetricDifference", &set_symdiff, 1); def(p, "union", &set_union, 1);
   MapIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(MapIteratorProto, "next", &mi_next, 0); tag(MapIteratorProto, "Map Iterator");
   SetIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(SetIteratorProto, "next", &seti_next, 0); tag(SetIteratorProto, "Set Iterator");
   p = WeakMapProto = newplain(); mkctor("WeakMap", &wmap_ctor, 0, p); def(p, "delete", &wm_delete, 1); def(p, "get", &wm_get, 1); def(p, "set", &wm_set, 2); def(p, "has", &wm_has, 1); tag(p, "WeakMap"); def(p, "getOrInsert", &wm_getorinsert, 2); def(p, "getOrInsertComputed", &wm_getorcomp, 2);

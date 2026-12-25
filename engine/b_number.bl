@@ -137,7 +137,7 @@ fn bi_ctor(this, n, a) {
 }
 fn thisbig(v) { if (ty0(v) == T_BIGINT) return v; if (ty0(v) == T_BIGO) return v.d0; wrongthis("BigInt"); }
 fn bi_valueof(this, n, a) { return thisbig(this); }
-fn bi_tostring(this, n, a) { var v = thisbig(this), r = a[0] == UNDEF ? 10 : toint(a[0]); if (r < 2 || r > 36) rangeerr("toString() radix must be between 2 and 36"); return inttostr(v.bigv, r); }
+fn bi_tostring(this, n, a) { var v = thisbig(this), r = a[0] == UNDEF ? 10 : toint(a[0]); if (r < 2 || r > 36) rangeerr("toString() radix argument must be between 2 and 36"); return inttostr(v.bigv, r); }
 fn bi_asuint(this, n, a) { var k = toindexm(a[0], "Invalid value: not (convertible to) a safe integer"), v = tobigint(a[1]).bigv; if (k == 0) return mkbig(0); if (v >= 0 && bitlen(v) <= k) return mkbig(v); if (k > 100000000) rangeerr("Maximum BigInt size exceeded"); return mkbig(fmodi(v, p2(k))); }
 fn bi_asint(this, n, a) {
   var k = toindexm(a[0], "Invalid value: not (convertible to) a safe integer"), v = tobigint(a[1]).bigv, m;
@@ -374,18 +374,18 @@ fn initnumber() {
   defconst(c, "POSITIVE_INFINITY", INF); defconst(c, "NEGATIVE_INFINITY", NINF); defconst(c, "NaN", NAN);
   def(c, "isFinite", &n_isfinite, 1); def(c, "isNaN", &n_isnan, 1); def(c, "isInteger", &n_isinteger, 1); def(c, "isSafeInteger", &n_issafe, 1);
   addprop(c, "parseFloat", find(globalobj, "parseFloat")[1], 5); addprop(c, "parseInt", find(globalobj, "parseInt")[1], 5);
-  def(p, "toString", &np_tostring, 1); def(p, "valueOf", &np_valueof, 0); def(p, "toFixed", &np_tofixed, 1); def(p, "toExponential", &np_toexp, 1); def(p, "toPrecision", &np_toprec, 1); def(p, "toLocaleString", &np_tolocale, 0);
+  def(p, "toExponential", &np_toexp, 1); def(p, "toFixed", &np_tofixed, 1); def(p, "toPrecision", &np_toprec, 1); def(p, "toString", &np_tostring, 1); def(p, "valueOf", &np_valueof, 0); def(p, "toLocaleString", &np_tolocale, 0);
   p = BigIntProto; c = mkctor("BigInt", &bi_ctor, 1, p);
-  def(c, "asIntN", &bi_asint, 2); def(c, "asUintN", &bi_asuint, 2);
-  def(p, "toString", &bi_tostring, 0); def(p, "valueOf", &bi_valueof, 0); def(p, "toLocaleString", &bi_tolocale, 0); tag(p, "BigInt");
+  def(c, "asUintN", &bi_asuint, 2); def(c, "asIntN", &bi_asint, 2);
+  def(p, "toLocaleString", &bi_tolocale, 0); def(p, "toString", &bi_tostring, 0); def(p, "valueOf", &bi_valueof, 0); tag(p, "BigInt");
   m = newplain(); addprop(globalobj, "Math", m, 5); tag(m, "Math");
   mconst(m, "PI", 7074237752028440, -51); mconst(m, "E", 6121026514868073, -51); mconst(m, "LN2", 6243314768165359, -53); mconst(m, "LN10", 5184960683398422, -51);
   mconst(m, "LOG2E", 6497320848556798, -52); mconst(m, "LOG10E", 7823553867474190, -54); mconst(m, "SQRT2", 6369051672525773, -52); mconst(m, "SQRT1_2", 6369051672525773, -53);
-  def(m, "abs", &m_abs, 1); def(m, "floor", &m_floor, 1); def(m, "ceil", &m_ceil, 1); def(m, "trunc", &m_trunc, 1); def(m, "round", &m_round, 1); def(m, "sign", &m_sign, 1);
-  def(m, "max", &m_max, 2); def(m, "min", &m_min, 2); def(m, "pow", &m_pow, 2); def(m, "sqrt", &m_sqrt, 1); def(m, "cbrt", &m_cbrt, 1); def(m, "hypot", &m_hypot, 2);
-  def(m, "exp", &m_exp, 1); def(m, "expm1", &m_expm1, 1); def(m, "log", &m_log, 1); def(m, "log1p", &m_log1p, 1); def(m, "log2", &m_log2, 1); def(m, "log10", &m_log10, 1);
-  def(m, "sin", &m_sin, 1); def(m, "cos", &m_cos, 1); def(m, "tan", &m_tan, 1); def(m, "asin", &m_asin, 1); def(m, "acos", &m_acos, 1); def(m, "atan", &m_atan, 1); def(m, "atan2", &m_atan2, 2);
-  def(m, "sinh", &m_sinh, 1); def(m, "cosh", &m_cosh, 1); def(m, "tanh", &m_tanh, 1); def(m, "asinh", &m_asinh, 1); def(m, "acosh", &m_acosh, 1); def(m, "atanh", &m_atanh, 1);
-  def(m, "imul", &m_imul, 2); def(m, "clz32", &m_clz32, 1); def(m, "fround", &m_fround, 1); def(m, "f16round", &m_f16round, 1); def(m, "random", &m_random, 0); def(m, "sumPrecise", &m_sumprecise, 1);
+  def(m, "abs", &m_abs, 1); def(m, "acos", &m_acos, 1); def(m, "acosh", &m_acosh, 1); def(m, "asin", &m_asin, 1); def(m, "asinh", &m_asinh, 1); def(m, "atan", &m_atan, 1);
+  def(m, "atanh", &m_atanh, 1); def(m, "atan2", &m_atan2, 2); def(m, "ceil", &m_ceil, 1); def(m, "cbrt", &m_cbrt, 1); def(m, "expm1", &m_expm1, 1); def(m, "clz32", &m_clz32, 1);
+  def(m, "cos", &m_cos, 1); def(m, "cosh", &m_cosh, 1); def(m, "exp", &m_exp, 1); def(m, "floor", &m_floor, 1); def(m, "f16round", &m_f16round, 1); def(m, "fround", &m_fround, 1);
+  def(m, "hypot", &m_hypot, 2); def(m, "imul", &m_imul, 2); def(m, "log", &m_log, 1); def(m, "log1p", &m_log1p, 1); def(m, "log2", &m_log2, 1); def(m, "log10", &m_log10, 1); def(m, "max", &m_max, 2);
+  def(m, "min", &m_min, 2); def(m, "pow", &m_pow, 2); def(m, "random", &m_random, 0); def(m, "round", &m_round, 1); def(m, "sign", &m_sign, 1); def(m, "sin", &m_sin, 1);
+  def(m, "sinh", &m_sinh, 1); def(m, "sqrt", &m_sqrt, 1); def(m, "tan", &m_tan, 1); def(m, "tanh", &m_tanh, 1); def(m, "trunc", &m_trunc, 1); def(m, "sumPrecise", &m_sumprecise, 1);
   rndstate = 88172645463325252;
 }

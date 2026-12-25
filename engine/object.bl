@@ -19,7 +19,7 @@ var REALM0, ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, Bo
     AggregateErrorProto, IteratorProto, ArrayIteratorProto, GeneratorProto, AsyncGeneratorProto, PromiseProto, RegExpProto, GeneratorFunctionProto,
     AsyncFunctionProto, AsyncGeneratorFunctionProto, AsyncIteratorProto, globalobj, glex, ObjectCtor, FunctionCtor, ArrayCtor,
     PromiseCtor, RegExpCtor, SymbolCtor, MapCtor, SetCtor, ErrorCtor, StringCtor, objtostring,
-    evalfn, throwerfn, callerpair, argspair, DateProto, StringIteratorProto, RegExpStringIteratorProto, IteratorHelperProto, WrapIteratorProto, ABufProto,
+    evalfn, throwerfn, callerfn, argsfn, DateProto, StringIteratorProto, RegExpStringIteratorProto, IteratorHelperProto, WrapIteratorProto, ABufProto,
     SABufProto, TypedProto, TypedCtor, DataViewProto, ABufCtor, SABufCtor, AsyncFromSyncProto, RXEXEC,
     ModuleSourceProto, AbsModSource, arrtostring, arrvalues, arritnext, IteratorCtor, ShadowProto, SuppressedProto, DStackProto, ADStackProto, JSFROMASYNC, MapProto, SetProto,
     WeakMapProto, WeakSetProto, WeakRefProto, FinRegProto, MapIteratorProto, SetIteratorProto, TAP0, TAP1,
@@ -171,7 +171,7 @@ fn getown(o, k) {
   }
   p = find(o, k);
   if (!p) return 0;
-  if (p[2] >= F_ACC) { if (p[1] == callerpair || p[1] == argspair) return newdesc(call0(p[1].getter, o), 0); d = newdesc(0, p[2] - F_ACC); d.dget = p[1].getter; d.dset = p[1].setter; return d; }
+  if (p[2] >= F_ACC) { d = newdesc(0, p[2] - F_ACC); d.dget = p[1].getter; d.dset = p[1].setter; return d; }
   return newdesc(p[1], p[2]);
 }
 // Is k an own property? Cheaper than getown.
@@ -371,6 +371,7 @@ hot fn getfrom(o, k, recv) {
       if (p[2] < F_ACC) return p[1];
       p = p[1].getter;
       if (p == UNDEF) return UNDEF;
+      if (p == throwerfn) if (sloppyfn(recv)) return call0(k == "caller" ? callerfn : argsfn, recv);
       return call0(p, recv);
     }
     o = o.proto;
@@ -434,7 +435,7 @@ hot fn setprop(o, k, v, recv) {
     else if (t == T_STRO) { d = getown(o, k); if (d) if (d.dflags % 2 == 0 && !isaccessor(d)) return 0; }
     p = find(o, k);
     if (p) {
-      if (p[2] >= F_ACC) { r = p[1].setter; if (r == UNDEF) return 0; call1(r, recv, v); return 1; }
+      if (p[2] >= F_ACC) { r = p[1].setter; if (r == UNDEF) return 0; if (r == throwerfn) if (sloppyfn(recv)) return 1; call1(r, recv, v); return 1; }
       if (p[2] % 2 == 0) return 0;
       if (o == recv) { p[1] = v; if (t == T_ARGS) { p = argcell(o, k); if (p) p.boxval = v; } return 1; }
       break;
@@ -678,7 +679,6 @@ fn toint(v) {
 }
 fn tolength(v) { var n = toint(v); return n < 0 ? 0 : n > MAXSAFE - 1 ? MAXSAFE - 1 : n; }
 fn toindexm(v, msg) { if (v == UNDEF) return 0; var n = toint(v); if (n < 0 || n > MAXSAFE - 1) rangeerr(msg); return n; }
-fn toindex(v) { return toindexm(v, "Invalid index"); }
 // relative index as used by slice, at, fill...: clamps to 0..len
 fn relindex(v, len, dflt) { if (v == UNDEF) return dflt; var n = toint(v); if (n < 0) { n += len; return n < 0 ? 0 : n; } return n > len ? len : n; }
 fn lengthof(o) { if (ty(o) == T_ARRAY) return o.d1; return tolength(get(o, "length")); }

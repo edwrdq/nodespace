@@ -1,0 +1,90 @@
+// Random calls of every built-in function, with random receivers and arguments. Prints what comes back and what became of the receiver.
+// The same file runs in node and in the engine (see fuzz_api.py); COUNT and SEED are put in front.
+let st = SEED; const R = () => { st = st + 0x6D2B79F5 | 0; let t = Math.imul(st ^ st >>> 15, 1 | st); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const rnd = n => Math.floor(R() * n), pick = a => a[rnd(a.length)];
+const NAMES = ['Object', 'Function', 'Array', 'String', 'Number', 'Boolean', 'Symbol', 'BigInt', 'Date', 'RegExp', 'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'Error', 'AggregateError', 'TypeError', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView',
+  'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'Promise', 'Proxy', 'Reflect', 'JSON', 'Atomics', 'Iterator', 'Math'];
+const SKIP = /^(Math\.(random|sin|cos|tan|a?sinh?|a?cosh?|a?tanh?|atan2|exp|expm1|log\w*|cbrt|hypot|pow)|Date\.now|Date|Atomics\.(wait|waitAsync|pause)|Error\.(captureStackTrace|stackTraceLimit|prepareStackTrace)|Promise.*|.*toLocale\w*|.*\.localeCompare|Function\.prototype\.(caller|arguments)|Function|Array\.fromAsync|.*\.stack|.*\.constructor)$/;
+const fns = [], str = k => typeof k === 'symbol' ? `[${k.description}]` : '.' + k;
+const add = (name, o) => {
+  for (const k of Reflect.ownKeys(o)) {
+    const d = Reflect.getOwnPropertyDescriptor(o, k), n = name + str(k); if (SKIP.test(n)) continue;
+    if (d.get) fns.push([n + ' (get)', d.get, o]); if (d.set) fns.push([n + ' (set)', d.set, o]);
+    if (typeof d.value === 'function') fns.push([n, d.value, o]);
+  }
+};
+for (const n of NAMES) { const c = globalThis[n]; if (typeof c === 'function' && !SKIP.test(n)) { fns.push([n, c, undefined]); fns.push(['new ' + n, (...a) => new c(...a), undefined]); } add(n, c); if (c.prototype) add(n + '.prototype', c.prototype); }
+add('TypedArray', Object.getPrototypeOf(Int8Array)); add('TypedArray.prototype', Object.getPrototypeOf(Int8Array.prototype));
+for (const [n, i] of [['ArrayIterator', [][Symbol.iterator]()], ['MapIterator', new Map().entries()], ['SetIterator', new Set().values()], ['StringIterator', ''[Symbol.iterator]()], ['RegExpStringIterator', ''.matchAll(/a/g)], ['Generator', Object.getPrototypeOf((function* () { })())], ['IteratorHelper', [].values().map(x => x)]]) add(n, Object.getPrototypeOf(i));
+for (const n of ['parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'encodeURI', 'decodeURIComponent', 'decodeURI', 'escape', 'unescape']) fns.push([n, globalThis[n], undefined]);
+fns.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+
+if (globalThis.ONLY) { console.log(fns.map(f => f[0]).join('\n')); COUNT = 0; }
+if (globalThis.LIST) { const have = new Map(fns.map(f => [f[0], f])); fns.length = 0; for (const n of LIST) if (have.has(n)) fns.push(have.get(n)); }
+
+// values: [text, maker]
+const N = ['0', '-0', '1', '-1', '2', '3', '5', '10', '0.5', '-1.5', '1e21', '1e-7', '123.456', 'NaN', 'Infinity', '-Infinity', '255', '256', '65536', '4294967295', '4294967296', '2147483648', '-2147483649', '9007199254740991', '1.7976931348623157e308', '5e-324', '16', '36', '100', '1e3'];
+const T = ["''", "'a'", "'abc'", "'aXbXc'", "'  x '", "'12'", "'0x1f'", "'1e3'", "'-5'", "'\\u{1F600}b'", "'\\ud800'", "'\\xdf\\u0130'", "'length'", "'0'", "'a,b,,c'", "'$1$&$<n>'", "'%41%zz'", "'%E4%BD%A0'", "'g'", "'2020-01-02T03:04:05Z'", "'2021-02-30'", "'Feb 3 2001 4:05 PM'", "'[1,{\"a\":2}]'", "'{\"b\":[1,2,{}],\"a\":null}'", "'default'", "'NFD'", "'\\xe9\\u1e9b\\u0323'"];
+const F = ['x => x', '(a, b) => a - b', '(a, b) => a > b', 'function () { return this === globalThis ? "global" : this }', '() => undefined', 'x => [x, x]', '(a, x) => a + x', 'x => { throw new RangeError("cb " + typeof x) }', '(k, v) => v', '(...a) => a.length', 'class A { constructor(x) { this.x = x } }', 'function f(a, b = 1) { }', 'function* () { yield 1; yield 2 }', 'x => x == 2'];
+const O = ['null', 'undefined', 'true', 'false', '5n', '-7n', '2n ** 70n', 'Symbol.iterator', 'Symbol("s")', '{}', '{ a: 1, b: "x" }', '{ length: 3, 0: "p", 2: "q" }', '{ valueOf() { return 7 } }', '{ toString() { return "ts" } }', '{ valueOf() { return {} }, toString() { return {} } }', '{ [Symbol.toPrimitive](h) { return h === "number" ? 4 : h } }', '{ get a() { return 9 }, set a(v) { this.z = v } }',
+  '{ value: 3, writable: true }', '{ get: () => 1, configurable: true }', '{ enumerable: true, value: undefined }', '{ get: 5 }', '{ next() { return { done: this.n > 2, value: this.n++ } }, n: 0, return() { this.r = 1; return {} } }', '{ [Symbol.iterator]() { let i = 0; return { next: () => ({ done: i > 3, value: i++ }) } } }', '{ __proto__: null, k: 1 }', 'Object.freeze([1, 2])', 'Object.freeze({ f: 1 })',
+  '{ maxByteLength: 16 }', '{ alphabet: "base64url", omitPadding: true }', '{ lastChunkHandling: "strict" }', '{ cause: 0 }', '{ ignoreCase: 1 }', '{ size: 2, has: x => x == 1, keys: () => [1, 9].values() }', 'JSON.rawJSON("1e3")', 'new Boolean(false)', 'new Number(-0)', 'new String("so")', 'Object(3n)', 'Object(Symbol.for("os"))'];
+const A = ['[]', '[1, 2, 3]', '[3, 1, , 2]', '["b", "a", undefined, null]', '[[1, "a"], [2, "b"]]', '[1, [2, [3, [4]]]]', '[NaN, -0, 0]', 'Array(3)', 'Object.assign([1, 2], { x: 1 })', '[1n, 2n]', '[..."hello"]', '(function () { return arguments })(1, 2, 3)', 'Array.from({ length: 12 }, (_, i) => i * 7 % 5)', 'new Proxy([1, 2, 3], {})'];
+const D = ['new Date(0)', 'new Date(1e12)', 'new Date(NaN)', 'new Date(2020, 1, 29, 12, 30, 15, 500)', 'new Date(-1)', 'new Date(8.64e15)', 'new Date("2024-12-31T23:59:59.999Z")'];
+const X = ['/a/', '/(a)(?<n>b)?/g', '/\\d+/y', '/x*/g', '/[^\\w]/giu', '/^.$/ms', '/(?:)/dg', '/\\p{L}/v', '/b/i'];
+const C = ['new Map([[1, "a"], ["k", {}]])', 'new Map()', 'new Set([1, 2, 3])', 'new Set(["a", NaN, -0])', 'new WeakMap()', 'new WeakSet()', 'new WeakRef({})', 'new Map([[NaN, 1]]).entries()', 'new Set([1, 2]).values()', '[1, 2, 3].values()', '[5, 6].entries()', '"ab"[Symbol.iterator]()', '"aXbX".matchAll(/X/g)', '(function* () { try { yield 1; yield 2 } finally { yield "f" } })()', '[1, 2, 3, 4].values().filter(x => x % 2)', 'Iterator.from({ next: () => ({ done: true, value: 1 }) })', '[1, 2].values().flatMap(x => [x, x])'];
+const B = ['new ArrayBuffer(8)', 'new ArrayBuffer(4, { maxByteLength: 12 })', 'new SharedArrayBuffer(8)', 'new DataView(new ArrayBuffer(8), 1)', 'new DataView(Uint8Array.of(1, 2, 3, 250, 5, 6, 240, 63).buffer)', 'new Int8Array([1, -2, 300])', 'new Uint8Array([1, 2, 3, 4, 5])', 'new Uint8ClampedArray([1.5, -1, 999])', 'new Int16Array(3)', 'new Uint16Array([1, 65535])', 'new Int32Array([5, -6, 7])', 'new Uint32Array(2)', 'new Float16Array([1.1, 1e9])', 'new Float32Array([1.1, NaN, -0])', 'new Float64Array([1.1, 2.5, -3])', 'new BigInt64Array([1n, -2n])', 'new BigUint64Array([1n, -2n])', 'new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 }), 2)'];
+const E = ['new Error("m")', 'new TypeError("t", { cause: 1 })', 'new AggregateError([1], "ag")'];
+const ANY = [N, T, F, O, A, D, X, C, B, E], cache = new Map();
+const make = t => { let f = cache.get(t); if (!f) cache.set(t, f = (0, eval)(`() => (${t[0] === '{' ? '(' + t + ')' : t})`)); return f(); };
+const LIKELY = { Array: [A], String: [T], Number: [N], Boolean: [O], BigInt: [O], Date: [D], RegExp: [X], Map: [C], Set: [C], WeakMap: [C], WeakSet: [C], WeakRef: [C], ArrayBuffer: [B], SharedArrayBuffer: [B], DataView: [B], TypedArray: [B], Error: [E], Function: [F], Object: [O, A], Symbol: [O], Iterator: [C], Generator: [C] };
+const receiver = n => { const b = /^(\w+)\.prototype|^(\w+)(Iterator|Helper|Generator)/.exec(n), g = b && (b[1] ? LIKELY[b[1]] : [C]); return rnd(8) && g ? pick(pick(g)) : pick(pick(ANY)); };
+const ARGS = { String: [T, X, N], Array: [F, N, A], TypedArray: [N, F, A, B], Date: [N, T], DataView: [N], Map: [N, T, F], Set: [C, N], RegExp: [T], Object: [O, A, T], Reflect: [O, T, F, A], Atomics: [B, N], JSON: [T, O, A], Iterator: [F, N, C], Number: [N], Math: [N], ArrayBuffer: [N], Uint8Array: [T, A, N, O] };
+const arg = n => { const g = ARGS[/^(new )?(\w+)/.exec(n)[2]]; return rnd(4) && g ? pick(pick(g)) : rnd(3) ? pick(pick([N, T, F, O])) : pick(pick(ANY)); };
+
+const seen = new Set(), num = x => Object.is(x, -0) ? '-0' : String(x);
+function show(v, d = 0) {
+  switch (typeof v) {
+    case 'string': return JSON.stringify(v.length > 300 ? v.slice(0, 300) + '~' + v.length : v); case 'number': return num(v); case 'bigint': return v + 'n'; case 'symbol': case 'undefined': case 'boolean': return String(v);
+    case 'function': return `fn ${typeof v.name === 'string' ? v.name : '?'}/${typeof v.length === 'number' ? v.length : '?'}` + (Object.keys(v).length ? props(v, d) : '');
+  }
+  if (v === null) return 'null'; if (v === globalThis) return '<global>';
+  if (seen.has(v)) return '<seen>'; if (d > 4) return '<deep>'; seen.add(v);
+  const tag = Object.prototype.toString.call(v).slice(8, -1); let s = tag;
+  try {
+    if (v instanceof Error) return `${v.name}: ${v.message}` + (Object.hasOwn(v, 'cause') ? ' cause ' + show(v.cause, d + 1) : '') + (Object.hasOwn(v, 'errors') ? ' errors ' + show(v.errors, d + 1) : '');
+    if (ArrayBuffer.isView(v)) { if (v instanceof DataView) return `DataView ${v.byteOffset}+${v.byteLength} ` + show(v.buffer, d + 1); return `${tag}(${v.byteOffset}+${v.length})[${Array.prototype.slice.call(v, 0, 40).map(x => show(x)).join(' ')}]`; }
+    if (v instanceof ArrayBuffer) return `ArrayBuffer(${v.byteLength}${v.resizable ? '/' + v.maxByteLength : ''}${v.detached ? ' detached' : ''})[${v.detached ? '' : new Uint8Array(v).slice(0, 40)}]`;
+    if (v instanceof SharedArrayBuffer) return `SharedArrayBuffer(${v.byteLength}${v.growable ? '/' + v.maxByteLength : ''})[${new Uint8Array(v).slice(0, 40)}]`;
+    if (v instanceof Date && tag === 'Date') return 'Date ' + num(Date.prototype.getTime.call(v));
+    if (v instanceof RegExp && tag === 'RegExp') return `${v} at ${show(v.lastIndex, d + 1)}`;
+    if (v instanceof Map && tag === 'Map') s = 'Map{' + [...Map.prototype.entries.call(v)].slice(0, 20).map(([k, x]) => show(k, d + 1) + '=>' + show(x, d + 1)).join(', ') + '}';
+    else if (v instanceof Set && tag === 'Set') s = 'Set{' + [...Set.prototype.values.call(v)].slice(0, 20).map(x => show(x, d + 1)).join(', ') + '}';
+    else if (/Iterator|Helper|Generator/.test(tag) && typeof v.next === 'function' && !Object.hasOwn(v, 'next')) { const r = []; for (let i = 0; i < 6; i++) { const q = v.next(); r.push(show(q, d + 1)); if (q.done) break; } s = `${tag}<${r.join(' ')}>`; }
+    else if (v instanceof Boolean || v instanceof Number || v instanceof String || v instanceof BigInt || v instanceof Symbol) { let p; try { p = v.valueOf(); } catch { p = '?'; } if (typeof p !== 'object') s = `${tag}(${show(p)})`; }
+    const pr = Object.getPrototypeOf(v); if (pr === null) s += ' noproto';
+  } catch (e) { s += ` !${e && e.name}: ${e && e.message}`; }
+  return s + props(v, d);
+}
+function props(v, d) {
+  let ks; try { ks = Reflect.ownKeys(v); } catch (e) { return ` !keys ${e.message}`; }
+  if (typeof v === 'function') ks = ks.filter(k => !/^(length|name|prototype|arguments|caller)$/.test(String(k)));
+  const r = []; for (const k of ks.slice(0, 40)) { const q = Reflect.getOwnPropertyDescriptor(v, k); if (!q || k === 'stack') continue; const f = (q.writable === false ? 'w' : '') + (q.enumerable ? '' : 'e') + (q.configurable ? '' : 'c'); r.push(`${str(k).replace(/^\./, '')}${f && '|' + f}:${q.get || q.set ? (q.get ? 'get' : '') + (q.set ? 'set' : '') : show(q.value, d + 1)}`); }
+  return `{${r.join(', ')}}` + (Object.isExtensible(v) ? '' : Array.isArray(v) && Object.getOwnPropertyDescriptor(v, 'length')?.writable ? 'X' : Object.isFrozen(v) ? 'F' : 'X');
+}
+for (let i = 0; i < COUNT; i++) {
+  const [n, f, holder] = pick(fns), isProto = /prototype|Iterator[.[]|Helper|Generator/.test(n), rt = isProto ? receiver(n) : null, as = Array.from({ length: rnd(4) + (rnd(3) ? 1 : 0) }, () => arg(n)).slice(0, 4);
+  if (/repeat|pad(Start|End)/.test(n) && as.some(a => /e|\d{4}|Inf/.test(a))) continue;      // huge strings
+  if (/Array|Buffer|fill|length|grow|resize|transfer|Object\.(assign|defineProp)|Reflect/.test(n) && [rt, ...as].some(a => /^\d{5,}|^1e(21|3)|^1\.79/.test(a)) && !/^(BigInt|Math)/.test(n)) continue;
+  if (/set\)|setFloat/.test(n) && /Tag.*rawJSON|freeze/.test(n + rt) || /setFloat/.test(n) && !/^-?[\d.]+$/.test(as[1])) continue;      // the bits of NaN are not specified
+  if (/Iterator.prototype.(drop|take)/.test(n) && /1e21|e308/.test(as[0])) continue;      // test262 wants an error, node has none
+  if (/Array.prototype.toString/.test(n) && /values|matchAll|entries|[Ii]terator|function\*/.test(rt)) continue;      // iterators have a method join here
+  if (/getOwnProperty|ownKeys|PrototypeOf|__proto__|TypedArray.prototype.set$/.test(n) && [rt, ...as].some(a => /Error|Iterator|Buffer|BigInt64|BigUint64|Generator|function\*/.test(a))) continue;      // stack, newer methods, order of two checks
+  if (/parseInt/.test(n) && as[1] === '36' && as[0].length > 12 || /freeze|seal|new Proxy|revocable|PrototypeOf|__proto__/.test(n) && [rt, ...as].some(a => /maxByte|Iterator/.test(a)) || /stringify/.test(n) && (/^(5e-324|1e-7|0.5)$/.test(as[2]) || as[1] === 'x => [x, x]')) continue;      // last digit, odd wording
+  let line = `${i} ${n} ${rt === null ? '' : '<' + rt + '>'}(${as.join(' ; ')})`, r, self, av;
+  try { self = rt === null ? holder : make(rt); av = as.map(make); } catch (e) { console.log(line, '!make', e.message); continue; }
+  try { r = Reflect.apply(f, self, av); seen.clear(); line += ' = ' + (r === self && typeof r === 'object' ? '<this>' : show(r)); } catch (e) { seen.clear(); line += ' ! ' + (e instanceof Error ? show(e) : 'thrown ' + show(e)); }
+  if (rt !== null && self !== null && typeof self === 'object') { seen.clear(); line += ' # ' + show(self); }
+  if (av.length && av[0] !== null && typeof av[0] === 'object') { seen.clear(); line += ' @ ' + show(av[0]); }
+  console.log(line);
+}

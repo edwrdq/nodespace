@@ -190,5 +190,5 @@ fn sp2_localecmp(this, n, a) {
 fn initcoll_i(o) {
   var p;
   iclass(o, "Collator", &cl_ctor, 0, IK_COLL); p = iproto(IK_COLL);
-  defget(p, "compare", &cl_compare); def(p, "resolvedOptions", &cl_resolved, 0);
+  def(p, "resolvedOptions", &cl_resolved, 0); defget(p, "compare", &cl_compare);
 }

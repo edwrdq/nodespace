@@ -209,9 +209,11 @@ fn fn_args(this, n, a) {
   addprop(r, "length", mkint(p.fargc), 5); addprop(r, "callee", this, 5); addprop(r, SYM_ITERATOR, arrvalues, 5);
   return r;
 }
+// f.caller and f.arguments still answer for functions that are not strict, though the accessors of Function.prototype only throw
+fn sloppyfn(f) { var d; if (ty0(f) != T_FUNC) return 0; d = f.d0; return d.fkind == FK_NORMAL && !d.farrow && !d.fasync && !d.fgen && !d.fstrict; }
 // create the name, length and prototype properties of a function on first use
 fn fnprops(o) {
-  var fd, p;
+  var fd, p, n, i;
   if (o.oflags < 2) return 0;
   if (ty(o) == T_FUNC) if (o.d0.frealm != realm) { p = realm; setrealm(o.d0.frealm); fnprops(o); setrealm(p); return 0; }
   o.oflags -= 2;
@@ -219,15 +221,17 @@ fn fnprops(o) {
     fd = o.d0;
     addprop(o, "length", mkint(fd.flen), F_C);
     addprop(o, "name", fd.fname && fd.fname != 0 - 1 ? fd.fname : "", F_C);
-    if (fd.fkind == FK_NORMAL && !fd.farrow && !fd.fasync && !fd.fgen && !fd.fstrict) { addprop(o, "arguments", argspair, F_ACC); addprop(o, "caller", callerpair, F_ACC); }
     if (fd.fgen || (fd.fkind == FK_NORMAL && !fd.farrow && !fd.fasync)) {
       p = newplain();
       if (fd.fgen) p.proto = fd.fasync ? AsyncGeneratorProto : GeneratorProto; else addprop(p, "constructor", o, 5);
       addprop(o, "prototype", p, F_W);
     }
   } else {
+    // in front of the properties that were added at the start
+    p = o.props; n = o.np; o.props = 0; o.np = 0; o.phash = 0;
     addprop(o, "length", mkint(o.d2), F_C);
     addprop(o, "name", o.d1, F_C);
+    for (i = 0; i < n; i++) if (p[i * 3 + 2]) addprop(o, p[i * 3 + 2], p[i * 3 + 3], p[i * 3 + 4]);
   }
 }
 fn setfnname(f, key, prefix) {

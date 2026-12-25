@@ -286,9 +286,9 @@ fn sg_next(this, n, a) {
 fn initnames(o) {
   var p;
   iclass(o, "DisplayNames", &dn_ctor, 2, IK_NAMES); p = iproto(IK_NAMES);
-  def(p, "of", &dn_of, 1); def(p, "resolvedOptions", &dn_resolved, 0);
+  def(p, "resolvedOptions", &dn_resolved, 0); def(p, "of", &dn_of, 1);
   iclass(o, "Segmenter", &sg_ctor, 0, IK_SEG); p = iproto(IK_SEG);
-  def(p, "segment", &sg_segment, 1); def(p, "resolvedOptions", &sg_resolved, 0);
+  def(p, "resolvedOptions", &sg_resolved, 0); def(p, "segment", &sg_segment, 1);
   p = newplain(); (&INTL0)[IK_SEGS] = p; def(p, "containing", &sg_containing, 1); defsym(p, SYM_ITERATOR, "[Symbol.iterator]", &sg_iter, 0);
   p = newplain(); p.proto = IteratorProto; (&INTL0)[IK_SEGIT] = p; def(p, "next", &sg_next, 0); tag(p, "Segmenter String Iterator");
 }

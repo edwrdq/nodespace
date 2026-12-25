@@ -113,7 +113,7 @@ fn valsite(v) {
 }
 fn notcallable(f) { typeerr(concat(valsite(f), " is not a function")); }
 fn valsite2(v) { return cat3("'", describe(v), "'"); }
-fn tafn(f) { if (!callable(f)) typeerr(concat(describe(f), " is not a function")); }
+fn tafn(f) { if (!callable(f)) notcallable(f); }
 fn notapplied(how, f) {
   var t = typeof(f);
   typeerr(cat3(cat3("Function.prototype.", how, " was called on "), describe(f), cat3(", which is ", f == NULL ? "null" : t == "object" ? "an object" : t == "undefined" ? t : concat("a ", t), " and not a function")));
@@ -159,10 +159,11 @@ fn describe(v) {
   if (t == T_SYM) return symstr(v);
   if (!isobj(v)) return tostring(v);
   if (t == T_FUNC || t == T_NATIVE || t == T_BOUND) return shortfn(fp_tostring(v, 0, 0));
-  if (t == T_PROXY) return callable(v) && v.d0 ? describe(v.d0) : "#<Object>";
+  if (t == T_PROXY) return v.d0 ? describe(v.d0) : "null";
   if (t == T_ERROR) { p = plainprop(v, "name"); n = plainprop(v, "message"); return cat3(isstr(p) ? p : "Error", isstr(n) && n.slen ? ": " : "", isstr(n) ? n : ""); }
   p = plainprop(v, "toString");
-  if (t != T_GEN && t != T_AGEN && t != T_ITER) if (ty0(p) == T_NATIVE) if (p == plainprop(ObjectProto, "toString")) { n = ctorname(v); if (n) return cat3("#<", n, ">"); }
+  if (t != T_GEN && t != T_AGEN && t != T_ITER) if (ty0(p) == T_NATIVE) if (p == plainprop(ObjectProto, "toString")) { n = ctorname(v); p = plainprop(v, "constructor"); if (!p || !callable(p)) n = 0; if (n) return cat3("#<", n, ">"); }
+  if (t == T_TYPED) if (v.d0.d3 >= 0) return "[object Object]";      // on a resizable buffer, as V8
   p = plainprop(v, SYM_TOSTRINGTAG);
   if (!p || !isstr(p)) p = t == T_ARRAY ? "Array" : t == T_STRO ? "String" : t == T_NUMO ? "Number" : t == T_BOOLO ? "Boolean" : t == T_REGEXP ? "RegExp" : t == T_DATE ? "Date" : t == T_TYPED ? taname(v.d3) : t == T_SET ? "Set" : t == T_MAP ? "Map" : t == T_WEAKSET ? "WeakSet" : t == T_WEAKMAP ? "WeakMap" : t == T_PROMISE ? "Promise" : "Object";
   return cat3("[object ", p, "]");
@@ -200,7 +201,15 @@ fn natnames(o, pre, f) {
   }
   return 0;
 }
-fn natpath() { var r = natnames(globalobj, "", CALLEE); return r ? r : isstr(CALLEE.d1) ? CALLEE.d1 : "method"; }
+fn natpath() {
+  // the names V8 uses, with its exceptions
+  var r = natnames(globalobj, "", CALLEE), p;
+  if (r) return streq(r, "Symbol.prototype[Symbol.toPrimitive]") ? "Symbol.prototype [ @@toPrimitive ]" : streq(r, "get Symbol.prototype.description") ? "Symbol.prototype.description" : streq(r, "String.prototype.trimStart") ? "String.prototype.trimLeft" : streq(r, "String.prototype.trimEnd") ? "String.prototype.trimRight" : r;
+  p = taproto(TA_U8).proto; r = natin(p, "%TypedArray%.prototype", CALLEE);
+  if (r) return flat(r)[4] == 'g' && !streq(CALLEE.d1, "get buffer") ? concat("get TypedArray.prototype.", substr(CALLEE.d1, 4, CALLEE.d1.slen)) : r;
+  r = natin(IteratorHelperProto, "Iterator Helper.prototype", CALLEE);
+  return r ? r : isstr(CALLEE.d1) ? CALLEE.d1 : "method";
+}
 fn badthis(v) { typeerr(cat3(cat3("Method ", natpath(), " called on incompatible receiver "), describe(v), "")); }
 fn wrongthis(what) { typeerr(cat3(natpath(), " requires that 'this' be a ", what)); }
 fn nothis() { typeerr(concat(natpath(), " called on null or undefined")); }

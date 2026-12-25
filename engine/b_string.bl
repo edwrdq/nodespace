@@ -14,7 +14,7 @@ fn st_ctor(this, n, a) {
 fn st_fromcc(this, n, a) { var s, i; if (n == 1) return charstr(touint32(tonumber(a[0])) % 65536); s = newstr(n); for (i = 0; i < n; i++) s[i + 4] = touint32(tonumber(a[i])) % 65536; return s; }
 fn st_fromcp(this, n, a) {
   var b = list(), i, v;
-  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (!isintegral(v)) rangeerr(concat("Invalid code point ", tostring(v))); v = trunc(v); if (v < 0 || v > 0x10FFFF) rangeerr(concat("Invalid code point ", tostring(a[i]))); pushcp(b, v); }
+  for (i = 0; i < n; i++) { v = tonumber(a[i]); if (!isintegral(v)) rangeerr(concat("Invalid code point ", tostring(v))); v = trunc(v); if (v < 0 || v > 0x10FFFF) rangeerr(concat("Invalid code point ", tostring(isobj(a[i]) ? mknum(v) : a[i]))); pushcp(b, v); }
   return bufstr(b);
 }
 fn st_raw(this, n, a) {
@@ -222,11 +222,11 @@ fn initstring() {
   def(p, "at", &sp2_at, 1); def(p, "charAt", &sp2_charat, 1); def(p, "charCodeAt", &sp2_charcode, 1); def(p, "codePointAt", &sp2_codepoint, 1); def(p, "concat", &sp2_concat, 1); def(p, "endsWith", &sp2_endswith, 1);
   def(p, "includes", &sp2_includes, 1); def(p, "indexOf", &sp2_indexof, 1); def(p, "isWellFormed", &sp2_iswell, 0); def(p, "lastIndexOf", &sp2_lastindexof, 1); def(p, "localeCompare", &sp2_localecmp, 1);
   def(p, "match", &sp2_match, 1); def(p, "matchAll", &sp2_matchall, 1); def(p, "normalize", &sp2_normalize, 0); def(p, "padEnd", &sp2_padend, 1); def(p, "padStart", &sp2_padstart, 1); def(p, "repeat", &sp2_repeat, 1);
-  def(p, "replace", &sp2_replace, 2); def(p, "replaceAll", &sp2_replaceall, 2); def(p, "search", &sp2_search, 1); def(p, "slice", &sp2_slice, 2); def(p, "split", &sp2_split, 2); def(p, "startsWith", &sp2_startswith, 1);
-  def(p, "substr", &sp2_substr, 2); def(p, "substring", &sp2_substring, 2); def(p, "toLocaleLowerCase", &sp2_loclower, 0); def(p, "toLocaleUpperCase", &sp2_locupper, 0); def(p, "toLowerCase", &sp2_lower, 0); def(p, "toUpperCase", &sp2_upper, 0);
-  def(p, "toString", &sp2_valueof, 0); def(p, "toWellFormed", &sp2_towell, 0); def(p, "trim", &sp2_trim, 0); def(p, "valueOf", &sp2_valueof, 0);
+  def(p, "replace", &sp2_replace, 2); def(p, "replaceAll", &sp2_replaceall, 2); def(p, "search", &sp2_search, 1); def(p, "slice", &sp2_slice, 2); def(p, "split", &sp2_split, 2); def(p, "substr", &sp2_substr, 2);
+  def(p, "substring", &sp2_substring, 2); def(p, "startsWith", &sp2_startswith, 1); def(p, "toString", &sp2_valueof, 0); def(p, "toWellFormed", &sp2_towell, 0); def(p, "trim", &sp2_trim, 0); def(p, "toLocaleLowerCase", &sp2_loclower, 0);
+  def(p, "toLocaleUpperCase", &sp2_locupper, 0); def(p, "toLowerCase", &sp2_lower, 0); def(p, "toUpperCase", &sp2_upper, 0); def(p, "valueOf", &sp2_valueof, 0);
   f = def(p, "trimEnd", &sp2_trimend, 0); addprop(p, "trimRight", f, 5); f = def(p, "trimStart", &sp2_trimstart, 0); addprop(p, "trimLeft", f, 5);
-  def(p, "anchor", &h_anchor, 1); def(p, "big", &h_big, 0); def(p, "blink", &h_blink, 0); def(p, "bold", &h_bold, 0); def(p, "fixed", &h_fixed, 0); def(p, "fontcolor", &h_fontcolor, 1); def(p, "fontsize", &h_fontsize, 1);
+  def(p, "anchor", &h_anchor, 1); def(p, "big", &h_big, 0); def(p, "blink", &h_blink, 0); def(p, "bold", &h_bold, 0); def(p, "fontcolor", &h_fontcolor, 1); def(p, "fontsize", &h_fontsize, 1); def(p, "fixed", &h_fixed, 0);
   def(p, "italics", &h_italics, 0); def(p, "link", &h_link, 1); def(p, "small", &h_small, 0); def(p, "strike", &h_strike, 0); def(p, "sub", &h_sub, 0); def(p, "sup", &h_sup, 0);
   defsym(p, SYM_ITERATOR, "[Symbol.iterator]", &sp2_iter, 0);
   StringIteratorProto = newobj(T_OBJ, IteratorProto, 8); def(StringIteratorProto, "next", &si_next, 0); tag(StringIteratorProto, "String Iterator");

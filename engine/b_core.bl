@@ -65,7 +65,7 @@ fn o_entries(this, n, a) { return enumlist(a[0], 2); }
 fn setintegrity(o, frozen) {
   var ks, i, d, e;
   if (!prevent(o)) cantprevent(o);
-  if (ty(o) == T_TYPED && frozen) if (talen(o)) typeerr("Cannot freeze array buffer views with elements");
+  if (ty(o) == T_TYPED) if (talen(o)) typeerr(frozen ? "Cannot freeze array buffer views with elements" : "Cannot seal array buffer views with elements");
   ks = ownkeys(o, 3);
   for (i = 0; i < ks.llen; i++) {
     d = newdesc(0, 0); d.dmask = 4;
@@ -120,7 +120,7 @@ fn groupby(items, f, keys) {
   // list of key, list pairs
   var l = list(), p, i = 0, v, k, j;
   if (nullish(items)) nothis();
-  tafn(f);
+  if (!callable(f)) typeerr(concat(describe(f), " is not a function"));
   p = iteropen(items);
   while (1) {
     v = iterstep(p);
@@ -167,7 +167,7 @@ fn op_tostring(this, n, a) {
 fn op_valueof(this, n, a) { return toobject(this); }
 fn op_getproto(this, n, a) { return getproto(toobject(this)); }
 fn op_setproto(this, n, a) {
-  if (nullish(this)) typeerr("Object.prototype.__proto__ called on null or undefined");
+  if (nullish(this)) typeerr("set Object.prototype.__proto__ called on null or undefined");
   if (a[0] != NULL && !isobj(a[0])) return UNDEF;
   if (isobj(this)) if (!setproto(this, a[0])) cantsetproto(this);
   return UNDEF;
@@ -194,12 +194,12 @@ fn retthis(this, n, a) { return this; }
 fn initobject() {
   var p = ObjectProto, c = mkctor("Object", &o_ctor, 1, p);
   ObjectCtor = c;
-  def(c, "assign", &o_assign, 2); def(c, "create", &o_create, 2); def(c, "defineProperty", &o_defprop, 3); def(c, "defineProperties", &o_defprops, 2);
-  def(c, "keys", &o_keys, 1); def(c, "values", &o_values, 1); def(c, "entries", &o_entries, 1); def(c, "freeze", &o_freeze, 1); def(c, "seal", &o_seal, 1);
-  def(c, "preventExtensions", &o_prevent, 1); def(c, "isFrozen", &o_isfrozen, 1); def(c, "isSealed", &o_issealed, 1); def(c, "isExtensible", &o_isext, 1);
-  def(c, "fromEntries", &o_fromentries, 1); def(c, "getOwnPropertyDescriptor", &o_getdesc, 2); def(c, "getOwnPropertyDescriptors", &o_getdescs, 1);
-  def(c, "getOwnPropertyNames", &o_names, 1); def(c, "getOwnPropertySymbols", &o_symbols, 1); def(c, "getPrototypeOf", &o_getproto, 1); def(c, "setPrototypeOf", &o_setproto, 2);
-  def(c, "is", &o_is, 2); def(c, "hasOwn", &o_hasown, 2); def(c, "groupBy", &o_groupby, 2);
+  def(c, "assign", &o_assign, 2); def(c, "getOwnPropertyDescriptor", &o_getdesc, 2); def(c, "getOwnPropertyDescriptors", &o_getdescs, 1); def(c, "getOwnPropertyNames", &o_names, 1);
+  def(c, "getOwnPropertySymbols", &o_symbols, 1); def(c, "hasOwn", &o_hasown, 2); def(c, "is", &o_is, 2); def(c, "preventExtensions", &o_prevent, 1); def(c, "seal", &o_seal, 1);
+  def(c, "create", &o_create, 2); def(c, "defineProperties", &o_defprops, 2); def(c, "defineProperty", &o_defprop, 3); def(c, "freeze", &o_freeze, 1);
+  def(c, "getPrototypeOf", &o_getproto, 1); def(c, "setPrototypeOf", &o_setproto, 2); def(c, "isExtensible", &o_isext, 1);
+  def(c, "isFrozen", &o_isfrozen, 1); def(c, "isSealed", &o_issealed, 1); def(c, "keys", &o_keys, 1); def(c, "entries", &o_entries, 1);
+  def(c, "fromEntries", &o_fromentries, 1); def(c, "values", &o_values, 1); def(c, "groupBy", &o_groupby, 2);
   def(p, "hasOwnProperty", &op_hasown, 1); def(p, "isPrototypeOf", &op_isproto, 1); def(p, "propertyIsEnumerable", &op_isenum, 1); def(p, "toLocaleString", &op_tolocale, 0);
   objtostring = def(p, "toString", &op_tostring, 0); def(p, "valueOf", &op_valueof, 0);
   addprop(p, "__proto__", mkpair(mknative(&op_getproto, "get __proto__", 0), mknative(&op_setproto, "set __proto__", 1)), F_ACC + F_C);
@@ -284,9 +284,9 @@ fn initfunction() {
   var p = FunctionProto, c = mkctor("Function", &f_ctor, 1, p), q, f;
   FunctionCtor = c;
   p.d0 = &fp_empty; p.d1 = ""; p.d2 = 0;
-  def(p, "call", &fp_call, 1); def(p, "apply", &fp_apply, 2); def(p, "bind", &fp_bind, 1); def(p, "toString", &fp_tostring, 0);
+  def(p, "apply", &fp_apply, 2); def(p, "bind", &fp_bind, 1); def(p, "call", &fp_call, 1); def(p, "toString", &fp_tostring, 0);
   f = mknative(&fp_hasinst, "[Symbol.hasInstance]", 1); addprop(p, SYM_HASINSTANCE, f, 0);
-  callerpair = mkpair(mknative(&fn_caller, "", 0), UNDEF); argspair = mkpair(mknative(&fn_args, "", 0), UNDEF);
+  callerfn = mknative(&fn_caller, "", 0); argsfn = mknative(&fn_args, "", 0);
   throwerfn = mknative(&throwtypeerror, "", 0); fnprops(throwerfn); throwerfn.oflags = 1; find(throwerfn, "length")[2] = 0; find(throwerfn, "name")[2] = 0;
   addprop(p, "caller", mkpair(throwerfn, throwerfn), F_ACC + F_C); addprop(p, "arguments", mkpair(throwerfn, throwerfn), F_ACC + F_C);
   // the constructors of the other kinds of functions are not global
@@ -341,7 +341,7 @@ fn errclass(name, pr, id, n) {
 }
 fn initerrors() {
   ErrorCtor = errclass("Error", ErrorProto, &e_ctor, 1);
-  def(ErrorProto, "toString", &ep_tostring, 0); addprop(ErrorProto, "stack", mkpair(mknative(&ep_getstack, "get stack", 0), mknative(&ep_setstack, "set stack", 1)), F_ACC + F_C); def(ErrorCtor, "isError", &e_iserror, 1); def(ErrorCtor, "captureStackTrace", &e_capture, 2);
+  def(ErrorProto, "toString", &ep_tostring, 0); addprop(ErrorProto, "stack", mkpair(mknative(&ep_getstack, "get stack", 0), mknative(&ep_setstack, "set stack", 1)), F_ACC + F_C); def(ErrorCtor, "captureStackTrace", &e_capture, 2); def(ErrorCtor, "isError", &e_iserror, 1);
   errclass("TypeError", TypeErrorProto, &e_ctor, 1); errclass("RangeError", RangeErrorProto, &e_ctor, 1); errclass("SyntaxError", SyntaxErrorProto, &e_ctor, 1);
   errclass("ReferenceError", ReferenceErrorProto, &e_ctor, 1); errclass("EvalError", EvalErrorProto, &e_ctor, 1); errclass("URIError", URIErrorProto, &e_ctor, 1);
   errclass("AggregateError", AggregateErrorProto, &e_aggregate, 2);
@@ -363,13 +363,13 @@ fn bp_valueof(this, n, a) { return thisbool(this); }
 fn initsymbol() {
   var p = SymbolProto, c = mkctor("Symbol", &s_ctor, 0, p), i, k;
   SymbolCtor = c;
-  defconst(c, "iterator", SYM_ITERATOR); defconst(c, "asyncIterator", SYM_ASYNCITERATOR); defconst(c, "hasInstance", SYM_HASINSTANCE); defconst(c, "toPrimitive", SYM_TOPRIMITIVE);
-  defconst(c, "toStringTag", SYM_TOSTRINGTAG); defconst(c, "species", SYM_SPECIES); defconst(c, "unscopables", SYM_UNSCOPABLES); defconst(c, "isConcatSpreadable", SYM_ISCONCATSPREADABLE);
-  defconst(c, "match", SYM_MATCH); defconst(c, "matchAll", SYM_MATCHALL); defconst(c, "replace", SYM_REPLACE); defconst(c, "search", SYM_SEARCH); defconst(c, "split", SYM_SPLIT);
+  def(c, "for", &s_for, 1); def(c, "keyFor", &s_keyfor, 1); defconst(c, "asyncIterator", SYM_ASYNCITERATOR); defconst(c, "hasInstance", SYM_HASINSTANCE);
+  defconst(c, "isConcatSpreadable", SYM_ISCONCATSPREADABLE); defconst(c, "iterator", SYM_ITERATOR); defconst(c, "match", SYM_MATCH); defconst(c, "matchAll", SYM_MATCHALL);
+  defconst(c, "replace", SYM_REPLACE); defconst(c, "search", SYM_SEARCH); defconst(c, "species", SYM_SPECIES); defconst(c, "split", SYM_SPLIT); defconst(c, "toPrimitive", SYM_TOPRIMITIVE);
+  defconst(c, "toStringTag", SYM_TOSTRINGTAG); defconst(c, "unscopables", SYM_UNSCOPABLES);
   defconst(c, "dispose", SYM_DISPOSE); defconst(c, "asyncDispose", SYM_ASYNCDISPOSE);
-  def(c, "for", &s_for, 1); def(c, "keyFor", &s_keyfor, 1);
   def(p, "toString", &sp_tostring, 0); def(p, "valueOf", &sp_valueof, 0); defget(p, "description", &sp_desc);
-  addprop(p, SYM_TOPRIMITIVE, mknative(&sp_valueof, "[Symbol.toPrimitive]", 1), F_C); tag(p, "Symbol");
+  tag(p, "Symbol"); addprop(p, SYM_TOPRIMITIVE, mknative(&sp_valueof, "[Symbol.toPrimitive]", 1), F_C);
   mkctor("Boolean", &b_ctor, 1, BooleanProto);
   def(BooleanProto, "toString", &bp_tostring, 0); def(BooleanProto, "valueOf", &bp_valueof, 0);
 }
@@ -422,6 +422,13 @@ fn g_parseint(this, n, a) {
   q = p;
   while (q < e && hexval2(q[0]) < r) q++;
   if (q == p) return NAN;
+  if (r != 10 && r != 2 && r != 4 && r != 8 && r != 16 && r != 32) {
+    // the standard allows an approximation: V8 adds up parts of 32 bits as doubles
+    while (p < q - 1 && p[0] == '0') p++;
+    v = 1;
+    while (p < q) { n = 0; x = 1; while (p < q && x * r <= 119304647) { n = n * r + hexval2(p[0]); x = x * r; p++; } v = numadd(nummul(v, mkint(x)), mkint(n)); }
+    return sg ? numneg(v) : v;
+  }
   v = readdigits2(p, q, r);
   v = v == 0 ? sg ? NZERO : 1 : mknum(sg ? 0 - v : v);
   return v;
@@ -546,6 +553,6 @@ fn initrealm() {
   GeneratorFunctionProto = newobj(T_OBJ, FunctionProto, 8); AsyncFunctionProto = newobj(T_OBJ, FunctionProto, 8); AsyncGeneratorFunctionProto = newobj(T_OBJ, FunctionProto, 8);
   globalobj = newplain(); glex = newtable();
   initobject(); initfunction(); initerrors(); initsymbol(); initglobals();
-  initlibrary();
+  initlibrary(); orderall();
 }
 fn word(w) { tput(reserved, w, 1); }

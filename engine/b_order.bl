@@ -1,0 +1,39 @@
+// Properties of built-in objects in the order in which V8 creates them: Object.getOwnPropertyNames shows it.
+fn order(path, names) {
+  var o = globalobj, l = splitstr(path, '.'), i, p, k, d, old, n;
+  for (i = 0; i < l.llen; i++) { p = find(o, atomize(at(l, i))); if (!p) return 0; o = p[1]; }
+  old = o.props; n = o.np; o.props = 0; o.np = 0; o.phash = 0;
+  l = splitstr(names, '|'); p = newplain(); p.props = old; p.np = n;
+  if (n > 0) for (i = 0; i < l.llen; i++) {
+    k = at(l, i);
+    k = k[4] == '@' ? k[5] == 't' ? SYM_TOSTRINGTAG : k[5] == 'i' ? SYM_ITERATOR : SYM_DISPOSE : atomize(k);
+    for (d = 0; d < n; d++) if (old[d * 3 + 2] == k) { addprop(o, k, old[d * 3 + 3], old[d * 3 + 4]); old[d * 3 + 2] = 0; break; }
+  }
+  for (d = 0; d < n; d++) if (old[d * 3 + 2]) addprop(o, old[d * 3 + 2], old[d * 3 + 3], old[d * 3 + 4]);
+}
+fn orderall() {
+  order("String.prototype", "constructor|anchor|at|big|blink|bold|charAt|charCodeAt|codePointAt|concat|endsWith|fontcolor|fontsize|fixed|includes|indexOf|isWellFormed|italics|lastIndexOf|link|localeCompare|match|matchAll|normalize|padEnd|padStart|repeat|replace|replaceAll|search|slice|small|split|strike|sub|substr|substring|sup|startsWith|toString|toWellFormed|trim|trimStart|trimLeft|trimEnd|trimRight|toLocaleLowerCase|toLocaleUpperCase|toLowerCase|toUpperCase|valueOf|@t|@i");
+  order("Object.prototype", "constructor|__defineGetter__|__defineSetter__|hasOwnProperty|__lookupGetter__|__lookupSetter__|isPrototypeOf|propertyIsEnumerable|toString|valueOf|__proto__|toLocaleString");
+  order("Array", "prototype|isArray|from|fromAsync|of");
+  order("Array.prototype", "constructor|at|concat|copyWithin|fill|find|findIndex|findLast|findLastIndex|lastIndexOf|pop|push|reverse|shift|unshift|slice|sort|splice|includes|indexOf|join|keys|entries|values|forEach|filter|flat|flatMap|map|every|some|reduce|reduceRight|toReversed|toSorted|toSpliced|with|toLocaleString|toString|@i");
+  order("Function.prototype", "constructor|apply|bind|call|toString|arguments|caller");
+  order("Date.prototype", "constructor|toString|toDateString|toTimeString|toISOString|toUTCString|toGMTString|getDate|setDate|getDay|getFullYear|setFullYear|getHours|setHours|getMilliseconds|setMilliseconds|getMinutes|setMinutes|getMonth|setMonth|getSeconds|setSeconds|getTime|setTime|getTimezoneOffset|getUTCDate|setUTCDate|getUTCDay|getUTCFullYear|setUTCFullYear|getUTCHours|setUTCHours|getUTCMilliseconds|setUTCMilliseconds|getUTCMinutes|setUTCMinutes|getUTCMonth|setUTCMonth|getUTCSeconds|setUTCSeconds|valueOf|getYear|setYear|toJSON|toLocaleString|toLocaleDateString|toLocaleTimeString|toTemporalInstant");
+  order("RegExp", "prototype|input|$_|lastMatch|$&|lastParen|$+|leftContext|$`|rightContext|$'|$1|$2|$3|$4|$5|$6|$7|$8|$9|escape");
+  order("Map.prototype", "constructor|get|set|has|delete|clear|entries|forEach|keys|size|values|getOrInsert|getOrInsertComputed|@t|@i");
+  order("Set.prototype", "constructor|has|add|delete|difference|clear|entries|forEach|intersection|isSubsetOf|isSupersetOf|isDisjointFrom|size|symmetricDifference|union|values|keys|@t|@i");
+  order("DataView.prototype", "constructor|buffer|byteLength|byteOffset|getInt8|setInt8|getUint8|setUint8|getInt16|setInt16|getUint16|setUint16|getInt32|setInt32|getUint32|setUint32|getFloat16|setFloat16|getFloat32|setFloat32|getFloat64|setFloat64|getBigInt64|setBigInt64|getBigUint64|setBigUint64");
+  order("Iterator.prototype", "constructor|reduce|toArray|forEach|some|every|find|map|filter|take|drop|flatMap|@i|@t|@d");
+  order("DisposableStack.prototype", "constructor|use|dispose|adopt|defer|move|disposed|@d");
+  order("Math", "abs|acos|acosh|asin|asinh|atan|atanh|atan2|ceil|cbrt|expm1|clz32|cos|cosh|exp|floor|f16round|fround|hypot|imul|log|log1p|log2|log10|max|min|pow|random|round|sign|sin|sinh|sqrt|tan|tanh|trunc|E|LN10|LN2|LOG10E|LOG2E|PI|SQRT1_2|SQRT2");
+  order("Intl", "getCanonicalLocales|supportedValuesOf|DateTimeFormat|NumberFormat|Collator|PluralRules|RelativeTimeFormat|ListFormat|Locale|DisplayNames|Segmenter|DurationFormat");
+  order("Temporal", "Now|PlainDate|PlainTime|PlainDateTime|ZonedDateTime|Duration|Instant|PlainYearMonth|PlainMonthDay");
+  order("Intl.Locale.prototype", "constructor|toString|maximize|minimize|language|script|region|baseName|calendar|caseFirst|collation|firstDayOfWeek|hourCycle|numeric|numberingSystem|getCalendars|getCollations|getHourCycles|getNumberingSystems|getTimeZones|getTextInfo|getWeekInfo");
+  order("Temporal.PlainDate.prototype", "constructor|era|eraYear|calendarId|year|month|monthCode|day|dayOfWeek|dayOfYear|weekOfYear|yearOfWeek|daysInWeek|daysInMonth|daysInYear|monthsInYear|inLeapYear|toPlainYearMonth|toPlainMonthDay|add|subtract|with|withCalendar|until|since|equals|toPlainDateTime|toZonedDateTime|toString|toLocaleString|toJSON|valueOf");
+  order("Temporal.PlainTime.prototype", "constructor|hour|minute|second|millisecond|microsecond|nanosecond|add|subtract|with|until|since|round|equals|toLocaleString|toString|toJSON|valueOf");
+  order("Temporal.PlainDateTime.prototype", "constructor|calendarId|era|eraYear|year|month|monthCode|day|hour|minute|second|millisecond|microsecond|nanosecond|dayOfWeek|dayOfYear|weekOfYear|yearOfWeek|daysInWeek|daysInMonth|daysInYear|monthsInYear|inLeapYear|with|withCalendar|withPlainTime|add|subtract|until|since|round|equals|toLocaleString|toJSON|toString|valueOf|toZonedDateTime|toPlainDate|toPlainTime");
+  order("Temporal.ZonedDateTime.prototype", "constructor|timeZoneId|calendarId|era|eraYear|year|month|monthCode|day|hour|minute|second|millisecond|microsecond|nanosecond|epochMilliseconds|epochNanoseconds|dayOfWeek|dayOfYear|weekOfYear|yearOfWeek|hoursInDay|daysInWeek|daysInMonth|daysInYear|monthsInYear|inLeapYear|offsetNanoseconds|offset|with|withCalendar|withPlainTime|withTimeZone|add|subtract|until|since|round|equals|toLocaleString|toString|toJSON|valueOf|startOfDay|getTimeZoneTransition|toInstant|toPlainDate|toPlainTime|toPlainDateTime");
+  order("Temporal.Duration.prototype", "constructor|years|months|weeks|days|hours|minutes|seconds|milliseconds|microseconds|nanoseconds|sign|blank|with|negated|abs|add|subtract|round|total|toLocaleString|toString|toJSON|valueOf");
+  order("Temporal.Instant.prototype", "constructor|epochMilliseconds|epochNanoseconds|add|subtract|until|since|round|equals|toLocaleString|toString|toJSON|valueOf|toZonedDateTimeISO");
+  order("Temporal.PlainYearMonth.prototype", "constructor|calendarId|era|eraYear|year|month|monthCode|daysInYear|daysInMonth|monthsInYear|inLeapYear|with|add|subtract|until|since|equals|toLocaleString|toString|toJSON|valueOf|toPlainDate");
+  order("Temporal.PlainMonthDay.prototype", "constructor|calendarId|monthCode|day|with|equals|toLocaleString|toString|toJSON|valueOf|toPlainDate");
+}

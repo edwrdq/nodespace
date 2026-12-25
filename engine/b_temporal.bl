@@ -1333,7 +1333,7 @@ fn t_now(this, n, a) {
   local(z, t);
   return k == TK_DATE ? mkdate(lED, C_ISO, UNDEF) : k == TK_TIME ? mktime(lNS, UNDEF) : mkdt(lED, lNS, C_ISO, UNDEF);
 }
-fn dp_toinst(this, n, a) { var v = thisdate(this); if (v == NAN) rangeerr("Invalid time value"); return mkinst(intval(v) * 1000000, UNDEF); }
+fn dp_toinst(this, n, a) { var v = thisdate(this); if (v == NAN) rangeerr("The number NaN cannot be converted to a BigInt because it is not an integer"); return mkinst(intval(v) * 1000000, UNDEF); }
 
 fn tdef(o, name, id, n, kind, v) { var f = def(o, name, id, n); f.d4 = kind; f.d5 = v; return f; }
 fn tgetter(p, name, id, kind, v) { var f; defget(p, name, id); f = find(p, name)[1].getter; f.d4 = kind; f.d5 = v; }
@@ -1370,24 +1370,24 @@ fn inittemporal() {
   initsharedtemporal(p, TK_INST, &t_iadd, &t_iuntil, &t_iround, &t_itostring); def(p, "equals", &t_iequals, 1); def(p, "toZonedDateTimeISO", &t_itozdt, 1);
   c = tclass(o, "PlainDateTime", &t_dtctor, 3, TK_DT); p = tproto(TK_DT);
   def(c, "from", &t_dtfrom, 1); def(c, "compare", &t_dtcmp, 2); dategets(p, TK_DT, 1, 1); timegets(p, TK_DT);
-  initsharedtemporal(p, TK_DT, &t_dtadd, &t_dtuntil, &t_dtround, &t_dttostring); def(p, "equals", &t_dtequals, 1); def(p, "with", &t_dtwith, 1); tdef(p, "withPlainTime", &t_withtime, 0, TK_DT, 0);
+  initsharedtemporal(p, TK_DT, &t_dtadd, &t_dtuntil, &t_dtround, &t_dttostring); def(p, "with", &t_dtwith, 1); def(p, "equals", &t_dtequals, 1); tdef(p, "withPlainTime", &t_withtime, 0, TK_DT, 0);
   tdef(p, "withCalendar", &t_withcal, 1, TK_DT, 0); def(p, "toZonedDateTime", &t_dttozdt, 1); tdef(p, "toPlainDate", &t_todate, 0, TK_DT, 0); tdef(p, "toPlainTime", &t_totime, 0, TK_DT, 0);
   c = tclass(o, "PlainDate", &t_dctor, 3, TK_DATE); p = tproto(TK_DATE);
   def(c, "from", &t_dfrom, 1); def(c, "compare", &t_dcmp, 2); dategets(p, TK_DATE, 1, 1);
-  initsharedtemporal(p, TK_DATE, &t_dadd, &t_duntil, 0, &t_dtostring); def(p, "equals", &t_dequals, 1); def(p, "with", &t_dwith, 1); tdef(p, "withCalendar", &t_withcal, 1, TK_DATE, 0);
+  initsharedtemporal(p, TK_DATE, &t_dadd, &t_duntil, 0, &t_dtostring); def(p, "with", &t_dwith, 1); def(p, "equals", &t_dequals, 1); tdef(p, "withCalendar", &t_withcal, 1, TK_DATE, 0);
   def(p, "toPlainDateTime", &t_dtodt, 0); tdef(p, "toPlainYearMonth", &t_dtoym, 0, TK_DATE, 0); tdef(p, "toPlainMonthDay", &t_dtomd, 0, TK_DATE, 0); def(p, "toZonedDateTime", &t_dtozdt, 1);
   c = tclass(o, "PlainTime", &t_tctor, 0, TK_TIME); p = tproto(TK_TIME);
   def(c, "from", &t_tfrom, 1); def(c, "compare", &t_tcmp, 2); timegets(p, TK_TIME);
-  initsharedtemporal(p, TK_TIME, &t_tadd, &t_tuntil, &t_tround, &t_ttostring); def(p, "equals", &t_tequals, 1); def(p, "with", &t_twith, 1);
+  initsharedtemporal(p, TK_TIME, &t_tadd, &t_tuntil, &t_tround, &t_ttostring); def(p, "with", &t_twith, 1); def(p, "equals", &t_tequals, 1);
   c = tclass(o, "PlainYearMonth", &t_ymctor, 2, TK_YM); p = tproto(TK_YM);
   def(c, "from", &t_ymfrom, 1); def(c, "compare", &t_ymcmp, 2); dategets(p, TK_YM, 0, 0);
-  initsharedtemporal(p, TK_YM, &t_ymadd, &t_ymuntil, 0, &t_ymtostring); def(p, "equals", &t_ymequals, 1); def(p, "with", &t_ymwith, 1); def(p, "toPlainDate", &t_ymtodate, 1);
+  initsharedtemporal(p, TK_YM, &t_ymadd, &t_ymuntil, 0, &t_ymtostring); def(p, "with", &t_ymwith, 1); def(p, "equals", &t_ymequals, 1); def(p, "toPlainDate", &t_ymtodate, 1);
   c = tclass(o, "PlainMonthDay", &t_mdctor, 2, TK_MD); p = tproto(TK_MD);
-  def(c, "from", &t_mdfrom, 1); dategets(p, TK_MD, 1, 0); initsharedtemporal(p, TK_MD, 0, 0, 0, &t_mdtostring); def(p, "equals", &t_mdequals, 1); def(p, "with", &t_mdwith, 1); def(p, "toPlainDate", &t_mdtodate, 1);
+  def(c, "from", &t_mdfrom, 1); dategets(p, TK_MD, 1, 0); initsharedtemporal(p, TK_MD, 0, 0, 0, &t_mdtostring); def(p, "with", &t_mdwith, 1); def(p, "equals", &t_mdequals, 1); def(p, "toPlainDate", &t_mdtodate, 1);
   c = tclass(o, "ZonedDateTime", &t_zctor, 2, TK_ZDT); p = tproto(TK_ZDT);
   def(c, "from", &t_zfrom, 1); def(c, "compare", &t_zcmp, 2); dategets(p, TK_ZDT, 1, 1); timegets(p, TK_ZDT);
   tgetter(p, "timeZoneId", &t_get, TK_ZDT, G_TZ); tgetter(p, "epochMilliseconds", &t_get, TK_ZDT, G_EMS); tgetter(p, "epochNanoseconds", &t_get, TK_ZDT, G_ENS); tgetter(p, "hoursInDay", &t_get, TK_ZDT, G_HID); tgetter(p, "offsetNanoseconds", &t_get, TK_ZDT, G_OFFNS); tgetter(p, "offset", &t_get, TK_ZDT, G_OFF);
-  initsharedtemporal(p, TK_ZDT, &t_zadd, &t_zuntil, &t_zround, &t_ztostring); def(p, "equals", &t_zequals, 1); def(p, "with", &t_zwith, 1); tdef(p, "withPlainTime", &t_withtime, 0, TK_ZDT, 0); tdef(p, "withCalendar", &t_withcal, 1, TK_ZDT, 0);
+  initsharedtemporal(p, TK_ZDT, &t_zadd, &t_zuntil, &t_zround, &t_ztostring); def(p, "with", &t_zwith, 1); def(p, "equals", &t_zequals, 1); tdef(p, "withPlainTime", &t_withtime, 0, TK_ZDT, 0); tdef(p, "withCalendar", &t_withcal, 1, TK_ZDT, 0);
   def(p, "withTimeZone", &t_zwithtz, 1); def(p, "startOfDay", &t_zstart, 0); def(p, "getTimeZoneTransition", &t_ztrans, 1); def(p, "toInstant", &t_ztoinst, 0); tdef(p, "toPlainDate", &t_todate, 0, TK_ZDT, 0); tdef(p, "toPlainTime", &t_totime, 0, TK_ZDT, 0); def(p, "toPlainDateTime", &t_ztodt, 0);
   c = tclass(o, "Duration", &t_durctor, 0, TK_DUR); p = tproto(TK_DUR);
   def(c, "from", &t_durfrom, 1); def(c, "compare", &t_durcmp, 2);
