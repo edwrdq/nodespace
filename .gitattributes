@@ -1,0 +1,2 @@
+# engine.ws is made only of whitespace: no tool may ever normalise it
+*.ws -text -diff -merge -whitespace linguist-language=Whitespace

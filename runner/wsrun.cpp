@@ -1,0 +1,477 @@
+// wsrun: a fast runner for the Whitespace language.
+// It parses a program, compiles it to x86-64 machine code and runs it.
+// It knows nothing about what the program does.
+#include "bigint.h"
+#include <cerrno>
+#include <cstdio>
+#include <csignal>
+#include <fcntl.h>
+#include <map>
+#include <string>
+#include <sys/mman.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <unordered_map>
+
+enum Op : uint8_t { PUSH, DUP, COPY, SWAP, DROP, SLIDE, ADD, SUB, MUL, DIV, MOD, STORE, LOAD,
+                    LABEL, CALL, JMP, JZ, JN, RET, END, PUTC, PUTN, GETC, GETN };
+struct Ins { Op op; cell arg; };  // arg: tagged cell for PUSH, plain count or target index otherwise
+
+static std::vector<Ins> prog;
+static bool optFloor = false, optInterp = false;
+static size_t optMemMB = 4096;
+static double optTime = 0;
+static int optBatch = 0;
+static const size_t RESERVE = (size_t)1 << 36, STACK_BYTES = (size_t)1 << 30, GUARD = 1 << 20;
+
+struct Ctx {
+  cell save[9];
+  cell a, b;
+  cell *sp;
+  u64 limit;     // tagged heap limit: cells below it are backed
+  void *wsRsp, *cRsp;
+} ctx;
+
+static cell *heap, *stackBase;
+static char *callBase;
+static std::map<cell, cell> farHeap;  // negative or enormous addresses
+static size_t curIns = 0;
+
+// ---------- output, input, errors ----------
+static char outBuf[1 << 16];
+static size_t outLen = 0;
+static int outFd = 1;
+static void flushOut() {
+  size_t o = 0;
+  while (o < outLen) {
+    ssize_t w = write(outFd, outBuf + o, outLen - o);
+    if (w < 0) { if (errno == EINTR) continue; break; }
+    o += (size_t)w;
+  }
+  outLen = 0;
+}
+static inline void putByte(char c) {
+  if (outLen == sizeof outBuf) flushOut();
+  outBuf[outLen++] = c;
+}
+[[noreturn]] static void die(int code, const char *msg) {
+  flushOut();
+  if (optInterp) dprintf(2, "wsrun: %s (instruction %zu)\n", msg, curIns);
+  else dprintf(2, "wsrun: %s\n", msg);
+  _exit(code);
+}
+static std::vector<std::string> inFiles;
+static size_t inFileIdx = 0;
+static int inFd = 0;
+static bool inNul = false;  // after the last batch input file, feed one NUL
+static unsigned char inBuf[1 << 16];
+static size_t inPos = 0, inLen = 0;
+static int readByte() {
+  for (;;) {
+    if (inPos < inLen) return inBuf[inPos++];
+    if (inFd >= 0) {
+      ssize_t r = read(inFd, inBuf, sizeof inBuf);
+      if (r < 0 && errno == EINTR) continue;
+      if (r > 0) { inPos = 0; inLen = (size_t)r; continue; }
+      if (inFd > 0) close(inFd);
+      inFd = -1;
+    }
+    if (inFileIdx < inFiles.size()) {
+      inFd = open(inFiles[inFileIdx++].c_str(), O_RDONLY);
+      if (inFd < 0) die(3, "cannot open input file");
+      continue;
+    }
+    if (inNul) { inNul = false; return 0; }
+    return -1;
+  }
+}
+
+// ---------- garbage collection of big integers ----------
+static void collectBigs() {
+  std::unordered_set<Big *> known(gBigs.begin(), gBigs.end());
+  auto root = [&](cell c) {
+    if (isBig(c)) { Big *b = bigPtr(c); if (known.count(b)) b->mark = true; }
+  };
+  for (cell c : ctx.save) root(c);
+  root(ctx.a); root(ctx.b);
+  for (cell *p = stackBase; p < ctx.sp + 1024; p++) root(*p);
+  size_t n = ctx.limit >> 1;
+  for (size_t i = 0; i < n; i++) if (heap[i] & 1) root(heap[i]);
+  for (auto &kv : farHeap) root(kv.second);
+  size_t k = 0;
+  gBigBytes = 0;
+  for (Big *b : gBigs) {
+    if (b->mark || b->immortal) { b->mark = false; gBigs[k++] = b; gBigBytes += sizeof(Big) + b->n * 8 + 8; }
+    else free(b);
+  }
+  gBigs.resize(k);
+  if (gBigBytes > optMemMB << 20) die(5, "memory limit exceeded");
+  gBigThreshold = std::max<size_t>(64u << 20, gBigBytes * 2);
+}
+static inline cell gcCheck(cell r) {
+  if (__builtin_expect(gBigBytes > gBigThreshold, 0)) { ctx.a = r; collectBigs(); }
+  return r;
+}
+
+// ---------- runtime helpers shared by the interpreter and compiled code ----------
+extern "C" {
+static cell hAdd(Ctx *c) { return gcCheck(cellAdd(c->a, c->b)); }
+static cell hSub(Ctx *c) { return gcCheck(cellSub(c->a, c->b)); }
+static cell hMul(Ctx *c) { return gcCheck(cellMul(c->a, c->b)); }
+static cell hDiv(Ctx *c) { if (!c->b) die(4, "division by zero"); return gcCheck(cellDivMod(c->a, c->b, false, optFloor)); }
+static cell hMod(Ctx *c) { if (!c->b) die(4, "modulo by zero"); return gcCheck(cellDivMod(c->a, c->b, true, optFloor)); }
+static cell hCmp(Ctx *c) { return cellCmp(c->a, c->b); }
+static bool growHeap(u64 taggedAddr) {
+  if (taggedAddr >= (u64)(RESERVE / 8) << 1) return false;
+  u64 want = std::max<u64>(ctx.limit * 2, taggedAddr + 2), cap = (u64)(optMemMB << 20) / 8 * 2;
+  if (want > cap) want = std::max<u64>(cap, taggedAddr + 2);
+  if (taggedAddr >= cap) die(5, "memory limit exceeded");
+  ctx.limit = std::min<u64>(want, (u64)(RESERVE / 8) << 1);
+  return true;
+}
+static cell hLoad(Ctx *c) {
+  if ((u64)c->a < c->limit) return heap[c->a >> 1];
+  if (isBig(c->a)) die(4, "heap address too large");
+  if (c->a >= 0 && (u64)c->a < (u64)(RESERVE / 8) << 1) return 0;
+  auto it = farHeap.find(c->a);
+  return it == farHeap.end() ? 0 : it->second;
+}
+static cell hStore(Ctx *c) {
+  if ((u64)c->a >= c->limit) {
+    if (isBig(c->a)) die(4, "heap address too large");
+    if (c->a < 0 || !growHeap((u64)c->a)) { farHeap[c->a] = c->b; return 0; }
+  }
+  heap[c->a >> 1] = c->b;
+  return 0;
+}
+static cell hPutc(Ctx *c) {
+  if (isBig(c->a) || c->a < 0 || c->a > 510) die(4, "character out of range");
+  putByte((char)(c->a >> 1));
+  return 0;
+}
+static cell hPutn(Ctx *c) {
+  for (char ch : cellToString(c->a)) putByte(ch);
+  return 0;
+}
+static void batchServe();
+static cell hGetc(Ctx *c) {
+  if (optBatch) batchServe();
+  if (inFd == 0) flushOut();
+  int ch = readByte();
+  if (ch < 0) die(3, "read past end of input");
+  c->b = (cell)ch << 1;
+  return hStore(c);
+}
+static cell hGetn(Ctx *c) {
+  if (optBatch) batchServe();
+  if (inFd == 0) flushOut();
+  std::string s;
+  int ch;
+  while ((ch = readByte()) >= 0 && ch != '\n') if (ch != '\r') s.push_back((char)ch);
+  size_t i = 0;
+  while (i < s.size() && s[i] == ' ') i++;
+  bool neg = false;
+  if (i < s.size() && (s[i] == '-' || s[i] == '+')) neg = s[i++] == '-';
+  if (i >= s.size()) die(4, "expected a number");
+  cell v = 0;
+  for (; i < s.size() && s[i] != ' '; i++) {
+    if (s[i] < '0' || s[i] > '9') die(4, "expected a number");
+    v = cellAdd(cellMul(v, 20), (cell)(s[i] - '0') << 1);
+  }
+  c->b = neg ? cellSub(0, v) : v;
+  return hStore(c);
+}
+static cell hEnd(Ctx *c) {
+  if (c->sp < stackBase) die(4, "stack underflow");
+  flushOut();
+  _exit(0);
+}
+static cell hRetEmpty(Ctx *) { die(4, "return with empty call stack"); }
+}
+
+// ---------- batch mode ----------
+// The program runs until it first asks for input. Then, for every line
+// "id<TAB>outfile<TAB>infile<TAB>infile..." on stdin a copy of the process
+// continues with those files (joined, followed by one NUL) as its input.
+static double nowSec() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
+static void setTimer(double s) {
+  itimerval it{};
+  it.it_value.tv_sec = (time_t)s;
+  it.it_value.tv_usec = (suseconds_t)((s - (double)(time_t)s) * 1e6);
+  setitimer(ITIMER_REAL, &it, nullptr);
+}
+static void batchServe() {
+  int jobs = optBatch, running = 0;
+  optBatch = 0;
+  flushOut();
+  setTimer(0);
+  std::map<pid_t, std::pair<std::string, double>> kids;
+  auto reap = [&]() {
+    int st;
+    pid_t p = wait(&st);
+    if (p <= 0) return;
+    auto it = kids.find(p);
+    if (it == kids.end()) return;
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    dprintf(1, "%s\t%d\t%d\n", it->second.first.c_str(), code, (int)((nowSec() - it->second.second) * 1000));
+    kids.erase(it);
+    running--;
+  };
+  std::string line;
+  for (;;) {
+    line.clear();
+    int ch;
+    while ((ch = readByte()) >= 0 && ch != '\n') line.push_back((char)ch);
+    if (line.empty() && ch < 0) break;
+    std::vector<std::string> f;
+    size_t s = 0;
+    for (;;) {
+      size_t t = line.find('\t', s);
+      f.push_back(line.substr(s, t == std::string::npos ? t : t - s));
+      if (t == std::string::npos) break;
+      s = t + 1;
+    }
+    if (f.size() < 2) continue;
+    while (running >= jobs) reap();
+    pid_t p = fork();
+    if (p == 0) {
+      outFd = open(f[1].c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      if (outFd < 0) _exit(3);
+      dup2(outFd, 2);
+      inFiles.assign(f.begin() + 2, f.end());
+      inFileIdx = 0; inPos = inLen = 0; inFd = -1; inNul = true;
+      if (optTime > 0) setTimer(optTime);
+      return;
+    }
+    kids[p] = {f[0], nowSec()};
+    running++;
+  }
+  while (running) reap();
+  _exit(0);
+}
+
+// ---------- parser ----------
+static void parse(const std::string &src) {
+  size_t i = 0, n = src.size();
+  auto next = [&]() -> int {
+    while (i < n) { char c = src[i++]; if (c == ' ' || c == '\t' || c == '\n') return c; }
+    return -1;
+  };
+  auto number = [&]() -> cell {
+    int c = next();
+    if (c != ' ' && c != '\t') die(2, "bad number literal");
+    bool neg = c == '\t';
+    u64 v = 0;
+    size_t bits = 0;
+    std::vector<bool> big;
+    while ((c = next()) != '\n') {
+      if (c < 0) die(2, "unterminated number");
+      if (bits == 0 && c == ' ') continue;
+      if (bits < 60) v = v * 2 + (c == '\t');
+      else { if (bits == 60) for (int k = 59; k >= 0; k--) big.push_back(v >> k & 1); big.push_back(c == '\t'); }
+      bits++;
+    }
+    if (bits <= 60) return neg ? -(cell)(v << 1) : (cell)(v << 1);
+    return cellFromBits(big, neg);
+  };
+  std::unordered_map<std::string, int> ids;
+  std::vector<int64_t> where;
+  std::string lab;
+  auto label = [&]() -> int {
+    lab.clear();
+    int c;
+    while ((c = next()) != '\n') { if (c < 0) die(2, "unterminated label"); lab.push_back((char)c); }
+    auto r = ids.emplace(lab, (int)where.size());
+    if (r.second) where.push_back(-1);
+    return r.first->second;
+  };
+  auto bad = [&]() { die(2, "unknown instruction"); };
+  int c;
+  while ((c = next()) >= 0) {
+    if (c == ' ') {
+      c = next();
+      if (c == ' ') prog.push_back({PUSH, number()});
+      else if (c == '\n') {
+        c = next();
+        if (c < 0) bad();
+        prog.push_back({c == ' ' ? DUP : c == '\t' ? SWAP : DROP, 0});
+      } else if (c == '\t') {
+        c = next();
+        if (c != ' ' && c != '\n') bad();
+        cell k = number();
+        if (k < 0 || isBig(k)) die(2, "bad copy or slide count");
+        prog.push_back({c == ' ' ? COPY : SLIDE, k >> 1});
+      } else bad();
+    } else if (c == '\n') {
+      int d = next(), e = next();
+      if (e < 0) bad();
+      if (d == ' ') { Op op = e == ' ' ? LABEL : e == '\t' ? CALL : JMP; int l = label(); if (op == LABEL && where[l] < 0) where[l] = (int64_t)prog.size(); prog.push_back({op, l}); }
+      else if (d == '\t') { if (e == '\n') prog.push_back({RET, 0}); else prog.push_back({e == ' ' ? JZ : JN, label()}); }
+      else if (e == '\n') prog.push_back({END, 0});
+      else bad();
+    } else {
+      c = next();
+      if (c == ' ') {
+        int d = next(), e = next();
+        if (d == ' ' && e >= 0) prog.push_back({e == ' ' ? ADD : e == '\t' ? SUB : MUL, 0});
+        else if (d == '\t' && (e == ' ' || e == '\t')) prog.push_back({e == ' ' ? DIV : MOD, 0});
+        else bad();
+      } else if (c == '\t') {
+        c = next();
+        if (c == ' ') prog.push_back({STORE, 0});
+        else if (c == '\t') prog.push_back({LOAD, 0});
+        else bad();
+      } else if (c == '\n') {
+        int d = next(), e = next();
+        if ((d != ' ' && d != '\t') || (e != ' ' && e != '\t')) bad();
+        prog.push_back({d == ' ' ? (e == ' ' ? PUTC : PUTN) : (e == ' ' ? GETC : GETN), 0});
+      } else bad();
+    }
+  }
+  for (Ins &in : prog)
+    if (in.op >= LABEL && in.op <= JN && in.op != LABEL) {
+      if (where[in.arg] < 0) die(2, "jump to a missing label");
+      in.arg = where[in.arg];
+    }
+  prog.push_back({END, 0});
+}
+
+// ---------- exact interpreter (slow, checks everything) ----------
+static std::vector<u32> profile;
+static bool optProfile = false;
+static void interpret() {
+  std::vector<size_t> calls;
+  cell *sp = stackBase;
+  size_t pc = 0;
+  auto need = [&](size_t n) { if ((size_t)(sp - stackBase) < n) die(4, "stack underflow"); };
+  auto bin = [&](cell (*f)(Ctx *)) { need(2); ctx.a = sp[-2]; ctx.b = sp[-1]; ctx.sp = sp; cell r = f(&ctx); sp--; sp[-1] = r; };
+  for (;;) {
+    curIns = pc;
+    if (optProfile) profile[pc]++;
+    const Ins &in = prog[pc++];
+    switch (in.op) {
+      case PUSH: if ((char *)(sp + 8) > (char *)stackBase + STACK_BYTES) die(4, "stack overflow"); *sp++ = in.arg; break;
+      case DUP: need(1); *sp = sp[-1]; sp++; break;
+      case COPY: need((size_t)in.arg + 1); *sp = sp[-1 - in.arg]; sp++; break;
+      case SWAP: need(2); std::swap(sp[-1], sp[-2]); break;
+      case DROP: need(1); sp--; break;
+      case SLIDE: need((size_t)in.arg + 1); sp[-1 - in.arg] = sp[-1]; sp -= in.arg; break;
+      case ADD: bin(hAdd); break;
+      case SUB: bin(hSub); break;
+      case MUL: bin(hMul); break;
+      case DIV: bin(hDiv); break;
+      case MOD: bin(hMod); break;
+      case STORE: need(2); ctx.a = sp[-2]; ctx.b = sp[-1]; sp -= 2; ctx.sp = sp; hStore(&ctx); break;
+      case LOAD: need(1); ctx.a = sp[-1]; ctx.sp = sp; sp[-1] = hLoad(&ctx); break;
+      case LABEL: break;
+      case CALL: if (calls.size() > 100000000) die(4, "call stack overflow"); calls.push_back(pc); pc = (size_t)in.arg; break;
+      case JMP: pc = (size_t)in.arg; break;
+      case JZ: need(1); if (*--sp == 0) pc = (size_t)in.arg; break;
+      case JN: need(1); if (*--sp < 0) pc = (size_t)in.arg; break;
+      case RET: if (calls.empty()) die(4, "return with empty call stack"); pc = calls.back(); calls.pop_back(); break;
+      case END: return;
+      default: need(1); ctx.a = *--sp; ctx.sp = sp;
+        (in.op == PUTC ? hPutc : in.op == PUTN ? hPutn : in.op == GETC ? hGetc : hGetn)(&ctx);
+    }
+  }
+}
+
+static char *reserve(size_t bytes) {
+  char *p = (char *)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (p == MAP_FAILED) die(5, "cannot reserve memory");
+  return p;
+}
+
+#if defined(__x86_64__)
+#include "jit.h"
+#else
+static bool jitRun() { return false; }
+#endif
+
+static void onSegv(int, siginfo_t *si, void *) {
+  char *p = (char *)si->si_addr;
+  const char *m = "wsrun: internal crash\n";
+  if (p >= (char *)stackBase - GUARD && p < (char *)stackBase) m = "wsrun: stack underflow\n";
+  else if (p >= (char *)stackBase + STACK_BYTES && p < (char *)stackBase + STACK_BYTES + GUARD) m = "wsrun: stack overflow\n";
+  else if (callBase && p >= callBase - GUARD && p < callBase + 4096) m = "wsrun: call stack overflow\n";
+  flushOut();
+  if (write(2, m, strlen(m))) {}
+  _exit(4);
+}
+static void onAlarm(int) {
+  flushOut();
+  if (write(2, "wsrun: time limit exceeded\n", 27)) {}
+  _exit(124);
+}
+
+int main(int argc, char **argv) {
+  const char *file = nullptr;
+  bool usage = false;
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (a == "--interp") optInterp = true;
+    else if (a == "--floor") optFloor = true;
+    else if (a == "--profile") optProfile = optInterp = true;
+    else if (a == "--time" && i + 1 < argc) optTime = atof(argv[++i]);
+    else if (a == "--mem" && i + 1 < argc) optMemMB = (size_t)atol(argv[++i]);
+    else if (a == "--batch" && i + 1 < argc) optBatch = atoi(argv[++i]);
+    else if (a == "--nul") inNul = true;
+    else if (a[0] == '-') usage = true;
+    else if (!file) file = argv[i];
+    else inFiles.push_back(a);
+  }
+  if (!file || usage) {
+    fprintf(stderr,
+      "usage: wsrun [options] program.ws [input files...]\n"
+      "  --interp      use the exact interpreter instead of compiling\n"
+      "  --floor       division rounds down (default: towards zero)\n"
+      "  --time SEC    stop after SEC seconds (exit status 124)\n"
+      "  --mem MB      heap limit (default 4096)\n"
+      "  --nul         append one NUL character to the input\n"
+      "  --batch N     run to the first read, then serve jobs from stdin, N at a time\n"
+      "  --profile     interpret, then print instruction counts to stderr\n");
+    return 2;
+  }
+  FILE *f = fopen(file, "rb");
+  if (!f) die(2, "cannot open program");
+  std::string src;
+  char buf[65536];
+  size_t r;
+  while ((r = fread(buf, 1, sizeof buf, f)) > 0) src.append(buf, r);
+  fclose(f);
+  parse(src);
+  src = std::string();
+  if (!inFiles.empty() && !optBatch) inFd = -1;
+
+  heap = (cell *)reserve(RESERVE);
+  madvise(heap, RESERVE, MADV_HUGEPAGE);
+  char *st = reserve(STACK_BYTES + 2 * GUARD);
+  mprotect(st, GUARD, PROT_NONE);
+  mprotect(st + GUARD + STACK_BYTES, GUARD, PROT_NONE);
+  stackBase = (cell *)(st + GUARD);
+  ctx.sp = stackBase;
+  ctx.limit = (u64)1 << 17;
+  static char alt[65536];
+  stack_t ss{};
+  ss.ss_sp = alt;
+  ss.ss_size = sizeof alt;
+  sigaltstack(&ss, nullptr);
+  struct sigaction sa{};
+  sa.sa_sigaction = onSegv;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigaction(SIGSEGV, &sa, nullptr);
+  sigaction(SIGBUS, &sa, nullptr);
+  struct sigaction sb{};
+  sb.sa_handler = onAlarm;
+  sb.sa_flags = SA_ONSTACK;
+  sigaction(SIGALRM, &sb, nullptr);
+  if (optTime > 0) setTimer(optTime);
+  if (!optInterp && jitRun()) return 0;
+  profile.resize(prog.size());
+  interpret();
+  flushOut();
+  if (optProfile) for (size_t i = 0; i < prog.size(); i++) if (profile[i]) fprintf(stderr, "%zu %u\n", i, profile[i]);
+  return 0;
+}
