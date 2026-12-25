@@ -1,9 +1,9 @@
 // Number, BigInt and Math.
 fn n_ctor(this, n, a) {
-  var v = 1, o;
+  var v = 1, o, nt = NT;
   if (n) { v = tonumeric(a[0]); if (ty0(v) == T_BIGINT) v = mknum(v.bigv); }
-  if (NT == UNDEF) return v;
-  o = newobj(T_NUMO, protofrom(NT, NumberProto), 8); o.d0 = v;
+  if (nt == UNDEF) return v;
+  o = newobj(T_NUMO, protofrom(nt, NumberProto), 8); o.d0 = v;
   return o;
 }
 fn thisnum(v) { if (isint(v)) return v; if (ty(v) == T_FLOAT) return v; if (ty(v) == T_NUMO) return v.d0; typeerr("Number.prototype method requires that 'this' be a Number"); }

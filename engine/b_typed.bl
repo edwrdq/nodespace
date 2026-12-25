@@ -365,7 +365,7 @@ fn ta_with(this, n, a) {
   v = convval(this.d3, a[1]);
   if (!tavalid(this, k)) rangeerr("Invalid typed array index");
   o = newtyped(this.d3, taproto(this.d3), len);
-  for (i = 0; i < len; i++) taput(o, i, i == k ? v : get(this, mkint(i)) == UNDEF ? isbigkind(this.d3) ? mkbig(0) : NAN : get(this, mkint(i)));
+  for (i = 0; i < len; i++) taput(o, i, i == k ? v : get(this, mkint(i)));
   return o;
 }
 fn ta_keys(this, n, a) { tacheck(this); return newiter(this, 0, IT_ARRAY, ArrayIteratorProto); }
@@ -464,8 +464,8 @@ fn dv_ctor(this, n, a) {
 fn dv_need(v) { if (ty0(v) != T_DATAVIEW) typeerr("this is not a DataView"); return v; }
 fn dv_live(v) { if (taoob(v)) typeerr("DataView is detached or out of bounds"); return v.d2 >= 0 ? v.d2 : v.d0.d1 - v.d1; }
 fn dv_buffer(this, n, a) { return dv_need(this).d0; }
-fn dv_bytelen(this, n, a) { dv_need(this); return mkint(dv_live(this)); }
-fn dv_byteoff(this, n, a) { dv_need(this); dv_live(this); return mkint(this.d1); }
+fn dv_bytelen(this, n, a) { dv_need(this); return taoob(this) ? 1 : mkint(dv_live(this)); }
+fn dv_byteoff(this, n, a) { dv_need(this); return taoob(this) ? 1 : mkint(this.d1); }
 fn dvget(this, a, kind) { var i, l; dv_need(this); i = toindex(a[0]); l = truthy(a[1]); if (i + tasize(kind) > dv_live(this)) rangeerr("Offset is outside the bounds of the DataView"); return readval(this.d0.d0 + 2 + this.d1 + i, kind, l); }
 fn dvset(this, a, kind) { var i, v, l; dv_need(this); if (this.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = toindex(a[0]); v = convval(kind, a[1]); l = truthy(a[2]); if (i + tasize(kind) > dv_live(this)) rangeerr("Offset is outside the bounds of the DataView"); writeval(this.d0.d0 + 2 + this.d1 + i, kind, v, l); return UNDEF; }
 fn dv_get(this, n, a) { return dvget(this, a, CALLEE.d4); }
@@ -503,7 +503,7 @@ fn at_or(this, n, a) { return atrmw(a, 3); }
 fn at_xor(this, n, a) { return atrmw(a, 4); }
 fn at_exchange(this, n, a) { return atrmw(a, 5); }
 fn at_load(this, n, a) { var i; atcheck(a[0], 0); i = atindex(a[0], a[1]); tacheck(a[0]); if (!tavalid(a[0], i)) rangeerr("Invalid atomic access index"); return taget(a[0], i); }
-fn at_store(this, n, a) { var i, v; atcheck(a[0], 0); if (a[0].d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = atindex(a[0], a[1]); v = isbigkind(a[0].d3) ? tobigint(a[2]) : integral(tonumber(a[2])); tacheck(a[0]); if (tavalid(a[0], i)) taput(a[0], i, v); return v; }
+fn at_store(this, n, a) { var i, v; atcheck(a[0], 0); if (a[0].d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = atindex(a[0], a[1]); v = isbigkind(a[0].d3) ? tobigint(a[2]) : integral(tonumber(a[2])); tacheck(a[0]); if (!tavalid(a[0], i)) rangeerr("Invalid atomic access index"); taput(a[0], i, v); return v; }
 fn at_cmpxchg(this, n, a) {
   var o = a[0], i, x, v, old;
   atcheck(o, 0); if (o.d0.d4) typeerr("Cannot modify an immutable ArrayBuffer"); i = atindex(o, a[1]);

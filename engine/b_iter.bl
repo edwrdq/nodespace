@@ -143,6 +143,7 @@ fn getflat(v, strings) {
   if (!isobj(v)) if (!(strings && isstr(v))) typeerr(concat(describe(v), " is not an object"));
   f = get(v, SYM_ITERATOR);
   if (nullish(f)) i = v; else { callcheck(f); i = call0(f, v); }
+  if (nullish(f) && strings && !isobj(v)) typeerr(concat(describe(v), " is not iterable"));
   if (!isobj(i)) typeerr("iterator is not an object");
   itnext = get(i, "next"); itobj = i;
 }

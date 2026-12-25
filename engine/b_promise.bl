@@ -354,7 +354,7 @@ fn afs_throw(this, n, a) {
 }
 fn async_dispose(this, n, a) {
   var c = newpromise(), f, r, s = sp, g, v;
-  try { f = get(this, "return"); if (nullish(f)) { resolvepromise(c, UNDEF); return c; } r = call1(f, this, UNDEF); r = promiseresolve(PromiseCtor, r); } catch (e) { sp = s; rejectpromise(c, e); return c; }
+  try { f = get(this, "return"); if (nullish(f)) { resolvepromise(c, UNDEF); return c; } r = call0(f, this); r = promiseresolve(PromiseCtor, r); } catch (e) { sp = s; rejectpromise(c, e); return c; }
   g = mknative(&fp_empty, "", 1); v = alloc(T_VEC, 6); v[2] = c;
   react(r, RX_JS, g, 0, v);
   return c;

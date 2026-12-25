@@ -3,12 +3,12 @@
 
 fn thisstr(v) { if (nullish(v)) typeerr("String.prototype method called on null or undefined"); return tostring(v); }
 fn st_ctor(this, n, a) {
-  var s, o;
+  var s, o, nt = NT;
   if (n == 0) s = "";
-  else if (NT == UNDEF && ty0(a[0]) == T_SYM) return symstr(a[0]);
+  else if (nt == UNDEF && ty0(a[0]) == T_SYM) return symstr(a[0]);
   else s = tostring(a[0]);
-  if (NT == UNDEF) return s;
-  o = newobj(T_STRO, protofrom(NT, StringProto), 8); o.d0 = flat(s);
+  if (nt == UNDEF) return s;
+  o = newobj(T_STRO, protofrom(nt, StringProto), 8); o.d0 = flat(s);
   return o;
 }
 fn st_fromcc(this, n, a) { var s, i; if (n == 1) return charstr(touint32(tonumber(a[0])) % 65536); s = newstr(n); for (i = 0; i < n; i++) s[i + 4] = touint32(tonumber(a[i])) % 65536; return s; }

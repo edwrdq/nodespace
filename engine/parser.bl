@@ -440,6 +440,7 @@ fn assigncover() {
       default: op = 0;
     }
     if (op) {
+      if (e.nk == N_CALL && (op == P_ANDAND || op == P_OROR || op == P_QQ)) synerr("Invalid left-hand side in assignment");
       simpletarget(e, "Invalid left-hand side in assignment");
       next();
       l = node(N_ASSIGN, op, e, 0); l.nc = assign();
@@ -452,7 +453,8 @@ fn assigncover() {
   return e;
 }
 fn simpletarget(e, msg) {
-  if (e.nk == N_ID) { checkbind(e.na); return 0; }
+  if (e.nk == N_ID && e.na != "this" && e.na != "new.target") { checkbind(e.na); return 0; }
+  if (e.nk == N_CALL && !strict) return 0;      // a ReferenceError when it runs
   if (e.nk == N_MEMBER || e.nk == N_INDEX || e.nk == N_PRIVMEM) return 0;
   synerr(msg);
 }
@@ -899,7 +901,7 @@ fn classexpr(decl) {
         m = node(N_CMEM, 0, node(N_FUNC, f, 0, 0), PK_STATIC); m.nd = 1;
         push(l, m);
         continue;
-      } else { stat = 1; }
+      } else { stat = 1; ms = tpos; }
     }
     if (!k) {
       if (tk == TK_ID && !tesc && (tv == "get" || tv == "set" || tv == "async" || tv == "accessor")) {

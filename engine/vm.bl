@@ -420,6 +420,7 @@ fn throwkind(k, name) {
     case 3: if (fp[name + LOC]) referr("Super constructor may only be called once");
     case 4: if (fp.fups[name + 2].boxval) referr("Super constructor may only be called once");
     case 5: referr("Unsupported reference to 'super'");
+    case 6: referr("Invalid left-hand side in assignment");
   }
 }
 fn setelem(o, k, v, isstrict) {
@@ -843,6 +844,18 @@ hot fn run() {
               if (ty0(f) < T_FUNC) notcallable(f);
               r = invoke(n); sp[0] = r; sp++; pc += 2;
             }
+          case OP_TAILCALL:
+            n = pc[1]; p = sp - n - 2; f = p[0]; t = fp.fflag;
+            if (ty0(f) == T_FUNC && t < 2) if (f.d0.fkind != FK_CTOR && f.d0.fkind != FK_DERIVED) {
+              if (alloced > gclimit) gc();
+              a = fp.fbase; pc = fp.fpc; fp = fp.ffp;
+              for (b = 0; b < n + 2; b++) a[b] = p[b];
+              sp = a + n + 2;
+              pushframe(a, n, UNDEF, t);
+              continue;
+            }
+            if (ty0(f) < T_FUNC) notcallable(f);
+            r = invoke(n); sp[0] = r; sp++; pc += 2;
           case OP_CALLOPT: if (nullish(sp[-2])) { sp--; sp[-1] = UNDEF; pc = pc[1]; } else pc += 2;
           case OP_CALLARR: sp--; a = sp[0]; if (!callable(sp[-2])) notcallable(sp[-2]); r = invoke(pushelems(a)); sp[0] = r; sp++; pc++;
           hot case OP_NEW:

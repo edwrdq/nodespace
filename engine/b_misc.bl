@@ -96,13 +96,14 @@ fn jvalue() {
   return v;
 }
 var jlast;
+fn enumkeys(o) { var l = list(), ks = ownkeys(o, 1), i, d; for (i = 0; i < ks.llen; i++) { d = getown(o, at(ks, i)); if (d) if (d.dflags / 2 % 2) push(l, at(ks, i)); } return l; }
 fn revive(holder, k, f, rec) {
   var v = get(holder, k), i, ks, n, x, c, sub2;
   stackcheck();
   if (rec) if (!sametest(rec[2], v)) rec = 0;
   if (isobj(v)) {
     if (isarray(v)) { n = lengthof(v); for (i = 0; i < n; i++) { x = revive(v, ikey(i), f, rec && rec[4] && ty(rec[4]) == T_LIST && i < rec[4].llen ? at(rec[4], i) : 0); if (x == UNDEF) delete(v, ikey(i)); else createdata(v, ikey(i), x); } }
-    else { ks = ownkeys(v, 1); for (i = 0; i < ks.llen; i++) { c = getown(v, at(ks, i)); if (!c) continue; if (c.dflags / 2 % 2 == 0) continue; sub2 = 0; if (rec) if (rec[4]) if (ty(rec[4]) == T_OBJ) { sub2 = find(rec[4], at(ks, i)); if (sub2) sub2 = sub2[1]; } x = revive(v, at(ks, i), f, sub2); if (x == UNDEF) delete(v, at(ks, i)); else createdata(v, at(ks, i), x); } }
+    else { ks = enumkeys(v); for (i = 0; i < ks.llen; i++) { sub2 = 0; if (rec) if (rec[4]) if (ty(rec[4]) == T_OBJ) { sub2 = find(rec[4], at(ks, i)); if (sub2) sub2 = sub2[1]; } x = revive(v, at(ks, i), f, sub2); if (x == UNDEF) delete(v, at(ks, i)); else createdata(v, at(ks, i), x); } }
   }
   c = newplain();
   if (rec) if (rec[3]) addprop(c, "source", rec[3], 7);
@@ -173,10 +174,10 @@ fn jser(holder, k, v, ind) {
     push(b, ']');
   } else {
     push(b, '{');
-    if (jkeys) ks = jkeys; else ks = ownkeys(v, 1);
+    if (jkeys) ks = jkeys; else ks = enumkeys(v);
     for (i = 0; i < ks.llen; i++) {
       k = at(ks, i);
-      if (!jkeys) { f = getown(v, k); if (!f) continue; if (f.dflags / 2 % 2 == 0) continue; }
+      
       m = b.llen;
       f = get(v, k);
       if (any) push(b, ',');

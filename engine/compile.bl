@@ -17,9 +17,9 @@ enum {
   OP_ARGS, OP_MARGS, OP_REST, OP_GENSTART, OP_ASYNCSTART, OP_YIELD, OP_AWAIT, OP_RESUME, OP_YSCALL, OP_YSCHK, OP_YIELDRAW, OP_PUSHMODE, OP_YSINIT,
   OP_WITHGET, OP_WITHCALL, OP_WITHSET, OP_WITHDEL, OP_WITHTYPEOF, OP_WITHHAS, OP_TOOBJ, OP_FINTHROW, OP_EVALVAR, OP_IMPORT, OP_IMPORTMETA, OP_TAGGED, OP_CALLOPT, OP_NOP,
   OP_GETLOC2, OP_GETLOCK, OP_SETLOCP,
-  OP_DISPNEW, OP_DISPADD, OP_DISPBEGIN, OP_DISPSTEP, OP_DISPERR, OP_DISPEND
+  OP_DISPNEW, OP_DISPADD, OP_DISPBEGIN, OP_DISPSTEP, OP_DISPERR, OP_DISPEND, OP_TAILCALL
 }
-fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar }
+fields 2 { fsfd, fscode, fspar, fscs, fsd, fsloc, fsmax, fsups, fshand, fslab, fsfix, fsctl, fsret, fsderived, fslast, fsbar, fsnotail, fslastcall }
 fields 2 { cspar, csfs, csnames, csdyn, csvar, csswitch }
 fields 2 { vislot, viboxed, vikind, vifs, viname }
 // extra fields describing direct eval context live on the scope chain
@@ -42,6 +42,7 @@ hot fn e0(op, d) {
 }
 hot fn e1(op, a, d) {
   var c = fs.fscode;
+  if (op == OP_CALL) fs.fslastcall = c.llen + 2;
   fs.fsd += d;
   if (op == OP_CONST) if (joins(c, 3)) if (c.lvec[fs.fslast + 2] == OP_GETLOC) { c.lvec[fs.fslast + 2] = OP_GETLOCK; push(c, a); fs.fslast = -9; return 0; }
   push(c, op); push(c, a);
@@ -358,6 +359,7 @@ fn wset(name, s) {
 }
 fn genupdate(n, want) {
   var t = n.nb, inc = n.na == P_INC, v, k;
+  if (t.nk == N_CALL) { badtarget(t); if (!want) e0(OP_POP, -1); return 0; }
   if (t.nk == N_ID) {
     v = resolve(t.na);
     if (v && !dyns && !want) if (v.vifs == fs && !v.viboxed && v.vikind != D_CONST && v.vikind != D_FNAME) { e3(OP_INCLOC, v.vislot, inc ? 1 : -1, v.viname, 0); return 0; }
@@ -379,8 +381,10 @@ fn genupdate(n, want) {
   putref(t);
   if (!want || !n.nc) e0(OP_POP, -1);
 }
+fn badtarget(t) { gen(t); e0(OP_POP, -1); e2(OP_THROWERR, 6, 0, 1); }
 fn genassign(n) {
   var op = n.na, t = n.nb, l, k, m, w;
+  if (t.nk == N_CALL) { badtarget(t); return 0; }
   if (op == '=') {
     if (t.nk == N_ARRPAT || t.nk == N_OBJPAT) { gen(n.nc); e0(OP_DUP, 1); genpat(t, 0); return 0; }
     if (t.nk == N_ID) {
@@ -639,6 +643,7 @@ fn genpat(n, mode) {
   var l, i, p, t, k, s, on, d, hs, c, rest, keys, oc, nm;
   switch (n.nk) {
     case N_ID: bindname(n.na, mode);
+    case N_CALL: e0(OP_POP, -1); badtarget(n); e0(OP_POP, -1);
     case N_MEMBER, N_INDEX, N_PRIVMEM:
       k = genref(n);
       e1(OP_DUPAT, k, 1); putref(n); e0(OP_POP, -1); e0(OP_POP, -1);
@@ -723,7 +728,7 @@ fn genfunc(fd, name) {
   e1(OP_FUNC, fd, 1);
 }
 fn newfs(fd) {
-  var f = alloc(T_FS, 18);
+  var f = alloc(T_FS, 20);
   f.fslast = -9;
   f.fsfd = fd; f.fscode = list(); f.fspar = fs; f.fscs = fs ? fs.fscs : 0;
   f.fsups = list(); f.fshand = list(); f.fslab = list(); f.fsfix = list();
@@ -950,6 +955,24 @@ fn compiledefault(fd) { var o = fs; fs = newfs(fd); e0(OP_DEFDERIVED, 1); e0(OP_
 // ---- control flow ----
 fn pushctl(kind) { var c = alloc(T_NODE, 12); c.ctpar = fs.fsctl; c.ctkind = kind; c.ctdepth = fs.fsd; fs.fsctl = c; return c; }
 fn hasunwind(c) { while (c) { if (c.ctkind >= CT_FINALLY) return 1; c = c.ctpar; } return 0; }
+// return the value of an expression; calls in tail position give up the frame of this function first
+fn gentail(n) {
+  var l, c, d = fs.fsd;
+  deep();
+  switch (n.nk) {
+    case N_COND: l = newlab(); gencond(n.na, l, 0); gentail(n.nb); fs.fsd = d; setlab(l); gentail(n.nc); return 0;
+    case N_SEQ: gendiscard(n.na); gentail(n.nb); return 0;
+    case N_LOGIC: l = newlab(); gen(n.nb); ej(n.na == P_ANDAND ? OP_JFK : n.na == P_OROR ? OP_JTK : OP_JNNK, l, -1); gentail(n.nc); fs.fsd = d + 1; setlab(l);
+    case N_CALL, N_TAGGED:
+      gen(n);
+      // the call is the last instruction, unless it is a direct eval or has spread arguments
+      c = fs.fscode;
+      if (c.lvec[c.llen] == OP_CALL && fs.fslastcall == c.llen) c.lvec[c.llen] = OP_TAILCALL;
+    default: gen(n);
+  }
+  e0(OP_RET, -1);
+  fs.fsd = d;
+}
 // [value] return it, running enclosing finally blocks first; c is the innermost entry to leave
 fn genreturn(c) {
   var s, on, oc = fs.fsctl;
@@ -1063,6 +1086,7 @@ fn stmt(n) {
     case N_FOR: genfor(n, lab); fs.fsloc = on;
     case N_FORIN: genforin(n, lab); fs.fsloc = on;
     case N_RETURN:
+      if (n.na && fs.fsfd.fstrict && !fs.fsfd.fasync && !fs.fsfd.fgen && !fs.fsderived && !fs.fsnotail && !hasunwind(fs.fsctl)) { gentail(n.na); return 0; }
       if (n.na) gen(n.na); else e0(OP_UNDEF, 1);
       if (n.na && fs.fsfd.fasync && (fs.fsfd.fgen || hasunwind(fs.fsctl))) genawait();
       genreturn(fs.fsctl);
@@ -1230,7 +1254,9 @@ fn gentry(n) {
   if (n.nd) { c = pushctl(CT_FINALLY); c.ctslot = tmploc(2); c.ctbreak = newlab(); c.ctexits = list(); }
   x = here();
   hs = x;
+  if (n.nc) fs.fsnotail += 1;
   stmt(n.na);
+  if (n.nc) fs.fsnotail -= 1;
   if (n.nc) {
     m = newlab(); h = newlab();
     ej(OP_JMP, m, 0);

@@ -435,8 +435,8 @@ fn ai_next(this, n, a) {
   needgiter(this, IT_ARRAY);
   o = this.d0;
   if (!o) return iterresult(UNDEF, 1);
-  if (ty(o) == T_TYPED) { tacheck(o); len = talen(o); } else len = lengthof(o);
   i = this.d1;
+  if (ty(o) == T_TYPED) { tacheck(o); len = talen(o); } else len = lengthof(o);
   if (i >= len) { this.d0 = 0; return iterresult(UNDEF, 1); }
   this.d1 = i + 1;
   if (this.d2 == 0) return iterresult(mknum(i), 0);

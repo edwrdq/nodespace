@@ -1,6 +1,6 @@
 // Regular expressions: a parser, a compiler to a small instruction set, and a backtracking matcher.
 enum { RN_EMPTY, RN_CHAR, RN_SET, RN_ANY, RN_SEQ, RN_ALT, RN_GROUP, RN_QUANT, RN_ASSERT, RN_LOOK, RN_REF }
-enum { R_CHAR, R_CHARI, R_ANY, R_ALL, R_SET, R_NSET, R_SETI, R_NSETI, R_BOL, R_BOLM, R_EOL, R_EOLM, R_WB, R_SAVE, R_SPLIT, R_SPLITL, R_JMP, R_REF, R_LOOK, R_LOOKEND, R_NLOOKEND, R_INIT, R_LOOP, R_BODY, R_END, R_STAR, R_MATCH }
+enum { R_CHAR, R_CHARI, R_ANY, R_ALL, R_SET, R_NSET, R_SETI, R_NSETI, R_BOL, R_BOLM, R_EOL, R_EOLM, R_WB, R_SAVE, R_SPLIT, R_SPLITL, R_JMP, R_REF, R_LOOK, R_LOOKEND, R_NLOOKEND, R_INIT, R_LOOP, R_BODY, R_END, R_STAR, R_MATCH, R_EOLZ }
 fields 2 { rk, ra, rb, rc2, rd, re2 }
 var rs, rp, rn, ru, rv, ri, rmul, rdot, rnamed, rgroups, rcount, rnames;   // parser state
 var rcode, rregs;                                                        // compiler state
@@ -56,8 +56,21 @@ fn rxcanon(c, uni) {
   u = toupper(c);
   return u < 128 ? c : u;
 }
+// with the v flag, a set under ignoreCase holds canonical characters only
+var FOLDED;
+fn setcanon(l) { l = setcanon0(l); return rv ? canononly(l) : l; }
+fn canononly(l) {
+  var i, d, c, n;
+  if (!FOLDED) {
+    rxcanon(0x100, 1);
+    n = list(); addrange(n, 'A', 'Z');
+    for (i = 2; i < U_FOLD + 2; i += 4) for (d = 0; d < tfold[i + 1]; d++) { c = tfold[i] + d * tfold[i + 2]; if (c >= 128) if (foldcase(c) != c) addrange(n, c, c); }
+    FOLDED = setinv(n);
+  }
+  return setand(l, FOLDED);
+}
 // add the canonical form of every member
-fn setcanon(l) {
+fn setcanon0(l) {
   var s = mkset(l), i, j, c, d, t, n, lo, hi;
   l = setnorm(l);
   n = l.llen;
@@ -90,7 +103,7 @@ fn classescape() {
       s = upropname(b);
       if (!s) { if (rv && c == 'p') if (stringprop(b, l)) { rp++; return l; } rxerr("Invalid property name"); }
       addset(l, s);
-      if (c == 'P') { if (rv && ri) l = setcanon(l); l = setinv(l); }
+      if (c == 'P') { if (rv && ri) l = setcanon(l); l = setinv(l); if (rv && ri) l = canononly(l); }
     default: return 0;
   }
   rp++;
@@ -207,7 +220,7 @@ fn vclass() {
     first = 0;
   }
   rp++;
-  if (neg) { if (st.llen) rxerr("Negated character class may contain strings"); r = setinv(r); }
+  if (neg) { if (st.llen) rxerr("Negated character class may contain strings"); r = setinv(r); if (ri) r = canononly(r); }
   clsset = r; clsstr = st;
   return neg;
 }
@@ -239,7 +252,7 @@ fn voperand() {
           if (c == '}') break;
           continue;
         }
-        pushcp(b, vchar());
+        c = vchar(); pushcp(b, ri ? foldcase(c) : c);
       }
       clsset = ri ? setcanon(l) : l; clsstr = s;
       return -1;
@@ -311,6 +324,7 @@ fn parseterm() {
       rp++;
       if (rp >= rn) rxerr("\\ at end of pattern");
       d = rs[rp];
+      if (ru) { if (d == 'A') { rp++; return rnode(RN_ASSERT, R_BOL, 0, 0, 0); } if (d == 'z') { rp++; return rnode(RN_ASSERT, R_EOL, 0, 0, 0); } if (d == 'Z') { rp++; return rnode(RN_ASSERT, R_EOLZ, 0, 0, 0); } }
       if (d == 'b' || d == 'B') { rp++; n = list(); wordset(n); return rnode(RN_ASSERT, R_WB, mkset(n), d == 'B', 0); }
       if (d >= '1' && d <= '9') {
         st = rp; v = number();
@@ -598,6 +612,7 @@ hot fn rxrun(x, s, n, pos) {
       case R_BOLM: if (pos == 0 || isnl(s[pos - 1])) { p++; continue; }
       case R_EOL: if (pos == n) { p++; continue; }
       case R_EOLM: if (pos == n || isnl(s[pos])) { p++; continue; }
+      case R_EOLZ: if (pos == n || (pos == n - 1 && isnl(s[pos])) || (pos == n - 2 && s[pos] == 13 && s[pos + 1] == 10)) { p++; continue; }
       case R_WB: a = pos > 0 && inset(p[1], s[pos - 1]); b = pos < n && inset(p[1], s[pos]); if ((a != b) != p[2]) { p += 3; continue; }
       case R_SAVE: k = p[1] + 2; undo2(k, t); t += 3; rr[k] = pos; p += 2; continue;
       case R_SPLIT: t[0] = code + p[1]; t[1] = pos; t[2] = -2; t += 3; p += 2; continue;
