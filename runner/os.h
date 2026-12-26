@@ -126,7 +126,7 @@ static int osMain() {
   ptrs.push_back(nullptr);
   for (int fd = 0; fd < 3; fd++) _setmode(fd, _O_BINARY);
   if (_isatty(1) || _isatty(2)) { oldCodePage = GetConsoleOutputCP(); SetConsoleOutputCP(CP_UTF8); }
-  HANDLE t = CreateThread(nullptr, CALL_BYTES, [](void *) -> DWORD { osExit(realMain((int)args.size(), ptrs.data())); }, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+  HANDLE t = CreateThread(nullptr, CALL_BYTES, [](void *) -> DWORD { int r = realMain((int)args.size(), ptrs.data()); fflush(stdout); osExit(r); }, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
   if (!t) { fprintf(stderr, "cannot start: no memory for the stack\n"); return 5; }
   WaitForSingleObject(t, INFINITE);
   return 0;
