@@ -33,7 +33,7 @@ jobs:
         if: matrix.name == 'linux-x64'
         run: python3 lang/blank.py -o /tmp/engine.ws -m /tmp/engine.map $(make -s sources) && cmp /tmp/engine.ws engine.ws
       - run: sh tools/package.sh ${{ matrix.name }}
-      - run: python3 tests/test_release.py dist/${{ matrix.name }}/nodespace${{ matrix.name == 'windows-x64' && '.exe' || '' }} ${{ matrix.slow }} || python tests/test_release.py dist/${{ matrix.name }}/nodespace${{ matrix.name == 'windows-x64' && '.exe' || '' }} ${{ matrix.slow }}
+      - run: $(command -v python3 || command -v python) tests/test_release.py dist/${{ matrix.name }}/nodespace${{ matrix.name == 'windows-x64' && '.exe' || '' }} ${{ matrix.slow }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
