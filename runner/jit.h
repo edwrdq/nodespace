@@ -13,6 +13,13 @@
 
 static const int POOL[9] = {1, 6, 7, 8, 9, 10, 11, 15, 5};
 enum { RAX = 0, RDX = 2, RBX = 3, RSP = 4, R12 = 12, R13 = 13, R14 = 14 };
+#if defined(_WIN32)
+static const int ARG = 1;                                // the register of a C function's first argument
+#define ENTRY_ABI __attribute__((sysv_abi))
+#else
+static const int ARG = 7;
+#define ENTRY_ABI
+#endif
 
 struct Asm {
   uint8_t *buf, *p;
@@ -166,7 +173,7 @@ struct Jit {
     a.rm(0x89, RDX, R14, offsetof(Ctx, b));
     a.rm(0x89, R12, R14, offsetof(Ctx, sp));
     a.rm(0x8b, RSP, R14, offsetof(Ctx, cRsp));
-    a.mov(7, R14);
+    a.mov(ARG, R14);
     a.movi(RAX, (int64_t)f);
     a.b(0xff); a.b(0xd0);
     a.rm(0x8b, R13, R14, offsetof(Ctx, bound));
@@ -599,8 +606,7 @@ struct Jit {
   bool sums = true;                                      // are big integers farther up than any heap address?
   void prepare() {
     size_t n = prog.size();
-    at = (uint8_t **)mmap(nullptr, n * sizeof *at, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (at == MAP_FAILED) die(5, "cannot reserve memory");
+    at = (uint8_t **)reserve(n * sizeof *at);
     isTarget.resize(n + 1); inner.resize(n + 1);
     size_t reach = 0;                                    // the furthest place jumped to so far
     regions.push_back(0);
@@ -624,6 +630,7 @@ struct Jit {
     low = (last + 1) * 2;
     ctx.limit = std::max<u64>(ctx.limit, 2 * DIRECT);
     ctx.bound = ctx.limit - low;
+    if (!osCommit(heap, ctx.limit * 4)) die(5, "memory limit exceeded");
   }
   Later &waiting(size_t i) {
     Later &l = later[i];
@@ -690,19 +697,23 @@ extern "C" { static uint8_t *lazyEnter(size_t i) { return theJit->enter(i); } }
 static bool jitRun() {
   Jit &j = *(theJit = new Jit);
   size_t size = prog.size() * 200 + 65536;
-  j.a.buf = j.a.p = (uint8_t *)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (j.a.buf == MAP_FAILED) return false;
+  j.a.buf = j.a.p = (uint8_t *)osReserve(size, true);
+  if (!j.a.buf) return false;
   j.tAdd = j.thunk(hAdd); j.tSub = j.thunk(hSub); j.tMul = j.thunk(hMul); j.tDiv = j.thunk(hDiv);
   j.tMod = j.thunk(hMod); j.tCmp = j.thunk(hCmp); j.tLoad = j.thunk(hLoad); j.tStore = j.thunk(hStore);
   j.tPutc = j.thunk(hPutc); j.tPutn = j.thunk(hPutn); j.tGetc = j.thunk(hGetc); j.tGetn = j.thunk(hGetn);
   j.tEnd = j.thunk(hEnd); j.tRet = j.thunk(hRetEmpty);
-  // entry(heap, stack, limit, ctx, callTop)
+  // entry(heap, stack, limit, ctx, callTop); on Windows the last is the stack for C functions, and the calls go on where we are
   uint8_t *entry = j.a.p;
   Asm &a = j.a;
   a.mov(RBX, 7); a.mov(R12, 6); a.mov(R13, 2); a.mov(R14, 1);
+#if defined(_WIN32)
+  a.rm(0x89, 8, R14, offsetof(Ctx, cRsp));
+#else
   a.ri(4, RSP, -16);
   a.rm(0x89, RSP, R14, offsetof(Ctx, cRsp));
   a.mov(RSP, 8);
+#endif
   a.movi(RAX, (int64_t)j.tRet);
   a.b(0x50);
   uint8_t *start = a.jmp();
@@ -710,21 +721,35 @@ static bool jitRun() {
   j.tLazy = a.p;
   a.rm(0x89, RSP, R14, offsetof(Ctx, wsRsp));
   a.rm(0x8b, RSP, R14, offsetof(Ctx, cRsp));
-  a.mov(7, RAX);
+  a.mov(ARG, RAX);
   a.movi(RAX, (int64_t)lazyEnter);
   a.b(0xff); a.b(0xd0);
   a.rm(0x8b, RSP, R14, offsetof(Ctx, wsRsp));
   a.b(0xff); a.b(0xe0);
   j.prepare();
-  void *big = malloc(1 << 20);
-  j.sums = (uintptr_t)big > RESERVE;
-  free(big);
+#if defined(__linux__)
+  // small and large blocks come from different places
+  void *big = malloc(1 << 20), *little = malloc(24);
+  j.sums = (uintptr_t)big > RESERVE && (uintptr_t)little > RESERVE;
+  free(big); free(little);
+#else
+  j.sums = false;                                        // nothing is known about where blocks lie
+#endif
   Asm::patch(start, j.enter(0));
   if (optBatch) for (size_t i = 0; i + 1 < j.regions.size(); i++) j.enter(j.regions[i]);   // copies of the process share the code
+  auto run = (void (ENTRY_ABI *)(cell *, cell *, u64, Ctx *, char *))entry;
+#if defined(_WIN32)
+  // Windows extends only the stack it gave the thread: the calls use it, below a megabyte kept for C functions.
+  const size_t ROOM = 1 << 20;
+  char *room = (char *)__builtin_alloca(ROOM);
+  for (size_t k = ROOM; k > 0; k -= 4096) ((volatile char *)room)[k - 1] = 0;
+  run(heap, stackBase, ctx.bound, &ctx, (char *)(((uintptr_t)room + ROOM) & ~(uintptr_t)15) - 32);
+#else
   callBase = reserve(STACK_BYTES + 2 * GUARD);
-  mprotect(callBase, GUARD, PROT_NONE);
+  osGuard(callBase, GUARD);
   callBase += GUARD;
-  ((void (*)(cell *, cell *, u64, Ctx *, char *))entry)(heap, stackBase, ctx.bound, &ctx, callBase + STACK_BYTES);
+  run(heap, stackBase, ctx.bound, &ctx, callBase + STACK_BYTES);
+#endif
   return true;
 }
 
@@ -739,5 +764,5 @@ static void showSamples() {
     auto k = std::upper_bound(code.begin(), code.end(), std::make_pair(x, ~(size_t)0));
     n[k == code.begin() || x >= (u64)theJit->a.p ? prog.size() : k[-1].second]++;
   }
-  for (auto &k : n) dprintf(2, "%zu %zu\n", k.first, k.second);
+  for (auto &k : n) say(2, "%zu %zu\n", k.first, k.second);
 }

@@ -18,7 +18,7 @@ def run(src, *opts, inp=b'', files=(), tool=RUN):
     open(f, 'w', newline='').write(src)
     p = subprocess.run([tool, *opts, f, *files], input=inp, capture_output=True, timeout=20)
     return p.returncode, p.stdout, p.stderr.decode()
-for mode in ([], ['--interp']):
+for mode in ([], ['--interp'], ['--quick']):
     m = ' '.join(mode) or 'jit'
     r = run(P(1) + o['add'] + o['putn'] + o['end'], *mode); check(m + ' stack underflow', r[0] == 4 and 'stack underflow' in r[2], r)
     r = run(o['ret'], *mode); check(m + ' empty return', r[0] == 4 and 'empty call stack' in r[2], r)
@@ -51,7 +51,7 @@ for mode in ([], ['--interp']):
 far = ''.join(P(i) + CALL(1) for i in (0, 5, 3, 7, 0, 9, 5)) + o['end'] + L(1) + P(0) + o['swap'] + o['store']
 far += ''.join(P(0) + o['load'] + P(i) + o['sub'] + JZ(10 + i) for i in range(8)) + P(88) + o['putc'] + o['ret']
 far += ''.join(L(10 + i) + P(65 + i) + o['putc'] + (JMP(20 + i) if i % 2 else o['ret']) + (P(1) + o['drop']) * 10000 + L(20 + i) + P(97 + i) + o['putc'] + (JMP(10 + i - 1) if i % 2 else o['ret']) for i in range(8))
-for mode in ([], ['--interp']): r = run(far, *mode); check('far jumps ' + ' '.join(mode), r[:2] == (0, b'AFfEDdCHhGAXFfE'), r)
+for mode in ([], ['--interp'], ['--quick']): r = run(far, *mode); check('far jumps ' + ' '.join(mode), r[:2] == (0, b'AFfEDdCHhGAXFfE'), r)
 r = run(P(5) + o['load'] + o['putn']); check('unwritten cell reads 0', r[:2] == (0, b'0'), r)
 r = run(P(5) + o['load'] + o['putn'], '--strict'); check('--strict unwritten cell', r[0] == 4 and 'unwritten' in r[2], r)
 r = run(P(5) + P(7) + o['store'] + P(5) + o['load'] + o['putn'], '--strict'); check('--strict written cell', r[:2] == (0, b'7'), r)

@@ -23,4 +23,6 @@ Work in this order, then start again; never let the test262 rate drop.
 
 Where things are: `engine/b_math.bl` Math functions, `b_callsite.bl` error messages, `b_numfmt.bl`, `b_tzformat.bl` dates, `b_numzcoll.bl` collation, `b_num*.bl` other Intl services; generated tables in `*data.bl` and `unicode.bl` (scripts in `tools/gen_*.js`).
 
+Release: write `tools/notes/vX.Y.Z.md`, then push the tag `vX.Y.Z` (see `.github/workflows/release.yml`; `tests/test_release.py` tests a finished program, `tools/package.sh` builds one).
+
 Commit with `sh tools/save.sh "message"`, which also pushes.

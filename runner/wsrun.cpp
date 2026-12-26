@@ -1,27 +1,26 @@
 // wsrun: a fast runner for the Whitespace language.
-// It parses a program, compiles it to x86-64 machine code and runs it.
-// It knows nothing about what the program does.
+// It parses a program, compiles it to x86-64 machine code (or, for other processors, to steps of a quick interpreter)
+// and runs it. It knows nothing about what the program does.
+// With BUNDLED defined as a file name, that program is always the one to run: it lies beside the executable,
+// and all file arguments are its input.
 #include "bigint.h"
-#include <cerrno>
-#include <cstdio>
-#include <csignal>
-#include <fcntl.h>
+#include "os.h"
 #include <map>
-#include <string>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
 #include <unordered_map>
+
+#ifndef NAME
+#define NAME "wsrun"
+#endif
+#ifndef VERSION
+#define VERSION "dev"
+#endif
 
 enum Op : uint8_t { PUSH, DUP, COPY, SWAP, DROP, SLIDE, ADD, SUB, MUL, DIV, MOD, STORE, LOAD,
                     LABEL, CALL, JMP, JZ, JN, RET, END, PUTC, PUTN, GETC, GETN };
 struct Ins { Op op; cell arg; };  // arg: tagged cell for PUSH, plain count or target index otherwise
 
 static std::vector<Ins> prog;
-static bool optStrict = false, optFloor = false, optInterp = false;
+static bool optStrict = false, optFloor = false, optInterp = false, optQuick = false;
 static size_t optMemMB = 4096;
 static double optTime = 0;
 static int optBatch = 0;
@@ -48,7 +47,7 @@ static int outFd = 1;
 static void flushOut() {
   size_t o = 0;
   while (o < outLen) {
-    ssize_t w = write(outFd, outBuf + o, outLen - o);
+    ssize_t w = write(outFd, outBuf + o, (unsigned)(outLen - o));
     if (w < 0) { if (errno == EINTR) continue; break; }
     o += (size_t)w;
   }
@@ -63,13 +62,13 @@ static bool optProfile = false;
 static bool optSample = false;
 static std::vector<u64> samples;         // code addresses seen by the timer of --sample
 static void showSamples();
-static void showProfile() { if (optSample) showSamples(); if (optProfile) for (size_t i = 0; i < profile.size(); i++) if (profile[i]) dprintf(2, "%zu %u\n", i, profile[i]); }
+static void showProfile() { if (optSample) showSamples(); if (optProfile) for (size_t i = 0; i < profile.size(); i++) if (profile[i]) say(2, "%zu %u\n", i, profile[i]); }
 [[noreturn]] static void die(int code, const char *msg) {
   flushOut();
   showProfile();
-  if (optInterp) dprintf(2, "wsrun: %s (instruction %zu)\n", msg, curIns);
-  else dprintf(2, "wsrun: %s\n", msg);
-  _exit(code);
+  if (optInterp) say(2, NAME ": %s (instruction %zu)\n", msg, curIns);
+  else say(2, NAME ": %s\n", msg);
+  osExit(code);
 }
 static std::vector<std::string> inFiles;
 static size_t inFileIdx = 0;
@@ -88,7 +87,7 @@ static int readByte() {
       inFd = -1;
     }
     if (inFileIdx < inFiles.size()) {
-      inFd = open(inFiles[inFileIdx++].c_str(), O_RDONLY);
+      inFd = osOpen(inFiles[inFileIdx++].c_str());
       if (inFd < 0) die(3, "cannot open input file");
       continue;
     }
@@ -138,7 +137,9 @@ static bool growHeap(u64 taggedAddr) {
   u64 want = std::max<u64>(ctx.limit * 2, taggedAddr + 2), cap = (u64)(optMemMB << 20) / 8 * 2;
   if (want > cap) want = std::max<u64>(cap, taggedAddr + 2);
   if (taggedAddr >= cap) die(5, "memory limit exceeded");
-  ctx.limit = std::min<u64>(want, (u64)(RESERVE / 8) << 1);
+  want = std::min<u64>(want, (u64)(RESERVE / 8) << 1);
+  if (!osCommit((char *)heap + ctx.limit * 4, (want - ctx.limit) * 4)) die(5, "memory limit exceeded");
+  ctx.limit = want;
   ctx.bound = ctx.limit - low;
   return true;
 }
@@ -205,7 +206,7 @@ static cell hEnd(Ctx *c) {
   if (c->sp < stackBase) die(4, "stack underflow");
   flushOut();
   showProfile();
-  _exit(0);
+  osExit(0);
 }
 static cell hRetEmpty(Ctx *) { die(4, "return with empty call stack"); }
 }
@@ -214,18 +215,15 @@ static cell hRetEmpty(Ctx *) { die(4, "return with empty call stack"); }
 // The program runs until it first asks for input. Then, for every line
 // "id<TAB>outfile<TAB>infile<TAB>infile..." on stdin a copy of the process
 // continues with those files (joined, followed by one NUL) as its input.
+#if defined(_WIN32)
+static void batchServe() { die(2, "--batch needs copies of a process, which Windows cannot make"); }
+#else
 static double nowSec() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
-static void setTimer(double s) {
-  itimerval it{};
-  it.it_value.tv_sec = (time_t)s;
-  it.it_value.tv_usec = (suseconds_t)((s - (double)(time_t)s) * 1e6);
-  setitimer(ITIMER_REAL, &it, nullptr);
-}
 static void batchServe() {
   int jobs = optBatch, running = 0;
   optBatch = 0;
   flushOut();
-  setTimer(0);
+  osTimer(0);
   std::map<pid_t, std::pair<std::string, double>> kids;
   auto reap = [&]() {
     int st;
@@ -234,7 +232,7 @@ static void batchServe() {
     auto it = kids.find(p);
     if (it == kids.end()) return;
     int code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
-    dprintf(1, "%s\t%d\t%d\n", it->second.first.c_str(), code, (int)((nowSec() - it->second.second) * 1000));
+    say(1, "%s\t%d\t%d\n", it->second.first.c_str(), code, (int)((nowSec() - it->second.second) * 1000));
     kids.erase(it);
     running--;
   };
@@ -257,19 +255,20 @@ static void batchServe() {
     pid_t p = fork();
     if (p == 0) {
       outFd = open(f[1].c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-      if (outFd < 0) _exit(3);
+      if (outFd < 0) osExit(3);
       dup2(outFd, 2);
       inFiles.assign(f.begin() + 2, f.end());
       inFileIdx = 0; inPos = inLen = 0; inFd = -1; inNul = true;
-      if (optTime > 0) setTimer(optTime);
+      if (optTime > 0) osTimer(optTime);
       return;
     }
     kids[p] = {f[0], nowSec()};
     running++;
   }
   while (running) reap();
-  _exit(0);
+  osExit(0);
 }
+#endif
 
 // ---------- parser ----------
 // src holds only spaces, tabs and newlines, followed by at least 64 zero bytes.
@@ -452,7 +451,7 @@ static void parse(const char *p, size_t size) {
 }
 // The whole file without comments, followed by zero bytes.
 static char *readProgram(const char *file, size_t &n) {
-  int fd = open(file, O_RDONLY);
+  int fd = osOpen(file);
   if (fd < 0) die(2, "cannot open program");
   size_t cap = (size_t)1 << 16;
   n = 0;
@@ -461,7 +460,7 @@ static char *readProgram(const char *file, size_t &n) {
   char *b = (char *)malloc(cap + 64);
   for (;;) {
     if (!b) die(5, "memory limit exceeded");
-    ssize_t r = read(fd, b + n, cap - n);
+    ssize_t r = read(fd, b + n, (unsigned)std::min<size_t>(cap - n, 1 << 30));
     if (r < 0 && errno == EINTR) continue;
     if (r < 0) die(2, "cannot read program");
     if (r == 0) break;
@@ -521,12 +520,13 @@ static void interpret() {
   }
 }
 
-static char *reserve(size_t bytes) {
-  char *p = (char *)mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (p == MAP_FAILED) die(5, "cannot reserve memory");
+static char *reserve(size_t bytes, bool code = false, bool lazy = true) {
+  char *p = osReserve(bytes, code, lazy);
+  if (!p) die(5, "cannot reserve memory");
   return p;
 }
 
+#include "quick.h"
 #if defined(__x86_64__)
 #include "jit.h"
 #else
@@ -534,43 +534,73 @@ static bool jitRun() { return false; }
 static void showSamples() {}
 #endif
 
-static void onAlarm(int);
-static void onSegv(int, siginfo_t *si, void *u) {
-  char *p = (char *)si->si_addr;
-  const char *m = "wsrun: internal crash\n";
-  if (p >= (char *)stackBase - GUARD && p < (char *)stackBase) m = "wsrun: stack underflow\n";
-  else if (p >= (char *)stackBase + STACK_BYTES && p < (char *)stackBase + STACK_BYTES + GUARD) m = "wsrun: stack overflow\n";
-  else if (callBase && p >= callBase - GUARD && p < callBase + 4096) m = "wsrun: call stack overflow\n";
+static void osFault(char *p, void *u) {
+  const char *m = NAME ": internal crash\n";
+  bool known = true;
+  if (stackBase && p >= (char *)stackBase - GUARD && p < (char *)stackBase) m = NAME ": stack underflow\n";
+  else if (stackBase && p >= (char *)stackBase + STACK_BYTES && p < (char *)stackBase + STACK_BYTES + GUARD) m = NAME ": stack overflow\n";
+  else if (callBase && p >= callBase - GUARD && p < callBase + 4096) m = NAME ": call stack overflow\n";
+#if defined(_WIN32)
+  else if (((EXCEPTION_POINTERS *)u)->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) m = NAME ": call stack overflow\n";
+#endif
+  else known = false;
   flushOut();
-  if (write(2, m, strlen(m))) {}
-#if defined(__x86_64__)
-  if (m[7] == 'i') {
+  if (write(2, m, (unsigned)strlen(m))) {}
+  if (!known) {
     // where it happened, to find the cause of a crash that does not come back
-    char b[400];
+    say(2, "bad access to %p, heap %p stack %p calls %p main %p\n", (void *)p, (void *)heap, (void *)stackBase, (void *)callBase, (void *)&osFault);
+#if defined(__x86_64__) && defined(__linux__)
     auto r = ((ucontext_t *)u)->uc_mcontext.gregs;
-    int n = snprintf(b, sizeof b, "signal at address %p, rip %p rsp %p, heap %p stack %p calls %p main %p; rax %llx rcx %llx rdx %llx rbx %llx rsi %llx rdi %llx r12 %llx r13 %llx\n", (void *)p, (void *)r[REG_RIP], (void *)r[REG_RSP],
-      (void *)heap, (void *)stackBase, (void *)callBase, (void *)&onAlarm, r[REG_RAX], r[REG_RCX], r[REG_RDX], r[REG_RBX], r[REG_RSI], r[REG_RDI], r[REG_R12], r[REG_R13]);
-    if (n > 0 && write(2, b, (size_t)n)) {}
+    say(2, "rip %p rsp %p rax %llx rcx %llx rdx %llx rbx %llx rsi %llx rdi %llx r12 %llx r13 %llx\n", (void *)r[REG_RIP], (void *)r[REG_RSP],
+      r[REG_RAX], r[REG_RCX], r[REG_RDX], r[REG_RBX], r[REG_RSI], r[REG_RDI], r[REG_R12], r[REG_R13]);
+#endif
   }
-#else
   (void)u;
-#endif
-  _exit(4);
+  osExit(4);
 }
-static void onSample(int, siginfo_t *, void *u) {
-#if defined(__x86_64__)
-  if (samples.size() < samples.capacity()) samples.push_back((u64)((ucontext_t *)u)->uc_mcontext.gregs[REG_RIP]);
-#endif
-}
-static void onAlarm(int) {
+static void osTimeUp() {
   flushOut();
   showProfile();
-  if (write(2, "wsrun: time limit exceeded\n", 27)) {}
-  _exit(124);
+  say(2, NAME ": time limit exceeded\n");
+  osExit(124);
 }
+#if defined(__x86_64__) && defined(__linux__)
+static void onSample(int, siginfo_t *, void *u) {
+  if (samples.size() < samples.capacity()) samples.push_back((u64)((ucontext_t *)u)->uc_mcontext.gregs[REG_RIP]);
+}
+static void startSampling() {
+  samples.reserve(1 << 20);
+  struct sigaction sp{};
+  sp.sa_sigaction = onSample;
+  sp.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+  sigaction(SIGPROF, &sp, nullptr);
+  itimerval iv{{0, 250}, {0, 250}};
+  setitimer(ITIMER_PROF, &iv, nullptr);
+}
+#else
+static void startSampling() { die(2, "--sample works only on Linux on x86-64"); }
+#endif
 
+#if defined(BUNDLED)
+static std::string bundled() {
+  std::string dir = osProgramFile();
+  size_t k = dir.find_last_of("/\\");
+  return (k == std::string::npos ? std::string() : dir.substr(0, k + 1)) + BUNDLED;
+}
+#endif
+
+#if defined(_WIN32)
+int main() { return osMain(); }
+static int realMain(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
   const char *file = nullptr;
+#if defined(BUNDLED)
+  static std::string own = bundled();
+  file = own.c_str();
+  inNul = true;
+#endif
   bool usage = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -583,14 +613,28 @@ int main(int argc, char **argv) {
     else if (a == "--mem" && i + 1 < argc) optMemMB = (size_t)atol(argv[++i]);
     else if (a == "--batch" && i + 1 < argc) optBatch = atoi(argv[++i]);
     else if (a == "--nul") inNul = true;
+    else if (a == "--quick") optQuick = true;
+    else if (a == "--version") { printf("%s %s\n", NAME, VERSION); return 0; }
     else if (a[0] == '-') usage = true;
     else if (!file) file = argv[i];
     else inFiles.push_back(a);
   }
+#if defined(BUNDLED)
+  if (usage || (inFiles.empty() && osKeyboard())) {
+    fprintf(stderr,
+      "usage: " NAME " [options] file      run a file\n"
+      "       " NAME " [options] < file    run what comes in\n"
+      "  --time SEC    stop after SEC seconds (exit status 124)\n"
+      "  --mem MB      memory limit (default 4096)\n"
+      "  --version     print the version\n");
+    return 2;
+  }
+#endif
   if (!file || usage) {
     fprintf(stderr,
       "usage: wsrun [options] program.ws [input files...]\n"
       "  --interp      use the exact interpreter instead of compiling\n"
+      "  --quick       use the quick interpreter, as on processors other than x86-64\n"
       "  --floor       division rounds down (default: towards zero)\n"
       "  --strict      interpret, and reject reads of heap cells that were never written\n"
       "  --time SEC    stop after SEC seconds (exit status 124)\n"
@@ -598,7 +642,8 @@ int main(int argc, char **argv) {
       "  --nul         append one NUL character to the input\n"
       "  --batch N     run to the first read, then serve jobs from stdin, N at a time\n"
       "  --profile     interpret, then print instruction counts to stderr\n"
-      "  --sample      print to stderr where a timer found the compiled program, as instruction and count\n");
+      "  --sample      print to stderr where a timer found the compiled program, as instruction and count\n"
+      "  --version     print the version\n");
     return 2;
   }
   size_t size;
@@ -607,39 +652,22 @@ int main(int argc, char **argv) {
   free(src);
   if (!inFiles.empty() && !optBatch) inFd = -1;
 
-  heap = (cell *)reserve(RESERVE);
+  heap = (cell *)reserve(RESERVE, false, false);
+#if defined(MADV_HUGEPAGE)
   madvise(heap, RESERVE, MADV_HUGEPAGE);
+#endif
   char *st = reserve(STACK_BYTES + 2 * GUARD);
-  mprotect(st, GUARD, PROT_NONE);
-  mprotect(st + GUARD + STACK_BYTES, GUARD, PROT_NONE);
+  osGuard(st, GUARD);
+  osGuard(st + GUARD + STACK_BYTES, GUARD);
   stackBase = (cell *)(st + GUARD);
   ctx.sp = stackBase;
   ctx.limit = (u64)1 << 17;
-  static char alt[65536];
-  stack_t ss{};
-  ss.ss_sp = alt;
-  ss.ss_size = sizeof alt;
-  sigaltstack(&ss, nullptr);
-  struct sigaction sa{};
-  sa.sa_sigaction = onSegv;
-  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-  sigaction(SIGSEGV, &sa, nullptr);
-  sigaction(SIGBUS, &sa, nullptr);
-  struct sigaction sb{};
-  sb.sa_handler = onAlarm;
-  sb.sa_flags = SA_ONSTACK;
-  sigaction(SIGALRM, &sb, nullptr);
-  if (optTime > 0) setTimer(optTime);
-  if (optSample) {
-    samples.reserve(1 << 20);
-    struct sigaction sp{};
-    sp.sa_sigaction = onSample;
-    sp.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
-    sigaction(SIGPROF, &sp, nullptr);
-    itimerval iv{{0, 250}, {0, 250}};
-    setitimer(ITIMER_PROF, &iv, nullptr);
-  }
-  if (!optInterp && jitRun()) return 0;
+  if (!osCommit(heap, ctx.limit * 4)) die(5, "memory limit exceeded");
+  osCatchFaults();
+  if (optTime > 0) osTimer(optTime);
+  if (optSample) startSampling();
+  if (!optInterp && !optQuick && jitRun()) return 0;
+  if (!optInterp) quickRun();
   profile.resize(prog.size());
   interpret();
   flushOut();

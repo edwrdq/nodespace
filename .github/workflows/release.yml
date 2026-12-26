@@ -1,0 +1,105 @@
+# Builds and tests the programs on every system. A tag v* also publishes them as a release.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, slow: --slow }
+          - { name: macos-x64, os: macos-15-intel }
+          - { name: macos-arm64, os: macos-15, slow: --slow }
+          - { name: windows-x64, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '26' }
+      - name: engine.ws is what the sources compile to
+        if: matrix.name == 'linux-x64'
+        run: python3 lang/blank.py -o /tmp/engine.ws -m /tmp/engine.map $(make -s sources) && cmp /tmp/engine.ws engine.ws
+      - run: sh tools/package.sh ${{ matrix.name }}
+      - run: python3 tests/test_release.py dist/${{ matrix.name }}/nodespace${{ matrix.name == 'windows-x64' && '.exe' || '' }} ${{ matrix.slow }} || python tests/test_release.py dist/${{ matrix.name }}/nodespace${{ matrix.name == 'windows-x64' && '.exe' || '' }} ${{ matrix.slow }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/nodespace-*
+          if-no-files-found: error
+  pack:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: cp install.sh install.ps1 dist/ && cd dist && sha256sum nodespace-* > SHA256SUMS && cat SHA256SUMS && ls -l
+      - uses: actions/upload-artifact@v4
+        with: { name: release, path: dist }
+  # The installers, from a server on the same machine, before anything is published.
+  install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      NODESPACE_URL: http://127.0.0.1:8123
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: dist }
+      - name: install.sh
+        run: |
+          (cd dist && (python3 -m http.server 8123 --bind 127.0.0.1 || python -m http.server 8123 --bind 127.0.0.1) >/dev/null 2>&1 &)
+          for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS -o /dev/null $NODESPACE_URL/SHA256SUMS && break; sleep 1; done
+          curl -fsSL $NODESPACE_URL/install.sh | sh
+          curl -fsSL $NODESPACE_URL/install.sh | sh     # again, over the first
+          if [ "$RUNNER_OS" = Windows ]; then PATH="$(cygpath "$LOCALAPPDATA")/nodespace:$PATH"; else PATH="$HOME/.local/bin:$PATH"; fi
+          nodespace --version
+          test "$(echo 'console.log(6 * 7)' | nodespace)" = 42
+          if [ "$RUNNER_OS" != Windows ]; then
+            echo 'broken' >> dist/nodespace-linux-x64.tar.gz; for f in dist/nodespace-*; do echo broken >> $f; done
+            if curl -fsSL $NODESPACE_URL/install.sh | sh; then echo 'a wrong checksum was accepted'; exit 1; fi
+            test "$(echo 'console.log(6 * 7)' | nodespace)" = 42
+          fi
+      - name: install.ps1 in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $server = Start-Process python -ArgumentList '-m','http.server','8124','--bind','127.0.0.1' -WorkingDirectory dist -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          $env:NODESPACE_URL = 'http://127.0.0.1:8124'
+          Remove-Item -Recurse "$env:LOCALAPPDATA\nodespace"
+          Invoke-Expression ((New-Object Net.WebClient).DownloadString("$env:NODESPACE_URL/install.ps1"))
+          if (('console.log(6 * 7)' | nodespace) -ne '42') { throw 'wrong answer' }
+          $path = (Get-ItemProperty HKCU:\Environment).Path
+          if (@($path -split ';' | Where-Object { $_ -eq "$env:LOCALAPPDATA\nodespace" }).Count -ne 1) { throw "PATH is $path" }
+          Stop-Process $server
+  publish:
+    if: github.ref_type == 'tag'
+    needs: install
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: dist }
+      - run: gh release create "$VERSION" --verify-tag --title "nodespace $VERSION" --notes-file "tools/notes/$VERSION.md" dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}

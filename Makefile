@@ -2,11 +2,21 @@ CXX ?= g++
 CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra
 ENGINE = engine/core.bl engine/num.bl engine/object.bl engine/lexer.bl engine/parser.bl engine/compile.bl engine/vm.bl engine/unicode.bl engine/caldata.bl engine/zonedata.bl engine/localedata.bl engine/intldata.bl $(sort $(wildcard engine/b_*.bl)) engine/main.bl
 
+VERSION ?= dev
+
 all: build/wsrun engine.ws
 
-build/wsrun: runner/wsrun.cpp runner/jit.h runner/bigint.h
+RUNNER = runner/wsrun.cpp runner/jit.h runner/quick.h runner/os.h runner/bigint.h
+
+build/wsrun: $(RUNNER)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ runner/wsrun.cpp
+
+# the program people install: the same runner, always running the engine.ws beside it
+build/nodespace: $(RUNNER) engine.ws
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -DNAME='"nodespace"' -DBUNDLED='"engine.ws"' -DVERSION='"$(VERSION)"' $(LDFLAGS) -o $@ runner/wsrun.cpp
+	cp engine.ws build/engine.ws
 
 engine.ws: lang/blank.py $(ENGINE)
 	@mkdir -p build

@@ -120,7 +120,10 @@ def check(job):
         want = run([WSC, f, '-e', 'big'])
         if run([RUN, f]) != want: bad.append('jit')
         if run([RUN, '--interp', f]) != want: bad.append('interp')
-        if run([RUN, '--floor', f]) != run([RUN, '--floor', '--interp', f]): bad.append('floor')
+        if run([RUN, '--quick', f]) != want: bad.append('quick')
+        floor = run([RUN, '--floor', '--interp', f])
+        if run([RUN, '--floor', f]) != floor: bad.append('floor')
+        if run([RUN, '--floor', '--quick', f]) != floor: bad.append('quick floor')
         if bad:
             with open(ROOT + '/build/fuzz_%d.ws' % i, 'w', newline='') as h: h.write(text)
     return i, bad
