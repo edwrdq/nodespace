@@ -1,0 +1,26 @@
+// %o shows hidden keys and looks deeper; values that contain themselves are numbered.
+console.log('%o', [1]);
+console.log('%o', []);
+console.log('%o', [[1, 2], { a: [3] }]);
+console.log('%o', [ , 1]);
+console.log('%o', Array.from({ length: 12 }, (_, i) => i));
+console.log('%o', { a: 1, b: 'x' });
+console.log('%o', function foo(a, b) {});
+console.log('%o', () => {});
+console.log('%o', class A { static x = 1; m() {} });
+console.log('%o', { f() {} });
+console.log('%o', { a: { b: { c: { d: { e: { f: {} } } } } } });
+console.log('%o', Object.defineProperty({}, 'h', { value: 2 }));
+console.log('%o', new Map([[1, [2]]]));
+console.log('%o', new Set([[2]]));
+console.log('%o', /re/g);
+console.log('%o', new String('ab'));
+console.log('%o %o %o %o', 'str', 1, null, 2n);
+console.log('%O', [1, { a: { b: { c: {} } } }]);
+const a = { name: 'a' };
+a.self = a;
+console.log(a);
+const b = { a, list: [] };
+b.list.push(b, a);
+console.log(b);
+console.log([a, a]);

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How nodespace works</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@400&family=Source+Sans+3:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc">
+<header>
+  <h1><a href="./">nodespace</a></h1>
+  <p>How it works</p>
+  <nav>
+    <a href="./">Try it</a>
+    <a href="https://github.com/edwrdq/nodespace">Source</a>
+  </nav>
+</header>
+<article>
+
+<h2>The language</h2>
+<p>Whitespace is a programming language whose only characters are space, tab and newline. Anything else in a file is a comment. It gives you a stack of integers, a heap addressed by integers, add, subtract, multiply, divide and remainder, labels, jumps, calls, and reading and writing one byte or one number. That is the whole list. There are no strings, no decimals, no variables with names, no clock and no files.</p>
+<p>Here is a complete program that prints <code>A</code>, with S for space, T for tab and L for newline:</p>
+<pre>SS STSSSSSTL    push 65
+TLSS            print it as a character
+LLL             stop</pre>
+<p>nodespace is one such file, <code>engine.ws</code>, about 14.8 MB and 781,000 instructions. You give it JavaScript as input and it runs it.</p>
+
+<h2>Nobody wrote it by hand</h2>
+<p>The engine is written in Blank, a small language made for this project, with functions, variables, loops, <code>switch</code> and exceptions. Every value in Blank is an integer, because that is all Whitespace has. A compiler written in Python turns it into <code>engine.ws</code>.</p>
+<p>Some things Blank has to make up:</p>
+<ul>
+<li><b>Local variables.</b> Each one gets a fixed address on the heap. Before a function calls something that may call it again, the values it still needs are copied to a second stack.</li>
+<li><b><code>switch</code>.</b> Whitespace can only jump on “zero” or “negative”, so a switch becomes a binary search made of subtractions.</li>
+<li><b>Exceptions.</b> A throw unwinds through the callers to the nearest <code>try</code>.</li>
+</ul>
+
+<h2>The engine</h2>
+<p>About 36,500 lines of Blank, part of it generated tables for Unicode, time zones and locales. A JavaScript program goes through the same steps as in other engines:</p>
+<ol>
+<li>the lexer and parser read the source;</li>
+<li>a compiler turns it into bytecode;</li>
+<li>a virtual machine runs the bytecode;</li>
+<li>a garbage collector frees what is no longer used.</li>
+</ol>
+<p>Regular expressions, <code>Intl</code>, <code>Temporal</code> and the rest of the standard library are written in Blank too.</p>
+
+<h2>Numbers</h2>
+<p>JavaScript numbers are 64-bit floating point, and Whitespace has only integers. A number with a fraction is kept as two integers, m and e, meaning m × 2<sup>e</sup>. The engine does the arithmetic on whole numbers and then rounds once, the way the standard asks, so <code>0.1 + 0.2</code> prints <code>0.30000000000000004</code> here as well.</p>
+
+<h2>What Whitespace cannot do</h2>
+<ul>
+<li>There is no clock. <code>Date.now()</code> starts at 1 January 2026, timers move it forward, and the time zone is UTC.</li>
+<li>There is no randomness. <code>Math.random()</code> gives the same numbers on every run.</li>
+<li>There is no way to detect the end of input, so the program's source ends with a zero byte.</li>
+</ul>
+
+<h2>Running it quickly</h2>
+<p>A plain Whitespace interpreter is far too slow for this. The project has its own runner, in C++, which translates the Whitespace into x86-64 machine code. It knows nothing about JavaScript: it would run any Whitespace program the same way. The engine uses only standard Whitespace, so it also runs, much more slowly, in an interpreter written by someone else, <a href="https://github.com/CensoredUsername/whitespace-rs">whitespace-rs</a>.</p>
+
+<h2>Running it in your browser</h2>
+<p>The <a href="./">front page</a> has a second translator, written in JavaScript, which turns <code>engine.ws</code> into WebAssembly on your computer. Nothing is sent to a server. It is several times slower than the C++ runner.</p>
+<ul>
+<li><b>Compare</b> also runs your program with your browser's own JavaScript, in a sandbox, and says where the two outputs differ. Printing is done by a copy of Node's <code>util.inspect</code>, so some things, such as settled promises and iterators, can print differently for that reason alone.</li>
+<li><b>Watch it run</b> notes now and then which instruction the engine is at, and plays the run back over the file.</li>
+</ul>
+
+<h2>How it was tested</h2>
+<p>The engine passes all 54,111 tests of <a href="https://github.com/tc39/test262">test262</a>, the official JavaScript conformance suite, with none skipped. Its output is also compared with Node's on random programs.</p>
+
+</article>
+</body>
+</html>

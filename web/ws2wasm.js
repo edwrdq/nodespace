@@ -55,10 +55,11 @@ export function parse(bytes) {
     if (id === undefined) { id = where.length; labels.set(name, id); where.push(-1); }
     return id;
   };
-  const ops = [], args = [];
+  const ops = [], args = [], at = [];           // at: where each instruction starts in the file
   const put = (op, arg = 0) => { ops.push(op); args.push(arg); };
   let c;
   while ((c = next()) >= 0) {
+    at.push(p - 1);
     if (c === S) {
       c = next();
       if (c === S) put(PUSH, number());
@@ -94,12 +95,13 @@ export function parse(bytes) {
     }
   }
   put(END);
+  at.push(bytes.length - 1);
   for (let i = 0; i < ops.length; i++)
     if (ops[i] >= CALL && ops[i] <= JN) {
       if (where[args[i]] < 0) bad('jump to a missing label');
       args[i] = where[args[i]];
     }
-  return { ops, args };
+  return { ops, args, at };
 }
 
 // ---------- module writer ----------
@@ -142,9 +144,9 @@ const I32 = 0x7f, I64 = 0x7e, VOID = 0x40;
 // function types: parameters, results
 const TYPES = [[[], [I32]], [[I64, I64], [I64]], [[I64], [I32]], [[I64], [I64]], [[I64, I64], []], [[I32], []], [[I64], []], [[], [I64]], [[], []], [[I32, I32], [I32]], [[I32], [I32]]];
 const IMPORTS = [['add', 1], ['sub', 1], ['mul', 1], ['div', 1], ['mod', 1], ['sign', 2], ['load', 3], ['store', 4],
-  ['putc', 5], ['putn', 6], ['getc', 7], ['getn', 7], ['gc', 8]];
+  ['putc', 5], ['putn', 6], ['getc', 7], ['getn', 7], ['gc', 8], ['at', 10]];
 const F = Object.fromEntries(IMPORTS.map(([name], i) => [name, i]));
-const SP = 0, LIMIT = 1, GC = 2;                // globals; SP is only set for collecting
+const SP = 0, LIMIT = 1, GC = 2, TICKS = 3;     // globals; SP is only set for collecting
 
 const get = (c, l) => c.byte(0x20).u(l);
 const set = (c, l) => c.byte(0x21).u(l);
@@ -159,7 +161,7 @@ const call = (c, name) => c.byte(0x10).u(F[name]);
 function value(c, v) { if (v.l === undefined) i64(c, v.k); else get(c, v.l); }
 
 // The body of the function that starts at instruction `from`.
-function block(prog, from, leader, bigs) {
+function block(prog, from, leader, bigs, watch) {
   const { ops, args } = prog;
   const c = new Buf();
   let locals = 3;                                 // 0: the value stack's top on entry, 1: the call stack's, 2: where RET goes
@@ -196,6 +198,31 @@ function block(prog, from, leader, bigs) {
   };
   const slow = (name, a, b) => { value(c, a); value(c, b); call(c, name); };
 
+  // One of the factors is large, but the product may still fit: it does if dividing it gives the other back.
+  const wideMul = (a, b) => {
+    const x = local(), y = local(), r = local();
+    isSmall(a, b); c.byte(0x04, I64);
+    value(c, a); i64(c, 1); c.byte(0x87); set(c, x);      // the integer a
+    value(c, b); set(c, y);                               // the cell b, twice the integer
+    get(c, x); get(c, y); c.byte(0x7e); set(c, r);
+    get(c, x); c.byte(0x50, 0x04, I64); i64(c, 0); c.byte(0x05);
+    get(c, x); i64(c, -1); c.byte(0x51, 0x04, I32); i32(c, 0);   // division would trap on the smallest number
+    c.byte(0x05); get(c, r); get(c, x); c.byte(0x7f); get(c, y); c.byte(0x51, 0x0b);
+    c.byte(0x04, I64); get(c, r); c.byte(0x05); slow('mul', a, b); c.byte(0x0b, 0x0b);
+    c.byte(0x05); slow('mul', a, b); c.byte(0x0b);
+  };
+  // "x - k, then jump if zero or if negative" is how the engine compares. The difference is not used for anything
+  // else, so compare x with k as they are. A BigInt cell is odd and never equals a small one.
+  const compare = (x, k, op, target) => {
+    if (op === JZ) { value(c, x); i64(c, k.k); c.byte(0x51); }
+    else {
+      value(c, x); i64(c, 1); c.byte(0x83, 0x50, 0x04, I32);
+      value(c, x); i64(c, k.k); c.byte(0x53, 0x05);
+      slow('sub', x, k); call(c, 'sign'); c.byte(0x0b);
+    }
+    c.byte(0x04, VOID); goto(target); c.byte(0x0b);
+  };
+
   const arith = (op, a, b) => {
     isSmall(a, b);
     if (op === ADD || op === SUB) {
@@ -213,7 +240,7 @@ function block(prog, from, leader, bigs) {
       value(c, a); i64(c, 0x80000000n); c.byte(0x7c); value(c, b); i64(c, 0x80000000n); c.byte(0x7c, 0x84);
       i64(c, 0x100000000n); c.byte(0x54, 0x71, 0x04, I64);
       value(c, a); value(c, b); i64(c, 1); c.byte(0x87, 0x7e);
-      c.byte(0x05); slow('mul', a, b); c.byte(0x0b);
+      c.byte(0x05); wideMul(a, b); c.byte(0x0b);
     } else {
       value(c, b); i64(c, 0); c.byte(0x55, 0x71, 0x04, I64);
       value(c, a); value(c, b);
@@ -244,6 +271,10 @@ function block(prog, from, leader, bigs) {
     c.byte(0x05); value(c, a); value(c, v); call(c, 'store'); c.byte(0x0b);
   };
 
+  if (watch) {                                    // every so many functions, tell the host where the program is
+    gget(c, TICKS); i32(c, 1); c.byte(0x6b); tee(c, 2); gset(c, TICKS);
+    get(c, 2); c.byte(0x45, 0x04, VOID); i32(c, from); call(c, 'at'); gset(c, TICKS); c.byte(0x0b);
+  }
   let done = false;
   for (let pc = from; !done; pc++) {
     if (pc !== from && leader.has(pc)) { goto(pc); break; }
@@ -259,7 +290,13 @@ function block(prog, from, leader, bigs) {
       case SWAP: { const a = pop(), b = pop(); st.push(a, b); break; }
       case DROP: if (st.length) st.pop(); else taken++; break;
       case SLIDE: { const top = pop(); for (let i = 0; i < arg; i++) if (st.length) st.pop(); else taken++; st.push(top); break; }
-      case ADD: case SUB: case MUL: case DIV: case MOD: { const b = pop(), a = pop(); arith(op, a, b); break; }
+      case ADD: case SUB: case MUL: case DIV: case MOD: {
+        const b = pop(), a = pop(), next = ops[pc + 1];
+        if (op === SUB && (next === JZ || next === JN) && !leader.has(pc + 1) && b.l === undefined && !(b.k & 1n)) {
+          compare(a, b, next, args[++pc]);
+        } else arith(op, a, b);
+        break;
+      }
       case LOAD: load(pop()); break;
       case STORE: { const v = pop(), a = pop(); store(a, v); break; }
       case LABEL: break;
@@ -302,7 +339,7 @@ function block(prog, from, leader, bigs) {
 }
 
 // prog: what parse() returned. Returns the module and the BigInts its code refers to (the first entries of the table).
-export function compile(prog) {
+export function compile(prog, { watch = false } = {}) {
   const { ops, args } = prog;
   const starts = new Set([0]);
   for (let i = 0; i < ops.length; i++) {
@@ -321,7 +358,7 @@ export function compile(prog) {
 
   const code = new Buf(1 << 22);
   code.u(count + 1);
-  for (const pc of order) { const b = block(prog, pc, leader, bigs); code.u(b.length).bytes(b); }
+  for (const pc of order) { const b = block(prog, pc, leader, bigs, watch); code.u(b.length).bytes(b); }
   {   // run(pc): the first function; they go on by tail calls until one returns
     const b = new Buf();
     b.u(0); i32(b, 0); i32(b, STACK_END + 4); get(b, 0); b.byte(0x11, 9, 0, 0x0b);
@@ -344,10 +381,11 @@ export function compile(prog) {
   section(3, s);
   s = new Buf(); s.u(1).byte(0x70, 0).u(count); section(4, s);
   s = new Buf(); s.u(1).byte(1).u((HEAP_BASE + FIRST_CELLS * 8) >>> 16).u(MAX_PAGES); section(5, s);
-  s = new Buf(); s.u(3);
+  s = new Buf(); s.u(4);
   s.byte(I32, 1); i32(s, 0); s.byte(0x0b);                        // sp
   s.byte(I64, 1); i64(s, FIRST_CELLS * 2); s.byte(0x0b);          // limit, as a tagged address
   s.byte(I32, 1); i32(s, 0); s.byte(0x0b);                        // gc wanted
+  s.byte(I32, 1); i32(s, 1); s.byte(0x0b);                        // functions until the next 'at'
   section(6, s);
   s = new Buf(); s.u(5);
   s.name('run').byte(0).u(driver);

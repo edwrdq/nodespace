@@ -4,8 +4,10 @@ import { EMPTY, HEAP_BASE, STACK_END } from './ws2wasm.js';
 const MIN = -(1n << 62n), MAX = 1n << 62n;
 const CAP_CELLS = 1 << 27;                  // the heap proper; addresses beyond are kept in a map
 
-// module: a WebAssembly.Module; input: Uint8Array; write(bytes): receives the output in pieces
-export function run({ module, constants, start }, input, write) {
+// module: a WebAssembly.Module; input: Uint8Array; write(bytes): receives the output in pieces.
+// For a module compiled to be watched, at(pc) is told now and then where the program is, and returns how many
+// functions to run before telling it again.
+export function run({ module, constants, start }, input, write, at = () => 0x7fffffff) {
   let memory, ex, pos = 0;
   const bigs = constants.slice();           // the constants stay for ever
   const free = [], far = new Map();
@@ -74,7 +76,7 @@ export function run({ module, constants, start }, input, write) {
     div: (a, b) => cell(value(a) / nonzero(b)),
     mod: (a, b) => cell(value(a) % nonzero(b)),
     sign: (a) => value(a) < 0n ? 1 : 0,
-    load, store, putc, gc,
+    load, store, putc, gc, at,
     putn: (a) => { for (const ch of String(value(a))) putc(ch.charCodeAt(0)); },
     getc: () => BigInt(readByte()) * 2n,
     getn: () => {

@@ -23,14 +23,23 @@ engine.ws: lang/blank.py $(ENGINE)
 	python3 lang/blank.py -o $@ -m build/engine.map $(ENGINE)
 
 # the page that runs the engine in a browser; serve build/web over HTTP
-WEB = web/index.html web/style.css web/app.js web/worker.js web/machine.js web/ws2wasm.js
+WEB = web/index.html web/style.css web/app.js web/worker.js web/machine.js web/ws2wasm.js web/trace.js web/compare.js web/native.js web/how.html
 
-web: build/web/engine.ws.gz $(WEB)
+web: build/web/engine.ws.gz build/web/engine.map $(WEB)
 	cp $(WEB) build/web/
+	mkdir -p build/web/vendor
+	cp web/vendor/inspect.js web/vendor/inspect.LICENSE build/web/vendor/
 
 build/web/engine.ws.gz: engine.ws
 	@mkdir -p build/web
 	gzip -9nc engine.ws > $@
+
+# names for the places in engine.ws, so that the page can say where a program is; they must belong to the same file
+build/web/engine.map: engine.ws lang/blank.py
+	@mkdir -p build/web
+	python3 lang/blank.py -o build/web/check.ws -m $@ $(ENGINE)
+	cmp build/web/check.ws engine.ws
+	rm build/web/check.ws
 
 serve: web
 	python3 -m http.server -b 127.0.0.1 -d build/web 8000

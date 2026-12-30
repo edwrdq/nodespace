@@ -14,6 +14,7 @@
   <h1>nodespace</h1>
   <p>A JavaScript engine written in Whitespace</p>
   <nav>
+    <a href="how.html">How it works</a>
     <a href="https://github.com/edwrdq/nodespace">Source</a>
     <a href="https://github.com/edwrdq/nodespace/releases">Download</a>
   </nav>
@@ -25,6 +26,8 @@
       <span class="actions">
         <select id="example" aria-label="Load an example"></select>
         <button id="share" type="button">Copy link</button>
+        <button id="watch" type="button" aria-pressed="false">Watch it run</button>
+        <button id="compare" type="button" aria-pressed="false">Compare</button>
         <button id="run" type="button" disabled>Run (Ctrl+Enter)</button>
       </span>
     </div>
@@ -33,8 +36,14 @@
       <textarea id="program" aria-label="JavaScript program" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
     </div>
     <div class="output">
-      <div class="heading"><span>Output</span><span id="status" role="status">Fetching engine.ws</span></div>
-      <pre id="output" tabindex="0" aria-label="Output"></pre>
+      <div class="heading"><span>Output</span><span id="verdict" role="status"></span><span id="status" role="status">Fetching engine.ws</span></div>
+      <div class="columns">
+        <div><pre id="output" tabindex="0" aria-label="Output"></pre></div>
+        <div id="native" hidden>
+          <div class="heading"><span>This browser's JavaScript</span><span id="native-status"></span></div>
+          <pre id="native-output" tabindex="0" aria-label="Output of the browser's JavaScript"></pre>
+        </div>
+      </div>
     </div>
   </section>
   <section class="pane file-pane" aria-label="The engine's source">
@@ -42,8 +51,14 @@
       <span class="tab">engine.ws</span>
       <span class="actions"><button id="reveal" type="button" aria-pressed="false">Show whitespace</button></span>
     </div>
+    <div id="replay" hidden>
+      <button id="play" type="button">Pause</button>
+      <input id="seek" type="range" min="0" max="0" value="0" aria-label="Where in the run">
+      <span id="where"></span>
+    </div>
     <div id="file" tabindex="0" aria-label="engine.ws, the whole file">
       <div id="height"></div>
+      <div id="mark" hidden></div>
       <div id="view"><pre id="file-numbers" class="gutter" aria-hidden="true"></pre><pre id="lines"></pre></div>
     </div>
   </section>

@@ -6,7 +6,7 @@
 4. [x] JS decimals
 5. [x] objects, arrays, closures, exceptions, GC
 6. [x] test262: 100% (54,111 of 54,111)
-7. [x] benchmarks against node: `tools/bench.py`. The user decided on no README (2026-12-25): do not create one.
+7. [x] benchmarks against node: `tools/bench.py`.
 
 Setup: `tools/setup.sh`, then `make`.
 

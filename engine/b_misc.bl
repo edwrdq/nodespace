@@ -273,6 +273,10 @@ fn px_revocable(this, n, a) { var o, f, p = mkproxy(a[0], a[1]); o = newplain();
 
 // ---- inspection, in the style of node ----
 var inseen;
+// console.log looks two levels down and at enumerable keys; %o looks four down and at all of them, shown as [key].
+var maxdepth, showhidden;
+var inrefs;                   // the objects that turned out to contain themselves, in the order they were found
+fn refnumber(v) { var i; for (i = 0; i < inrefs.llen; i++) if (at(inrefs, i) == v) return i + 1; return 0; }
 fn isident(s) { var i; if (!s.slen) return 0; if (!idstart(cpat(s, 0))) return 0; for (i = 1; i < s.slen; i++) if (!idpart(s[i + 4])) return 0; return 1; }
 fn quote(s) {
   var b = list(), i, c, q = 39;
@@ -289,10 +293,12 @@ fn quote(s) {
   push(b, q);
   return bufstr(b);
 }
-fn ctorname(o) { var p = o, d; while (p) { if (ty(p) == T_PROXY) return "Object"; if (p.oflags > 1) fnprops(p); d = find(p, "constructor"); if (d) if (d[2] < F_ACC) if (callable(d[1])) { if (d[1].oflags > 1) fnprops(d[1]); d = find(d[1], "name"); if (d) if (d[2] < F_ACC) if (isstr(d[1])) if (d[1].slen) return d[1]; } p = p.proto; } return 0; }
+// Is what f makes on the way up from o? node names an object after a constructor only then, so F.prototype is no F.
+fn inchain(o, f) { var d, p; if (f.oflags > 1) fnprops(f); d = find(f, "prototype"); if (!d) return 0; if (d[2] >= F_ACC) return 0; p = o.proto; while (p) { if (p == d[1]) return 1; if (ty(p) == T_PROXY) return 0; p = p.proto; } return 0; }
+fn ctorname(o) { var p = o, d; while (p) { if (ty(p) == T_PROXY) return "Object"; if (p.oflags > 1) fnprops(p); d = find(p, "constructor"); if (d) if (d[2] < F_ACC) if (callable(d[1])) if (inchain(o, d[1])) { d = find(d[1], "name"); if (d) if (d[2] < F_ACC) if (isstr(d[1])) if (d[1].slen) return d[1]; } p = p.proto; } return 0; }
 fn inspectkey(k) { if (isint(k)) return concat("'", concat(keystr(k), "'")); if (ty(k) == T_SYM) return symstr(k); return isident(k) ? k : quote(k); }
 fn inspectv(v, depth, ind) {
-  var t, l, i, j, n, c, pre, open, close, k, d, s, holes, circ, total, multi, isarr, ks, w;
+  var t, l, i, j, n, c, pre, open, close, k, d, s, holes, circ, total, multi, isarr, ks, w, x, name;
   if (isint(v)) return tostring(v);
   t = ty(v);
   if (t == T_STR || t == T_ROPE) return quote(v);
@@ -300,7 +306,7 @@ fn inspectv(v, depth, ind) {
   if (t == T_BIGINT) return concat(tostring(v), "n");
   if (v == NZERO) return "-0";
   if (t < T_OBJ) return tostring(v);
-  for (i = 0; i < inseen.llen; i++) if (at(inseen, i) == v) return "[Circular *1]";
+  for (i = 0; i < inseen.llen; i++) if (at(inseen, i) == v) { if (!refnumber(v)) push(inrefs, v); return concat("[Circular *", concat(inttostr(refnumber(v), 10), "]")); }
   if (t == T_PROXY) { if (!v.d0) return "<Revoked Proxy>"; return inspectv(v.d0, depth, ind); }
   c = ctorname(v); pre = ""; open = "{"; close = "}"; isarr = 0; l = list();
   if (t == T_ARRAY) { isarr = 1; open = "["; close = "]"; if (c) { if (c != "Array") pre = concat(c, concat("(", concat(inttostr(v.d1, 10), ") "))); } }
@@ -330,8 +336,8 @@ fn inspectv(v, depth, ind) {
     if (d) if (isstr(d)) if (!c || !streq(d, c)) pre = concat(c ? c : "[Object: null prototype]", concat(" [", concat(d, "] ")));
   }
   ks = ownkeys(v, 1);
-  n = 0; for (i = 0; i < ks.llen; i++) if (isenum(v, at(ks, i))) n++;
-  if (depth > 2 && (n || t == T_MAP || t == T_SET)) return isarr ? "[Array]" : pre.slen && t != T_MAP && t != T_SET && c != "Object" ? concat("[", concat(c ? c : "Object: null prototype", "]")) : "[Object]";
+  n = 0; for (i = 0; i < ks.llen; i++) if (showhidden || isenum(v, at(ks, i))) n++;
+  if (depth > maxdepth && (n || t == T_MAP || t == T_SET)) return isarr ? "[Array]" : pre.slen && t != T_MAP && t != T_SET && c != "Object" ? concat("[", concat(c ? c : "Object: null prototype", "]")) : "[Object]";
   push(inseen, v); indepth = depth;
   w = concat(ind, "  ");
   if (isarr) {
@@ -355,11 +361,16 @@ fn inspectv(v, depth, ind) {
     if (t == T_STRO && isint(k)) continue;
     d = getown(v, k);
     if (!d) continue;
-    if (d.dflags / 2 % 2 == 0) continue;
+    x = d.dflags / 2 % 2;                 // is it enumerable?
+    if (!x && !showhidden) continue;
     if (isaccessor(d)) s = d.dget != UNDEF && d.dget ? d.dset != UNDEF && d.dset ? "[Getter/Setter]" : "[Getter]" : "[Setter]"; else s = inspectv(d.dval, depth + 1, w);
-    push(l, concat(inspectkey(k), concat(": ", s)));
+    if (x) name = inspectkey(k);
+    else name = concat("[", concat(ty(k) == T_SYM ? symstr(k) : keystr(k), "]"));
+    push(l, concat(name, concat(": ", s)));
   }
   inseen.llen -= 1;
+  x = refnumber(v);
+  if (x) { name = concat("<ref *", concat(inttostr(x, 10), ">")); pre = pre.slen ? concat(name, concat(" ", pre)) : concat(name, " "); }
   if (l.llen == 0) {
     if (callable(v) || t == T_ERROR || t == T_REGEXP || t == T_DATE || (t >= T_BOOLO && t <= T_BIGO)) return pre;
     return concat(pre, concat(open, close));
@@ -412,7 +423,8 @@ fn columns(l, v, indent) {
   return r;
 }
 fn spaces(n) { var s, i; if (n <= 0) return ""; s = newstr(n); for (i = 0; i < n; i++) s[i + 4] = ' '; return s; }
-fn inspect(v) { var b = sp, r; inseen = list(); try { r = inspectv(v, 0, ""); } catch { sp = b; r = "[object]"; } return r; }
+fn inspect(v) { return inspectwith(v, 2, 0); }
+fn inspectwith(v, deepest, all) { var b = sp, r; inseen = list(); inrefs = list(); maxdepth = deepest; showhidden = all; try { r = inspectv(v, 0, ""); } catch { sp = b; r = "[object]"; } return r; }
 var logindent;
 fn logline(n, a) {
   var i, s = "", f, j, c, k = 0, b;
@@ -427,7 +439,8 @@ fn logline(n, a) {
           if (c == 's') { bufs(b, isstr(a[k]) ? a[k] : inspect(a[k])); k++; j++; continue; }
           if (c == 'd' || c == 'i') { bufs(b, isobj(a[k]) ? "NaN" : tostring(c == 'i' ? m_trunc(UNDEF, 1, a + k) : tonumber(a[k]))); k++; j++; continue; }
           if (c == 'f') { bufs(b, tostring(tonumber(a[k]))); k++; j++; continue; }
-          if (c == 'o' || c == 'O' || c == 'j') { bufs(b, inspect(a[k])); k++; j++; continue; }
+          if (c == 'o') { bufs(b, inspectwith(a[k], 4, 1)); k++; j++; continue; }
+          if (c == 'O' || c == 'j') { bufs(b, inspect(a[k])); k++; j++; continue; }
           if (c == 'c') { k++; j++; continue; }
         }
         c = '%';

@@ -1,6 +1,9 @@
+import { runNative, firstDifference } from './compare.js';
+
 const $ = (id) => document.getElementById(id);
 const program = $('program'), numbers = $('numbers'), output = $('output'), status = $('status');
-const runButton = $('run'), examples = $('example');
+const runButton = $('run'), examples = $('example'), watchButton = $('watch');
+let watching = false;
 
 const EXAMPLES = {
   'Strings and regexps': `const words = ['space', 'tab', 'newline'];
@@ -68,6 +71,7 @@ for (const name in EXAMPLES) examples.add(new Option(name, name));
 examples.addEventListener('change', () => {
   if (!examples.value) return;
   program.value = EXAMPLES[examples.value];
+  stopNative();
   history.replaceState(null, '', location.pathname + location.search);
   renumber();
 });
@@ -111,7 +115,9 @@ function show() {
 function finish(text) {
   running = false;
   clearInterval(timer);
-  pending += decoder.decode();
+  const rest = decoder.decode();
+  pending += rest;
+  full += rest;
   show();
   runButton.textContent = 'Run (Ctrl+Enter)';
   status.textContent = text;
@@ -130,11 +136,17 @@ function startWorker() {
     } else if (data.type === 'output' && running) {
       shown += data.bytes.length;
       if (!pending) requestAnimationFrame(show);
-      pending += decoder.decode(data.bytes, { stream: true });
+      const text = decoder.decode(data.bytes, { stream: true });
+      pending += text;
+      full += text;
       if (shown > LIMIT) { stop(); note('Stopped: more than 1 MB of output.'); }
+    } else if (data.type === 'at' && running) {
+      goTo(data.pc, 'running');
     } else if (data.type === 'done' && running) {
       finish(`${(data.ms / 1000).toFixed(2)} s`);
+      if (data.places?.length) replay(data.places);
       if (data.error) note('nodespace: ' + data.error);
+      if (comparing) compare(data.error);
     }
   };
   worker.onerror = (e) => {
@@ -145,6 +157,10 @@ function startWorker() {
 function run() {
   if (!engine || running) return;
   running = true;
+  full = '';
+  ran = program.value;
+  stopNative();
+  hideReplay();
   output.textContent = '';
   pending = '';
   shown = 0;
@@ -154,7 +170,7 @@ function run() {
   const tick = () => { status.textContent = `Running, ${((performance.now() - from) / 1000).toFixed(0)} s`; };
   tick();
   timer = setInterval(tick, 500);
-  worker.postMessage({ type: 'run', program: program.value });
+  worker.postMessage({ type: 'run', program: program.value, watch: watching });
 }
 function stop() {
   if (!running) return;
@@ -164,6 +180,51 @@ function stop() {
   worker.postMessage({ type: 'engine', engine });
 }
 runButton.addEventListener('click', () => (running ? stop() : run()));
+
+// ---------- comparing ----------
+const compareButton = $('compare'), nativeBox = $('native'), nativeOutput = $('native-output'), nativeStatus = $('native-status'), verdict = $('verdict');
+let comparing = false, full = '', ran = '', endNative;
+
+function stopNative() {
+  endNative?.();
+  endNative = undefined;
+  nativeOutput.textContent = '';
+  nativeStatus.textContent = verdict.textContent = '';
+}
+// after the engine is done, so that neither run slows the other
+function compare(broken) {
+  let theirs = '', deadline;
+  const add = (text, kind) => {
+    const span = document.createElement('span');
+    span.textContent = text;
+    if (kind) span.className = kind;
+    nativeOutput.append(span);
+  };
+  nativeStatus.textContent = 'Running';
+  const over = (status) => {
+    clearTimeout(deadline);
+    nativeStatus.textContent = status;
+    endNative();
+    const line = firstDifference(full, theirs);
+    verdict.textContent = broken ? '' : line ? `Differs at line ${line}` : 'Same output';
+    if (line && /\bDate\b|Math\.random/.test(ran)) add('nodespace has no clock or randomness, so these differ by design.\n', 'note');
+  };
+  const end = runNative(ran, (data) => {
+    if (data.type === 'output') { theirs += data.text; add(data.text); }
+    else if (data.type === 'done') over(`${(data.ms / 1000).toFixed(2)} s`);
+    else if (data.type === 'broken') { add(data.message + '\n', 'note'); over('Failed'); }
+  });
+  endNative = () => { clearTimeout(deadline); end(); };
+  deadline = setTimeout(() => { add('Stopped after 10 seconds.\n', 'note'); over('Stopped'); }, 10000);
+}
+compareButton.addEventListener('click', () => {
+  comparing = !comparing;
+  compareButton.setAttribute('aria-pressed', comparing);
+  compareButton.textContent = comparing ? 'Stop comparing' : 'Compare';
+  nativeBox.hidden = !comparing;
+  nativeBox.closest('.output').classList.toggle('compare', comparing);
+  if (comparing) run(); else stopNative();
+});
 addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); }
 });
@@ -193,6 +254,8 @@ function draw() {
   lines.textContent = text.join('\n');
   fileNumbers.textContent = nums.join('\n');
   view.style.transform = `translateY(${file.scrollTop}px)`;
+  mark.hidden = marked < first || marked >= end;
+  mark.style.transform = `translateY(${file.scrollTop + 14 + (marked - first) * LINE}px)`;
 }
 function scrollToLine(line) {
   top = Math.min(lastTop(), Math.max(0, line));
@@ -225,6 +288,85 @@ reveal.addEventListener('click', () => {
   reveal.textContent = marks ? 'Hide whitespace' : 'Show whitespace';
   reveal.setAttribute('aria-pressed', marks);
   draw();
+});
+
+// ---------- watching ----------
+const replayBar = $('replay'), seek = $('seek'), play = $('play'), where = $('where'), mark = $('mark');
+let places = [], marked = -1, playing = false, frame = 0, names;
+
+// the line of the file that holds byte p
+function lineAt(p) {
+  let lo = 0, hi = starts.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= p) lo = m; else hi = m - 1; }
+  return lo;
+}
+// the function of the engine that instruction pc is in; the map lists "first-instruction name", in order
+function nameAt(pc) {
+  if (!names?.length) return '';
+  let lo = 0, hi = names.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (names[m][0] <= pc) lo = m; else hi = m - 1; }
+  return names[lo][1];
+}
+function goTo(pc, doing) {
+  if (!engine || !starts) return;
+  marked = lineAt(engine.at[pc]);
+  replayBar.hidden = false;
+  play.hidden = seek.hidden = doing === 'running';
+  where.textContent = `${nameAt(pc)} · line ${(marked + 1).toLocaleString('en-US')}`;
+  where.title = where.textContent;
+  scrollToLine(marked - Math.floor(rows() / 2));
+}
+function step() { goTo(places[seek.valueAsNumber]); }
+// Play the whole run back in about twelve seconds, however long it took.
+function replay(list) {
+  places = list;
+  seek.max = places.length - 1;
+  seek.value = 0;
+  playing = true;
+  play.textContent = 'Pause';
+  let last = performance.now(), position = 0;
+  const each = Math.min(250, 12000 / places.length);     // milliseconds to a place
+  cancelAnimationFrame(frame);
+  const tick = (now) => {
+    if (!playing) return;
+    if (Math.floor(position) !== seek.valueAsNumber) position = seek.valueAsNumber;   // the bar was moved
+    position = Math.min(places.length - 1, position + (now - last) / each);
+    last = now;
+    seek.value = Math.floor(position);
+    step();
+    if (position >= places.length - 1) { playing = false; play.textContent = 'Play'; }
+    else frame = requestAnimationFrame(tick);
+  };
+  step();
+  frame = requestAnimationFrame(tick);
+  play.onclick = () => {
+    if (playing) { playing = false; play.textContent = 'Play'; return; }
+    playing = true;
+    play.textContent = 'Pause';
+    if (seek.valueAsNumber >= places.length - 1) seek.value = 0;
+    position = seek.valueAsNumber;
+    last = performance.now();
+    frame = requestAnimationFrame(tick);
+  };
+}
+function hideReplay() {
+  playing = false;
+  cancelAnimationFrame(frame);
+  replayBar.hidden = true;
+  marked = -1;
+  draw();
+}
+seek.addEventListener('input', () => { playing = false; play.textContent = 'Play'; step(); });
+watchButton.addEventListener('click', async () => {
+  watching = !watching;
+  watchButton.setAttribute('aria-pressed', watching);
+  watchButton.textContent = watching ? 'Stop watching' : 'Watch it run';
+  if (!watching) { hideReplay(); return; }
+  if (!names) {
+    const response = await fetch('engine.map').catch(() => null);
+    names = response?.ok ? (await response.text()).trim().split('\n').map((l) => [parseInt(l, 10), l.slice(l.indexOf(' ') + 1)]) : [];
+  }
+  if (watching) run();
 });
 
 async function fetchEngine() {
