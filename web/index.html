@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nodespace</title>
+<meta name="description" content="A JavaScript engine written in Whitespace, running in your browser.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@400&family=Source+Sans+3:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>nodespace</h1>
+  <p>A JavaScript engine written in Whitespace</p>
+  <nav>
+    <a href="https://github.com/edwrdq/nodespace">Source</a>
+    <a href="https://github.com/edwrdq/nodespace/releases">Download</a>
+  </nav>
+</header>
+<main>
+  <section class="pane program-pane" aria-label="Program">
+    <div class="bar">
+      <span class="tab">program.js</span>
+      <span class="actions">
+        <select id="example" aria-label="Load an example"></select>
+        <button id="share" type="button">Copy link</button>
+        <button id="run" type="button" disabled>Run (Ctrl+Enter)</button>
+      </span>
+    </div>
+    <div class="editor">
+      <pre id="numbers" class="gutter" aria-hidden="true">1</pre>
+      <textarea id="program" aria-label="JavaScript program" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+    </div>
+    <div class="output">
+      <div class="heading"><span>Output</span><span id="status" role="status">Fetching engine.ws</span></div>
+      <pre id="output" tabindex="0" aria-label="Output"></pre>
+    </div>
+  </section>
+  <section class="pane file-pane" aria-label="The engine's source">
+    <div class="bar">
+      <span class="tab">engine.ws</span>
+      <span class="actions"><button id="reveal" type="button" aria-pressed="false">Show whitespace</button></span>
+    </div>
+    <div id="file" tabindex="0" aria-label="engine.ws, the whole file">
+      <div id="height"></div>
+      <div id="view"><pre id="file-numbers" class="gutter" aria-hidden="true"></pre><pre id="lines"></pre></div>
+    </div>
+  </section>
+</main>
+<footer>
+  <span>engine.ws</span>
+  <span id="count-bytes"></span>
+  <span id="count-newlines"></span>
+  <span id="count-spaces"></span>
+  <span id="count-tabs"></span>
+  <span class="last">nothing else</span>
+</footer>
+</body>
+</html>
